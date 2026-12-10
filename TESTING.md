@@ -6,15 +6,20 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 
 1. Copy (or link) `SellByQuality` into `<Barotrauma install>\LocalMods\SellByQuality`.
 2. In **Settings → Mods**, enable **Lua For Barotrauma** and **Sell by Quality**.
-3. Open a campaign at an outpost with a merchant. Use `enablecheats` + `spawnitem divingknife cursor` (and edit quality or craft/spawn items of quality 0–3, plus a non-quality item such as `bandage`) to prepare mixed-quality test stacks on both your character and the submarine.
+3. Open a campaign at an outpost with a merchant. Run `enablecheats`, then prepare mixed-quality stacks on your character and on the submarine with `spawnitem [item] [cursor/inventory/cargo/random/name] [amount] [condition] [quality]`, where quality is `normal`, `good`, `excellent` or `masterwork`. For example:
+   - `spawnitem divingknife inventory 2 100 normal` and `spawnitem divingknife inventory 2 92 masterwork` (your inventory)
+   - `spawnitem divingknife cargo 2 100 good` and `spawnitem divingknife cargo 2 95 masterwork` (loose in the submarine's cargo area)
+   - `spawnitem bandage inventory 3 91` (a non-quality item)
+
+   Copies below 90% condition are not sellable in vanilla.
 4. Open the console with **F3** to watch for `[SellByQuality]` messages and confirm zero `[LUA ERROR]` lines.
 
 ## Boot & safety
 
 - [ ] **Load:** Start a campaign round at an outpost. Console shows `[SellByQuality] loaded (v0.1.0).` with zero `[LUA ERROR]` or Harmony patch warnings.
-- [ ] **Reload (`cl_reloadlua`):** Run `cl_reloadlua` while at an outpost (both with the store closed and with the store open). No errors, no duplicate quality lines, and selling still honours choices.
+- [ ] **Reload (`cl_reloadlua`):** Choose 1 Masterwork, then run `cl_reloadlua` while at an outpost (both with the store closed and with the store open). No errors and no stale or duplicate quality lines. The choice made before the reload is cleared (the crate copy shows under the lowest quality), and choices made after the reload are honoured when selling.
 - [ ] **Buy tab untouched:** Open the **Buy** tab (including Daily Specials and Buy Crate). No quality lines appear and owned text matches vanilla.
-- [ ] **Single-quality row untouched:** Have multiple copies of an item with only one quality (e.g. 3 Normal `bandage`, or 2 Masterwork `divingknife` with no other quality). The row has no quality lines and looks identical to vanilla.
+- [ ] **Single-quality row:** Have multiple copies of an item with only one quality. 3 Normal `bandage` look identical to vanilla. 2 Masterwork `divingknife` with no other quality get no quality lines, but the owned text still shows the split (`Owned: 2 (2 Masterwork)`), so that row is not identical to vanilla.
 
 ## Quality lines & UI (Sell and Sell from Sub)
 
@@ -31,7 +36,7 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 - [ ] **External decrease (highest first):** With 1 Normal and 1 Masterwork chosen, decrease the crate number input by 1. Masterwork drops first, leaving Normal chosen.
 - [ ] **Remove / Clear All / vanish:** Click the crate remove button or **Clear All**, or drop a chosen item on the floor before selling. Choices drop at 0 or reconcile cleanly when items vanish.
 - [ ] **Per-tab, per-store & round-end lifetime:** Set different choices on **Sell** vs **Submarine** and at two different merchants; switching tabs/merchants preserves each choice. After leaving the outpost (round end), choices are cleared.
-- [ ] **Every copy chosen:** Put all copies of a mixed item in the crate. Vanilla hides the row, so its quality lines go with it; lowering the crate number brings the row and lines back.
+- [ ] **Every copy chosen:** Put all copies of a mixed item in the crate. Vanilla hides a normal list row, so its quality lines go with it; lowering the crate number brings the row and lines back. A **Requested Goods** row stays visible with its quality lines.
 
 ## Selling & money safety
 
@@ -40,5 +45,7 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 - [ ] **Singleplayer Sell from Sub:** Choose 1 Excellent from mixed sub items (conditions in 90–100%, e.g. 100% and 92%) and sell. The 92% Excellent copy is removed from the sub; money paid matches vanilla.
 - [ ] **Multiplayer Sell (inventory):** As a multiplayer client (and as host), choose a specific quality from inventory and sell. The exact chosen copy is removed and the wallet payout matches vanilla.
 - [ ] **Multiplayer Sell from Sub:** As a multiplayer client, choose 1 Masterwork from mixed sub items (conditions in 90–100%) and sell. The server removes that exact Masterwork copy from the sub and pays the exact vanilla amount.
-- [ ] **Multiplayer back-to-back sub sales & rejection window:** On a multiplayer client with 2+ Masterwork copies on the sub (conditions in 90–100%), sell 1 Masterwork and immediately sell another Masterwork before the server reply (or test under latency). Both distinct copies are removed, no item is paid twice, and no `SoldEntity.Item already set` error appears in the console. If a sale is rejected by the server, that copy stays hidden from the sell list and quality lines for 10 seconds and becomes sellable again after 10 seconds.
+- [ ] **Multiplayer back-to-back sub sales & rejection window:** On a multiplayer client with 2+ Masterwork copies on the sub (conditions in 90–100%), sell 1 Masterwork and immediately sell another Masterwork before the server reply (or test under latency). Both distinct copies are removed, no item is paid twice, and no Sell by Quality error appears in the console. The server rejecting a sale (the copy hidden for 10 seconds, then sellable again) has no reliable in-game trigger, so it is covered by the offline tests only.
+- [ ] **Multiplayer sale then crate change (paid once):** On a multiplayer client, note the wallet, sell 1 Masterwork from the **Submarine** tab, then immediately click `[+]` (and `[-]`) on a Submarine quality line before the server replies. The wallet rises by exactly one knife's price and only one copy leaves the sub.
+- [ ] **Multiplayer window end with the store open:** On a multiplayer client, sell from the **Sell** tab and keep the store open on that tab for 10 seconds. The sell lists rebuild once with no console errors and no change to your choices. Close the store or switch to another campaign tab within the 10 seconds: nothing rebuilds and no error appears.
 - [ ] **Dedicated server:** Run a dedicated server with Sell by Quality in the mod list. Server logs no errors from Sell by Quality and changes nothing on the server.

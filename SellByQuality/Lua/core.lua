@@ -109,12 +109,13 @@ local function unwrap_parens_rich(s)
 end
 
 -- Parses a raw localized itemname.quality<q> string (e.g. "[itemname] (Normal quality)" with optional
--- rich colour markup) into { rich = ..., plain = ... }. Falls back to "Q<q>" if empty or unresolved.
+-- rich colour markup) into { rich = ..., plain = ... }. Falls back to "Q<q>" if empty or unresolved,
+-- and then also sets fallback = true so the caller can retry later instead of keeping it.
 function M.parse_quality_label(raw, quality)
     local q_num = type(quality) == "number" and quality or 0
     local fallback = "Q" .. tostring(q_num)
     if type(raw) ~= "string" or raw == "" then
-        return { rich = fallback, plain = fallback, }
+        return { rich = fallback, plain = fallback, fallback = true, }
     end
     -- Strip [itemname] case-insensitively.
     local cleaned = raw:gsub("%[[Ii][Tt][Ee][Mm][Nn][Aa][Mm][Ee]%]", "")
@@ -122,7 +123,7 @@ function M.parse_quality_label(raw, quality)
     local rich = unwrap_parens_rich(cleaned)
     local plain = unwrap_parens_plain(M.strip_rich_tags(rich))
     if plain == "" then
-        return { rich = fallback, plain = fallback, }
+        return { rich = fallback, plain = fallback, fallback = true, }
     end
     return { rich = rich, plain = plain, }
 end

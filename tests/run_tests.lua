@@ -343,14 +343,25 @@ local function new_env(opts)
         now = opts.start_time or 100,
         y_scale = opts.y_scale or 1.0,
         vanilla_row_height = opts.vanilla_row_height,
+        timers = {}, -- pending Timer.Wait callbacks { at, fn }
+        all_sends = {}, -- every GameClient.SendCampaignState wire, all stores: { [store_id] = { entry, ... } }
+        server_model = opts.server_model == true,
+        server = { wallet = 0, sold = {}, removed_items = {}, },
+        next_patch_guid = 0,
     }
 
     local StoreTab = { Buy = 0, Sell = 1, SellSub = 2, }
     local SellOrigin = { Character = 0, Submarine = 1, }
     local SellStatus = { Confirmed = 0, Unconfirmed = 1, Local = 2, }
+    -- CampaignMode.InteractionType (CampaignMode.cs:25-37)
+    local InteractionType = {
+        None = 0, Talk = 1, Examine = 2, Map = 3, Crew = 4, Store = 5,
+        Upgrade = 6, PurchaseSub = 7, MedicalClinic = 8, Cargo = 9,
+    }
     env.StoreTab = StoreTab
     env.SellOrigin = SellOrigin
     env.SellStatus = SellStatus
+    env.InteractionType = InteractionType
 
     -- Type metadata for HasMember / IsTargetType
     local type_members = {
@@ -369,6 +380,8 @@ local function new_env(opts)
             HasSellSubPermissions = true,
             ModifySellQuantity = true,
             ModifySellFromSubQuantity = true,
+            needsRefresh = true,
+            needsItemsToSellRefresh = true,
         },
         ["Barotrauma.Store+StoreTab"] = {},
         ["Barotrauma.Store+ItemQuantity"] = { Total = true, NonEmpty = true, },
@@ -404,8 +417,8 @@ local function new_env(opts)
             Quantity = true,
         },
         ["Barotrauma.Location+StoreInfo"] = { Identifier = true, Balance = true, },
-        ["Barotrauma.CampaignUI"] = { Campaign = true, },
-        ["Barotrauma.CampaignMode"] = { CrewManager = true, },
+        ["Barotrauma.CampaignUI"] = { Campaign = true, SelectedTab = true, Store = true, },
+        ["Barotrauma.CampaignMode"] = { CrewManager = true, CampaignUI = true, ShowCampaignUI = true, },
         ["Barotrauma.CrewManager"] = { GetCharacters = true, },
     }
 
@@ -417,11 +430,27 @@ local function new_env(opts)
         IsMultiplayer = env.is_mp,
         GameSession = nil,
     }
-    _G["Timer"] = {
+    -- LuaCsTimer: GetTime and Wait share one clock (Timing.TotalTime); Wait runs the action once that
+    -- clock passes now + delay (TimedAction ExecutionTime, checked in OnUpdate).
+    Timer = {
         GetTime = function()
             return env.now
         end,
+        Wait = function(fn, millis)
+            env.timers[#env.timers + 1] = { at = env.now + millis / 1000, fn = fn, }
+        end,
     }
+
+    -- Moves the clock to t and runs every due Timer.Wait action, as LuaCsTimer.OnUpdate does.
+    function env.advance(t)
+        env.now = t
+        local due, rest = {}, {}
+        for _, timer in ipairs(env.timers) do
+            if timer.at <= t then due[#due + 1] = timer else rest[#rest + 1] = timer end
+        end
+        env.timers = rest
+        for _, timer in ipairs(due) do timer.fn() end
+    end
 
     print = function(msg)
         env.logs[#env.logs + 1] = tostring(msg)
@@ -433,12 +462,22 @@ local function new_env(opts)
             env.hooks[event_name] = env.hooks[event_name] or {}
             env.hooks[event_name][hook_name] = fn
         end,
+        -- The four LuaPatcherService.Patch overloads (LuaPatcherService.cs:857-879). A patch without an
+        -- identifier gets a new GUID, and the same identifier on the same method replaces the old one.
         Patch = function(a1, a2, a3, a4, a5, a6)
             local id, class_name, method, cb, hook_type
-            if type(a5) == "function" then
-                id, class_name, method, cb, hook_type = a1, a2, a3, a5, a6
-            else
+            if type(a3) == "function" then
+                class_name, method, cb, hook_type = a1, a2, a3, a4
+            elseif type(a3) == "table" then
+                class_name, method, cb, hook_type = a1, a2, a4, a5
+            elseif type(a4) == "function" then
                 id, class_name, method, cb, hook_type = a1, a2, a3, a4, a5
+            else
+                id, class_name, method, cb, hook_type = a1, a2, a3, a5, a6
+            end
+            if id == nil then
+                env.next_patch_guid = env.next_patch_guid + 1
+                id = "guid-" .. tostring(env.next_patch_guid)
             end
             if env.fail_patch ~= nil and method == env.fail_patch then
                 error("simulated patch failure on " .. class_name .. "." .. method)
@@ -485,6 +524,7 @@ local function new_env(opts)
         CreateEnumTable = function(type_name)
             if type_name == "Barotrauma.Store+StoreTab" then return StoreTab end
             if type_name == "Barotrauma.SoldItem+SellOrigin" then return SellOrigin end
+            if type_name == "Barotrauma.CampaignMode+InteractionType" then return InteractionType end
             error("unknown enum " .. tostring(type_name))
         end,
         MakeFieldAccessible = function(desc, field)
@@ -551,6 +591,7 @@ local function new_env(opts)
         ["itemname.quality2"] = shipped_label("excellent", "Excellent quality"),
         ["itemname.quality3"] = shipped_label("masterwork", "Masterwork quality"),
     }
+    env.localized_table = localized_table
     TextManager = {
         Get = function(tag)
             return RawLString(localized_table[tag] or tag)
@@ -762,7 +803,7 @@ local function new_env(opts)
             Removed = opts_item.removed == true,
             DisallowSelling = opts_item.disallow == true,
             IsPlayerTeamInteractable = opts_item.interactable ~= false,
-            Container = nil,
+            Container = opts_item.container,
             _owner = opts_item.owner,
             _components = opts_item.components or {},
         }
@@ -794,6 +835,9 @@ local function new_env(opts)
             _set_id_errors = 0,
         }
         function si.SetItemId(new_id)
+            if env.fail_set_item_id then
+                error("simulated SetItemId failure")
+            end
             if si.ID ~= 0 then
                 si._set_id_errors = si._set_id_errors + 1
                 error("SoldItem.ID already set")
@@ -839,6 +883,7 @@ local function new_env(opts)
             _clr_type = "Barotrauma.Character",
             Inventory = {
                 FindAllItems = function(_pred, _rec)
+                    if env.fail_crew_scan then error("simulated crew scan failure") end
                     return make_iter(inv_items)
                 end,
             },
@@ -849,6 +894,7 @@ local function new_env(opts)
             MainSub = {
                 GetItems = function(_connected)
                     sub_scan_counter.count = sub_scan_counter.count + 1
+                    if env.fail_sub_scan then error("simulated sub scan failure") end
                     return make_iter(sub_items)
                 end,
             },
@@ -863,8 +909,15 @@ local function new_env(opts)
             _clr_type = "Barotrauma.CampaignMode",
             CrewManager = crew_manager,
             BankBalance = 0,
+            ShowCampaignUI = true,
         }
-        Game.GameSession = { CrewManager = crew_manager, }
+        local campaign_ui = {
+            _clr_type = "Barotrauma.CampaignUI",
+            Campaign = campaign,
+            SelectedTab = InteractionType.Store,
+        }
+        campaign.CampaignUI = campaign_ui
+        Game.GameSession = { CrewManager = crew_manager, Campaign = campaign, }
 
         local cm_raw = {
             _clr_type = "Barotrauma.CargoManager",
@@ -872,6 +925,7 @@ local function new_env(opts)
             _sub_crate = {}, -- store_id -> array of PurchasedItem
             _sold_items = {}, -- store_id -> array of SoldItem
             _sold_entities = {}, -- array of SoldEntity
+            _buy_crate = {}, -- store_id -> array of PurchasedItem
             _reject_crate_add = false,
             _stores = { [store_info.Identifier] = store_info, },
         }
@@ -1152,7 +1206,9 @@ local function new_env(opts)
             shoppingCrateBuyList = crate_buy_list,
             shoppingCrateSellList = crate_sell_list,
             shoppingCrateSellFromSubList = crate_sub_list,
-            campaignUI = { _clr_type = "Barotrauma.CampaignUI", Campaign = campaign, },
+            campaignUI = campaign_ui,
+            needsRefresh = false,
+            needsItemsToSellRefresh = false,
             ActiveStore = store_info,
             CargoManager = cm,
             HasSellInventoryPermissions = true,
@@ -1172,6 +1228,7 @@ local function new_env(opts)
                 store_raw[key] = val
             end,
         })
+        campaign_ui.Store = store
 
         local function create_row(parent_comp, pi)
             local frame = new_gui_component("Barotrauma.GUIFrame", GUI.RectTransform(Point(460, row_h), parent_comp.RectTransform))
@@ -1194,8 +1251,20 @@ local function new_env(opts)
                 local label = owned_label or frame.FindChild("owned", true)
                 local pi = frame.UserData
                 local q = store_raw._owned_items[pi.ItemPrefab]
-                local text = (q and q.Total > 0) and ("Owned: " .. tostring(q.Total)) or ""
-                frame.ToolTip = RichString.Rich(RawLString(pi.ItemPrefab.Name .. "\n\n" .. text))
+                -- campaignstore.owned "Owned: [amount]" and campaignstore.ownedspecific
+                -- "Owned: [nonempty] ([total])" (Content/Texts/English/EnglishVanilla.xml:8032, 8040)
+                local all_non_empty = q ~= nil and q.NonEmpty >= q.Total
+                local text = ""
+                if q ~= nil and q.Total > 0 then
+                    text = all_non_empty and ("Owned: " .. tostring(q.Total))
+                        or ("Owned: " .. tostring(q.NonEmpty) .. " (" .. tostring(q.Total) .. ")")
+                end
+                local tip = pi.ItemPrefab.Name
+                if q ~= nil then
+                    tip = tip .. (all_non_empty and ("\n\n" .. text)
+                        or ("\n\nNon-empty owned: " .. tostring(q.NonEmpty) .. "\nTotal owned: " .. tostring(q.Total)))
+                end
+                frame.ToolTip = RichString.Rich(RawLString(tip))
                 if label ~= nil then
                     label.Text = RichString.Plain(RawLString(text))
                 end
@@ -1205,17 +1274,40 @@ local function new_env(opts)
         function store_raw.UpdateOwnedItems()
             env.call_patched("Barotrauma.Store", "UpdateOwnedItems", store, {}, function()
                 store_raw._owned_items = {}
-                local function add_one(prefab)
+                local function add_one(prefab, empty)
                     local cur = store_raw._owned_items[prefab]
                     if cur == nil then
                         cur = { Total = 0, NonEmpty = 0, }
                         store_raw._owned_items[prefab] = cur
                     end
                     cur.Total = cur.Total + 1
-                    cur.NonEmpty = cur.NonEmpty + 1
+                    if not empty then
+                        cur.NonEmpty = cur.NonEmpty + 1
+                    end
+                end
+                -- Sub filter of Store.UpdateOwnedItems (Store.cs:2026-2040).
+                local function is_vanilla_sub_owned(it)
+                    if it.Removed then return false end
+                    for _, comp in ipairs(it._components) do
+                        if comp._clr_type == "Barotrauma.Items.Components.Holdable" and comp.Attachable and comp.Attached then
+                            return false
+                        end
+                        if comp._clr_type == "Barotrauma.Items.Components.Wire" then
+                            for _, conn in pairs(comp._slots or {}) do
+                                if conn ~= nil then return false end
+                            end
+                        end
+                    end
+                    local cur = it
+                    while cur ~= nil do
+                        if not cur.IsPlayerTeamInteractable then return false end
+                        cur = cur.Container
+                    end
+                    local owner = it._owner
+                    return not (owner ~= nil and owner._clr_type == "Barotrauma.Character")
                 end
                 for _, it in ipairs(sub_items) do
-                    if not it.Removed and it.IsPlayerTeamInteractable and it._owner == nil then
+                    if is_vanilla_sub_owned(it) then
                         add_one(it.Prefab)
                     end
                 end
@@ -1223,7 +1315,7 @@ local function new_env(opts)
                     if not it.Removed then add_one(it.Prefab) end
                 end
                 for _, pair in ipairs(extra_owned or {}) do
-                    for _ = 1, pair.qty do add_one(pair.prefab) end
+                    for _ = 1, pair.qty do add_one(pair.prefab, pair.empty) end
                 end
             end)
         end
@@ -1253,7 +1345,7 @@ local function new_env(opts)
         end
 
         function store_raw.ModifySellQuantity(pi, delta)
-            if not store_raw.HasSellInventoryPermissions then return false end
+            if not store_raw.HasSellInventoryPermissions or store_raw._reject_modify then return false end
             if delta > 0 then
                 local counts = count_available(StoreTab.Sell)
                 local cur = cm_raw.GetSellCrateItem(store_raw.ActiveStore, pi.ItemPrefab)
@@ -1265,7 +1357,7 @@ local function new_env(opts)
         end
 
         function store_raw.ModifySellFromSubQuantity(pi, delta)
-            if not store_raw.HasSellSubPermissions then return false end
+            if not store_raw.HasSellSubPermissions or store_raw._reject_modify then return false end
             if delta > 0 then
                 local counts = count_available(StoreTab.SellSub)
                 local cur = cm_raw.GetSubCrateItem(store_raw.ActiveStore, pi.ItemPrefab)
@@ -1273,6 +1365,9 @@ local function new_env(opts)
                 if next_q > (counts[pi.ItemPrefab.Identifier] or 0) then return false end
             end
             modify_crate(cm_raw._sub_crate, store_raw.ActiveStore.Identifier, pi.ItemPrefab, delta)
+            if env.is_mp then
+                env.send_campaign_state() -- Store.cs:2359
+            end
             return true
         end
 
@@ -1328,9 +1423,10 @@ local function new_env(opts)
             local list_box = (tab == StoreTab.Buy and crate_buy_list)
                 or (tab == StoreTab.Sell and crate_sell_list)
                 or crate_sub_list
-            local ok_crate_items = (tab == StoreTab.Sell)
-                and get_list_in(cm_raw._sell_crate, store_raw.ActiveStore.Identifier)
-                or (tab == StoreTab.SellSub and get_list_in(cm_raw._sub_crate, store_raw.ActiveStore.Identifier) or {})
+            local crate_dict = (tab == StoreTab.Sell and cm_raw._sell_crate)
+                or (tab == StoreTab.SellSub and cm_raw._sub_crate)
+                or cm_raw._buy_crate
+            local ok_crate_items = get_list_in(crate_dict, store_raw.ActiveStore.Identifier)
             local params = { listBox = list_box, tab = tab, }
             env.call_patched("Barotrauma.Store", "RefreshShoppingCrateList", store, params, function()
                 list_box.Content._children = {}
@@ -1341,7 +1437,105 @@ local function new_env(opts)
             end)
         end
 
-        -- Simulates Store.SellItems: calls CargoManager.SellItems then SendCampaignState (Store.cs:2535-2536)
+        local function find_live_item(id)
+            for _, list in ipairs({ sub_items, inv_items, }) do
+                for _, it in ipairs(list) do
+                    if it.ID == id and not it.Removed then return it end
+                end
+            end
+            return nil
+        end
+
+        -- Server model (opt-in), for one client, from the decompiled dedicated server: on every campaign
+        -- state it first buys back its own non-Removed entries (BuyBackSoldItems, server_CargoManager.cs:
+        -- 118-136; server_MultiPlayerCampaign.cs:1227-1235), then sells the client's entries (SellItems,
+        -- server_CargoManager.cs:138-180): skip Removed; ID 0 from the sub picks a live copy that no entry
+        -- names; remove the item when it exists; pay for every processed entry. Merchant balance is not
+        -- modelled.
+        local function server_receive(wire_by_store)
+            local server = env.server
+            for _, list in pairs(server.sold) do
+                for i = #list, 1, -1 do
+                    if not list[i].removed then
+                        server.wallet = server.wallet - list[i].price
+                        table.remove(list, i)
+                    end
+                end
+            end
+            for sid, entries in pairs(wire_by_store) do
+                server.sold[sid] = server.sold[sid] or {}
+                for _, e in ipairs(entries) do
+                    local skip = e.removed
+                    if not skip and e.origin == SellOrigin.Submarine and e.id == 0 then
+                        local picked = nil
+                        for _, it in ipairs(sub_items) do
+                            if not it.Removed and it.Prefab == e.prefab_ref then
+                                local named = false
+                                for _, other in ipairs(entries) do
+                                    if other.prefab_ref == it.Prefab and other.id == it.ID then named = true end
+                                end
+                                if not named then picked = it break end
+                            end
+                        end
+                        if picked == nil then skip = true else e.id = picked.ID end
+                    end
+                    if not skip then
+                        local it = find_live_item(e.id)
+                        if it ~= nil then
+                            e.removed = true
+                            it.Removed = true
+                            server.removed_items[#server.removed_items + 1] = it
+                        end
+                        local list = server.sold[sid]
+                        list[#list + 1] = e
+                        server.wallet = server.wallet + e.price
+                    end
+                end
+            end
+        end
+
+        local game_client = { _clr_type = "Barotrauma.Networking.GameClient", }
+
+        -- GameClient.SendCampaignState: MultiPlayerCampaign.ClientWrite serialises every store's SoldItems
+        -- (ID, Removed, Origin; MultiPlayerCampaign.cs:1438-1452), then ClientPeer.Send sends it
+        -- (.ref/GameClient.SendCampaignState.il.txt). Lua After patches run once the message is sent.
+        function env.send_campaign_state()
+            local wire = {}
+            env.call_patched("Barotrauma.Networking.GameClient", "SendCampaignState", game_client, {}, function()
+                for sid, list in pairs(cm_raw._sold_items) do
+                    local entries = {}
+                    for _, si in ipairs(list) do
+                        entries[#entries + 1] = {
+                            prefab = si.ItemPrefab.Identifier,
+                            prefab_ref = si.ItemPrefab,
+                            id = si.ID,
+                            removed = si.Removed == true,
+                            origin = si.Origin,
+                            price = si.ItemPrefab._price,
+                        }
+                    end
+                    wire[sid] = entries
+                end
+            end)
+            env.all_sends[#env.all_sends + 1] = wire
+            if env.server_model then
+                -- The server reads its own copy of the message.
+                local copy = {}
+                for sid, entries in pairs(wire) do
+                    copy[sid] = {}
+                    for i, e in ipairs(entries) do
+                        local c = {}
+                        for k, v in pairs(e) do c[k] = v end
+                        copy[sid][i] = c
+                    end
+                end
+                server_receive(copy)
+            end
+            return wire
+        end
+
+        -- Simulates Store.SellItems: calls CargoManager.SellItems then SendCampaignState (Store.cs:2535-2536).
+        -- sent_campaign_states keeps the active store's SoldItems from each sale send only.
         function store_raw.SellItems(tab)
             local crate_dict = (tab == StoreTab.Sell) and cm_raw._sell_crate or cm_raw._sub_crate
             local copy = {}
@@ -1350,12 +1544,22 @@ local function new_env(opts)
             end
             cm_raw.SellItems(store_raw.ActiveStore.Identifier, copy, tab)
             if env.is_mp then
-                -- Snapshot SoldItems as sent over the wire by SendCampaignState!
-                local wire = {}
-                for _, si in ipairs(get_list_in(cm_raw._sold_items, store_raw.ActiveStore.Identifier)) do
-                    wire[#wire + 1] = { prefab = si.ItemPrefab.Identifier, id = si.ID, origin = si.Origin, }
-                end
-                env.sent_campaign_states[#env.sent_campaign_states + 1] = wire
+                local wire = env.send_campaign_state()
+                env.sent_campaign_states[#env.sent_campaign_states + 1] = wire[store_raw.ActiveStore.Identifier] or {}
+            end
+        end
+
+        -- Store.Update while the store tab is shown (Store.cs:2673-2690): consumes the refresh flags.
+        function store_raw.Update()
+            if store_raw.ActiveStore == nil then return end
+            store_raw.needsItemsToSellRefresh = false -- the stub's sellable lists are always current
+            if store_raw.needsRefresh then
+                store_raw.needsRefresh = false
+                store_raw.UpdateOwnedItems()
+                store_raw.RefreshShoppingCrateList(StoreTab.Sell)
+                store_raw.RefreshStoreSellList()
+                store_raw.RefreshShoppingCrateList(StoreTab.SellSub)
+                store_raw.RefreshStoreSellFromSubList()
             end
         end
 
@@ -1450,7 +1654,7 @@ run_test("SP Sell: B1-B7 UI, buttons, reconciliation, requested goods, B5 pick, 
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     eq("active on client", SellByQuality.store.is_active(), true)
-    eq("9 patches registered", env.count_patches(), 9)
+    eq("10 patches registered", env.count_patches(), 10)
 
     -- Data precondition: divingknife carries Quality and is only sellable at >= 90% condition.
     local knife = env.new_prefab("divingknife", 29, false)
@@ -1668,6 +1872,7 @@ run_test("F3/S2 MP SellSub: sets SoldItem.ID + SoldEntity.Item before SendCampai
     eq("campaign state sent once", #env.sent_campaign_states, 1)
     eq("wire SoldItem count", #env.sent_campaign_states[1], 1)
     eq("wire SoldItem ID is lowest-cond Masterwork (404)", env.sent_campaign_states[1][1].id, 404)
+    eq("first send carries 404 as not Removed, so the server sells it", env.sent_campaign_states[1][1].removed, false)
     eq("SoldEntity[1].Item is item 404", w.cm_raw._sold_entities[1].Item.ID, 404)
     eq("SoldEntity[1].Status is Local", w.cm_raw._sold_entities[1].Status, env.SellStatus.Local)
 
@@ -1682,7 +1887,9 @@ run_test("F3/S2 MP SellSub: sets SoldItem.ID + SoldEntity.Item before SendCampai
     eq("campaign state sent twice", #env.sent_campaign_states, 2)
     eq("wire has 2 SoldItems", #env.sent_campaign_states[2], 2)
     eq("sale 1 ID still 404", env.sent_campaign_states[2][1].id, 404)
+    eq("M1: the resent 404 is Removed, so the server does not pay it again", env.sent_campaign_states[2][1].removed, true)
     eq("sale 2 ID is 403 (no duplicate!)", env.sent_campaign_states[2][2].id, 403)
+    eq("sale 2 entry 403 is sent once as not Removed", env.sent_campaign_states[2][2].removed, false)
     eq("SoldEntity[2].Item is 403", w.cm_raw._sold_entities[2].Item.ID, 403)
 
     -- S2: Verify SetSoldItems confirms both without calling SetItem a second time!
@@ -2146,9 +2353,20 @@ run_test("B4 roundEnd & cl_reloadlua idempotency + void return check", function(
     env.hooks.roundEnd["SellByQuality.roundEnd"]()
     eq("roundEnd drops choices", next(SellByQuality.store.get_state().choices), nil)
 
-    -- cl_reloadlua re-runs init.lua without duplicating patches
+    -- cl_reloadlua re-runs init.lua without duplicating patches. The stub keys patches by identifier and
+    -- gives an identifier-less patch a new GUID, as LuaPatcherService does, so a patch registered under a
+    -- new identifier on each load would stack here and raise the count.
+    local ids_before = {}
+    for key, bucket in pairs(env.patches) do
+        for id in pairs(bucket) do ids_before[key .. "|" .. id] = true end
+    end
     env.load_mod()
-    eq("still 9 patches after reload", env.count_patches(), 9)
+    eq("still 10 patches after reload", env.count_patches(), 10)
+    for key, bucket in pairs(env.patches) do
+        for id in pairs(bucket) do
+            check("patch " .. key .. "|" .. id .. " existed before reload", ids_before[key .. "|" .. id] == true)
+        end
+    end
     eq("still active after reload", SellByQuality.store.is_active(), true)
 end)
 
@@ -2211,6 +2429,682 @@ end
 
 run_test("F3: sale inside the 10s window, inventory tab", function() sale_within_window("inv") end)
 run_test("F3: sale inside the 10s window, sub tab", function() sale_within_window("sub") end)
+
+-- M1 / T1: a multiplayer sub sale is paid once, however often the campaign state is resent ----------
+
+local function plus_on(row, line_idx)
+    return row.FindChild("sbq_quality_group", false)._children[line_idx].FindChild("sbq_q_plus", false)
+end
+
+local function minus_on(row, line_idx)
+    return row.FindChild("sbq_quality_group", false)._children[line_idx].FindChild("sbq_q_minus", false)
+end
+
+local function line_text(row, line_idx, child_idx)
+    return row.FindChild("sbq_quality_group", false)._children[line_idx]._children[child_idx].Text.SanitizedValue
+end
+
+local function chosen_text(row, line_idx)
+    return row.FindChild("sbq_quality_group", false)._children[line_idx]
+        .FindChild("sbq_q_count", false).Text.SanitizedValue
+end
+
+-- Data precondition: divingknife has Quality and sells only at >= 90% condition (weapons.xml:871).
+local function mp_sub_world(env, store_id)
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info(store_id, 5000)
+    local sub = {
+        env.new_item(knife, { id = 401, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 402, quality = 0, condition = 95, }),
+        env.new_item(knife, { id = 403, quality = 3, condition = 100, }),
+        env.new_item(knife, { id = 404, quality = 3, condition = 92, }),
+    }
+    local w = env.new_world(store_info, {}, sub)
+    w.store_raw.RefreshStoreSellFromSubList()
+    return w, find_row(w.store_raw.storeSellFromSubList.Content, knife)
+end
+
+run_test("M1 MP SellSub: a second sale before the server's reply pays each copy once", function()
+    local env = new_env({ multiplayer = true, start_time = 100, server_model = true, })
+    env.load_mod()
+    local w, row = mp_sub_world(env, "merchant_m1a")
+
+    eq("M1a plus Masterwork", plus_on(row, 2).OnClicked(), true)
+    w.store_raw.SellItems(env.StoreTab.SellSub)
+    local first = env.all_sends[#env.all_sends].merchant_m1a
+    eq("M1a first send names 404", first[1].id, 404)
+    eq("M1a first send carries Removed = false", first[1].removed, false)
+    eq("M1a server removed 404", env.server.removed_items[1] and env.server.removed_items[1].ID, 404)
+    eq("M1a server paid once", env.server.wallet, 29)
+
+    env.now = 101
+    w.store_raw.RefreshStoreSellFromSubList()
+    eq("M1a plus the other Masterwork", plus_on(row, 2).OnClicked(), true)
+    w.store_raw.SellItems(env.StoreTab.SellSub)
+    local second = env.all_sends[#env.all_sends].merchant_m1a
+    eq("M1a resent 404 is Removed", second[1].removed, true)
+    eq("M1a new 403 is not Removed", second[2].removed, false)
+    eq("M1a two copies removed", #env.server.removed_items, 2)
+    eq("M1a one payout per copy removed", env.server.wallet, 29 * #env.server.removed_items)
+
+    -- Any later send still pays nothing more.
+    env.send_campaign_state()
+    eq("M1a later send pays nothing more", env.server.wallet, 58)
+end)
+
+run_test("M1 MP SellSub: crate [+] and [-] before the server's reply never pay the sale again", function()
+    local env = new_env({ multiplayer = true, start_time = 100, server_model = true, })
+    env.load_mod()
+    local w, row = mp_sub_world(env, "merchant_m1b")
+
+    plus_on(row, 2).OnClicked()
+    w.store_raw.SellItems(env.StoreTab.SellSub)
+    eq("M1b sale paid once", env.server.wallet, 29)
+
+    env.now = 101
+    w.store_raw.RefreshStoreSellFromSubList()
+    local sends_before = #env.all_sends
+    eq("M1b [+] before the reply", plus_on(row, 2).OnClicked(), true)
+    eq("M1b [-] before the reply", minus_on(row, 2).OnClicked(), true)
+    eq("M1b each crate change sent the campaign state", #env.all_sends, sends_before + 2)
+    eq("M1b resent sale entry is Removed", env.all_sends[#env.all_sends].merchant_m1b[1].removed, true)
+    eq("M1b one copy removed", #env.server.removed_items, 1)
+    eq("M1b one payout per copy removed", env.server.wallet, 29 * #env.server.removed_items)
+end)
+
+run_test("M1: never marks inventory entries or entries left at ID 0; pending entries cleared on round end and reload", function()
+    local env = new_env({ multiplayer = true, start_time = 100, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_m1c", 5000)
+    local inv = {
+        env.new_item(knife, { id = 451, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 452, quality = 3, condition = 100, }),
+    }
+    local sub = {
+        env.new_item(knife, { id = 461, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 462, quality = 3, condition = 100, }),
+    }
+    local w = env.new_world(store_info, inv, sub)
+
+    -- Inventory sale: vanilla already gives the entry the item's ID; the mod must leave it alone.
+    w.store_raw.RefreshStoreSellList()
+    plus_on(find_row(w.store_raw.storeSellList.Content, knife), 2).OnClicked()
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    env.send_campaign_state()
+    local inv_entry = env.all_sends[#env.all_sends].merchant_m1c[1]
+    eq("M1c inventory entry keeps its ID", inv_entry.id, 452)
+    eq("M1c inventory entry never marked Removed", inv_entry.removed, false)
+
+    -- Sub sale where SetItemId fails: the entry stays at ID 0 and is never marked.
+    env.fail_set_item_id = true
+    w.store_raw.RefreshStoreSellFromSubList()
+    plus_on(find_row(w.store_raw.storeSellFromSubList.Content, knife), 2).OnClicked()
+    w.store_raw.SellItems(env.StoreTab.SellSub)
+    env.send_campaign_state()
+    local zero_entry = env.all_sends[#env.all_sends].merchant_m1c[2]
+    eq("M1c sub entry left at ID 0", zero_entry.id, 0)
+    eq("M1c ID-0 entry never marked Removed", zero_entry.removed, false)
+    env.fail_set_item_id = false
+
+    -- Round end: an assigned entry not yet sent is forgotten, so a later send cannot mark it.
+    env.now = 120
+    w.cm_raw.SetSoldItems({})
+    w.cm_raw._sold_entities = {}
+    w.cm_raw._sub_crate = {}
+    w.store_raw.RefreshStoreSellFromSubList()
+    plus_on(find_row(w.store_raw.storeSellFromSubList.Content, knife), 2).OnClicked()
+    w.cm_raw.SellItems("merchant_m1c", { env.new_purchased_item(knife, 1), }, env.StoreTab.SellSub)
+    eq("M1c unsent sub entry has the chosen ID", w.cm_raw._sold_items.merchant_m1c[1].ID, 462)
+    env.hooks.roundEnd["SellByQuality.roundEnd"]()
+    env.send_campaign_state()
+    eq("M1c roundEnd clears the pending entry", w.cm_raw._sold_items.merchant_m1c[1].Removed, false)
+
+    -- Reload: same.
+    env.now = 140
+    w.cm_raw.SetSoldItems({})
+    w.cm_raw._sold_entities = {}
+    w.cm_raw._sub_crate = {}
+    w.store_raw.RefreshStoreSellFromSubList()
+    plus_on(find_row(w.store_raw.storeSellFromSubList.Content, knife), 2).OnClicked()
+    w.cm_raw.SellItems("merchant_m1c", { env.new_purchased_item(knife, 1), }, env.StoreTab.SellSub)
+    eq("M1c second unsent sub entry has the chosen ID", w.cm_raw._sold_items.merchant_m1c[1].ID, 462)
+    env.load_mod()
+    env.send_campaign_state()
+    eq("M1c reload clears the pending entry", w.cm_raw._sold_items.merchant_m1c[1].Removed, false)
+end)
+
+run_test("S4: SendCampaignState patch failure rolls back every patch", function()
+    local env = new_env({ fail_patch = "SendCampaignState", })
+    env.load_mod()
+    eq("inactive when SendCampaignState cannot be patched", SellByQuality.store.is_active(), false)
+    eq("no patches remain", env.count_patches(), 0)
+    eq("one clear log line", #env.logs, 1)
+end)
+
+-- T2: [-] on both tabs ------------------------------------------------------------------------------
+
+run_test("T2 [-] on Sell and Submarine tabs: crate decreases, choice follows, 0 drops it, rejected [-] changes nothing", function()
+    for _, tab_name in ipairs({ "inv", "sub", }) do
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local knife = env.new_prefab("divingknife", 29, false)
+        local store_info = env.new_store_info("merchant_t2", 5000)
+        local items = {
+            env.new_item(knife, { id = 1001, quality = 0, condition = 100, }),
+            env.new_item(knife, { id = 1002, quality = 3, condition = 100, }),
+            env.new_item(knife, { id = 1003, quality = 3, condition = 95, }),
+        }
+        local is_inv = tab_name == "inv"
+        local w = is_inv and env.new_world(store_info, items, {}) or env.new_world(store_info, {}, items)
+        local key = is_inv and "sell" or "sell_sub"
+        local refresh = is_inv and w.store_raw.RefreshStoreSellList or w.store_raw.RefreshStoreSellFromSubList
+        local list = is_inv and w.store_raw.storeSellList or w.store_raw.storeSellFromSubList
+        local function crate_of()
+            local pi = is_inv and w.cm_raw.GetSellCrateItem(store_info, knife) or w.cm_raw.GetSubCrateItem(store_info, knife)
+            return pi and pi.Quantity or 0
+        end
+        local function choice_of()
+            local by_tab = SellByQuality.store.get_state().choices[key]
+            return by_tab and by_tab.merchant_t2 and by_tab.merchant_t2.divingknife or {}
+        end
+        refresh()
+        local row = find_row(list.Content, knife)
+        plus_on(row, 1).OnClicked()
+        plus_on(row, 2).OnClicked()
+        plus_on(row, 2).OnClicked()
+        eq(tab_name .. " crate 3 after 1 Normal + 2 Masterwork", crate_of(), 3)
+
+        eq(tab_name .. " [-] Masterwork", minus_on(row, 2).OnClicked(), true)
+        eq(tab_name .. " crate 2", crate_of(), 2)
+        eq(tab_name .. " Masterwork choice follows (1)", choice_of()[3], 1)
+        eq(tab_name .. " Normal choice kept (1)", choice_of()[0], 1)
+
+        w.store_raw._reject_modify = true
+        eq(tab_name .. " rejected [-] returns false", minus_on(row, 1).OnClicked(), false)
+        eq(tab_name .. " rejected [-] keeps the crate", crate_of(), 2)
+        eq(tab_name .. " rejected [-] keeps the Normal choice", choice_of()[0], 1)
+        eq(tab_name .. " rejected [-] keeps the Masterwork choice", choice_of()[3], 1)
+        w.store_raw._reject_modify = false
+
+        eq(tab_name .. " [-] Normal", minus_on(row, 1).OnClicked(), true)
+        eq(tab_name .. " crate 1", crate_of(), 1)
+        eq(tab_name .. " Normal choice gone", choice_of()[0], nil)
+        eq(tab_name .. " [-] last Masterwork", minus_on(row, 2).OnClicked(), true)
+        eq(tab_name .. " crate empty", crate_of(), 0)
+        refresh()
+        eq(tab_name .. " choice dropped at 0", SellByQuality.store.get_state().choices[key], nil)
+        eq(tab_name .. " [-] at 0 refused", minus_on(row, 2).OnClicked(), false)
+        eq(tab_name .. " crate still empty", crate_of(), 0)
+    end
+end)
+
+-- T3: narrow owned label ----------------------------------------------------------------------------
+
+run_test("T3 narrow owned label: exact compact text where it fits, exact truncated text where it does not", function()
+    local function owned_text_at(width)
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local knife = env.new_prefab("divingknife", 29, false)
+        local store_info = env.new_store_info("merchant_t3", 5000)
+        local inv = {
+            env.new_item(knife, { id = 1101, quality = 0, condition = 100, }),
+            env.new_item(knife, { id = 1102, quality = 1, condition = 100, }),
+            env.new_item(knife, { id = 1103, quality = 3, condition = 100, }),
+        }
+        local w = env.new_world(store_info, inv, {})
+        w.store_raw._owned_label_width = width
+        w.store_raw.UpdateOwnedItems()
+        w.store_raw.RefreshStoreSellList()
+        local row = find_row(w.store_raw.storeSellList.Content, knife)
+        return row.FindChild("owned", true).Text.SanitizedValue, row.ToolTip.SanitizedValue
+    end
+    -- Stub font: 8 px per character at TextScale 0.85, so the full text (41 characters) needs 279 px
+    -- and the compact one (31 characters) 211 px.
+    eq("full text when it fits", owned_text_at(300), "Owned: 3 (1 Normal, 1 Good, 1 Masterwork)")
+    local compact, compact_tip = owned_text_at(220)
+    eq("compact text leaves Normal out", compact, "Owned: 3 (1 Good, 1 Masterwork)")
+    check("compact tooltip keeps the full breakdown", compact_tip:find("1 Normal, 1 Good, 1 Masterwork", 1, true) ~= nil)
+    -- 150 px: ToolBox.LimitString gets floor(150 / 0.85) = 176 px, 22 characters in the stub.
+    eq("truncated text", owned_text_at(150), "Owned: 3 (1 Good, 1...")
+end)
+
+-- T4: sub owned-scan exclusions ---------------------------------------------------------------------
+
+run_test("T4 owned scan: attached, wired, non-interactable and character-carried sub copies are not counted", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_t4", 5000)
+    local conn = { _clr_type = "Barotrauma.Items.Components.Connection", }
+    local function holdable_attached()
+        return { _clr_type = "Barotrauma.Items.Components.Holdable", Attachable = true, Attached = true, }
+    end
+    -- Wire.Connections is a Connection[2]. Through an enumerator nulls are skipped; converted to a table
+    -- (IList) a null first slot is a hole. _slots is what the vanilla stub filter reads.
+    local function wire_first_slot()
+        -- Each read of the property gives a fresh enumerator, as MoonSharp does.
+        return setmetatable({ _clr_type = "Barotrauma.Items.Components.Wire", _slots = { conn, }, }, {
+            __index = function(t, key)
+                if key == "Connections" then return make_iter(t._slots) end
+                return nil
+            end,
+        })
+    end
+    local function wire_second_slot_only()
+        return { _clr_type = "Barotrauma.Items.Components.Wire", Connections = { [2] = conn, }, _slots = { [2] = conn, }, }
+    end
+    local hidden_container = { IsPlayerTeamInteractable = false, }
+    local outsider = { _clr_type = "Barotrauma.Character", }
+    local sub = {
+        env.new_item(knife, { id = 1201, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1202, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1203, quality = 3, condition = 100, }), -- the one counted Masterwork
+        env.new_item(knife, { id = 1204, quality = 3, components = { holdable_attached(), }, }),
+        env.new_item(knife, { id = 1205, quality = 3, components = { wire_first_slot(), }, }),
+        env.new_item(knife, { id = 1206, quality = 3, components = { wire_second_slot_only(), }, }),
+        env.new_item(knife, { id = 1207, quality = 3, interactable = false, }),
+        env.new_item(knife, { id = 1208, quality = 3, container = hidden_container, }),
+        env.new_item(knife, { id = 1209, quality = 3, owner = outsider, }),
+    }
+    local w = env.new_world(store_info, {}, sub)
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellFromSubList()
+    local row = find_row(w.store_raw.storeSellFromSubList.Content, knife)
+    eq("only the free Masterwork copy is in the split", row.FindChild("owned", true).Text.SanitizedValue,
+        "Owned: 3 (2 Normal, 1 Masterwork)")
+end)
+
+-- T5: crate rows ------------------------------------------------------------------------------------
+
+run_test("T5 RefreshShoppingCrateList: owned split on Sell and Submarine crate rows, vanilla on Buy", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_t5", 5000)
+    local inv = {
+        env.new_item(knife, { id = 1301, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1302, quality = 3, condition = 100, }),
+    }
+    local sub = {
+        env.new_item(knife, { id = 1311, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1312, quality = 3, condition = 100, }),
+    }
+    local w = env.new_world(store_info, inv, sub)
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.ModifySellQuantity(env.new_purchased_item(knife, 1), 1)
+    w.store_raw.ModifySellFromSubQuantity(env.new_purchased_item(knife, 1), 1)
+    w.cm_raw._buy_crate.merchant_t5 = { env.new_purchased_item(knife, 1), }
+
+    local split = "Owned: 4 (2 Normal, 2 Masterwork)"
+    w.store_raw.RefreshShoppingCrateList(env.StoreTab.Sell)
+    local sell_row = find_row(w.store_raw.shoppingCrateSellList.Content, knife)
+    eq("Sell crate row shows the split", sell_row.FindChild("owned", true).Text.SanitizedValue, split)
+    eq("Sell crate tooltip has the breakdown", sell_row.ToolTip.SanitizedValue, "divingknife\n\nOwned: 4\n2 Normal, 2 Masterwork")
+    w.store_raw.RefreshShoppingCrateList(env.StoreTab.SellSub)
+    local sub_row = find_row(w.store_raw.shoppingCrateSellFromSubList.Content, knife)
+    eq("Submarine crate row shows the split", sub_row.FindChild("owned", true).Text.SanitizedValue, split)
+    w.store_raw.RefreshShoppingCrateList(env.StoreTab.Buy)
+    local buy_row = find_row(w.store_raw.shoppingCrateBuyList.Content, knife)
+    eq("Buy crate row keeps vanilla text", buy_row.FindChild("owned", true).Text.SanitizedValue, "Owned: 4")
+    eq("Buy crate tooltip untouched", buy_row.ToolTip.SanitizedValue, "divingknife\n\nOwned: 4")
+end)
+
+-- T6: merchant balance ------------------------------------------------------------------------------
+
+run_test("T6 sale skipped for merchant balance keeps the crate and the choice", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local bandage = env.new_prefab("bandage", 15, false)
+    local store_info = env.new_store_info("merchant_t6", 20)
+    local inv = {
+        env.new_item(bandage, { id = 1401, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1402, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1403, quality = 3, condition = 100, }),
+    }
+    local w = env.new_world(store_info, inv, {})
+    w.store_raw.ModifySellQuantity(env.new_purchased_item(bandage, 1), 1)
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, knife)
+    plus_on(row, 2).OnClicked()
+    -- CargoManager.SellItems skips a crate line the merchant cannot pay for.
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    eq("only the bandage sold", #env.removed_queue, 1)
+    eq("bandage removed", env.removed_queue[1] and env.removed_queue[1].ID, 1401)
+    eq("knife stays in the crate", w.cm_raw.GetSellCrateItem(store_info, knife).Quantity, 1)
+    local by_store = SellByQuality.store.get_state().choices.sell
+    eq("Masterwork choice kept", by_store and by_store.merchant_t6.divingknife[3], 1)
+    w.store_raw.RefreshStoreSellList()
+    eq("Masterwork line still shows 1 chosen", chosen_text(row, 2), "1")
+    eq("Normal line shows 0 chosen", chosen_text(row, 1), "0")
+end)
+
+-- T7: guards ----------------------------------------------------------------------------------------
+
+run_test("T7 guards: store changed, no sub-sell permission, missing quality label", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_a = env.new_store_info("merchant_t7a", 5000)
+    local store_b = env.new_store_info("merchant_t7b", 5000)
+    local items = {
+        env.new_item(knife, { id = 1501, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1502, quality = 2, condition = 100, }),
+    }
+    local w = env.new_world(store_a, items, {})
+    w.store_raw.RefreshStoreSellList()
+    local stale_plus = plus_on(find_row(w.store_raw.storeSellList.Content, knife), 2)
+    w.store_raw.ActiveStore = store_b
+    eq("click after the active store changed does nothing", stale_plus.OnClicked(), false)
+    eq("no crate line at the new store", w.cm_raw.GetSellCrateItem(store_b, knife), nil)
+    eq("no crate line at the old store", w.cm_raw.GetSellCrateItem(store_a, knife), nil)
+    eq("no choice recorded", SellByQuality.store.get_state().choices.sell, nil)
+
+    local env2 = new_env({ multiplayer = false, })
+    env2.localized_table["itemname.quality2"] = nil -- the game has no text for this quality
+    env2.load_mod()
+    local knife2 = env2.new_prefab("divingknife", 29, false)
+    local store_c = env2.new_store_info("merchant_t7c", 5000)
+    local sub = {
+        env2.new_item(knife2, { id = 1511, quality = 0, condition = 100, }),
+        env2.new_item(knife2, { id = 1512, quality = 2, condition = 100, }),
+    }
+    local w2 = env2.new_world(store_c, {}, sub)
+    w2.store_raw.HasSellSubPermissions = false
+    w2.store_raw.RefreshStoreSellFromSubList()
+    local row = find_row(w2.store_raw.storeSellFromSubList.Content, knife2)
+    local plus = plus_on(row, 2)
+    eq("sub [+] disabled without permission", plus.Enabled, false)
+    eq("sub [+] click refused without permission", plus.OnClicked(), false)
+    eq("sub crate untouched", w2.cm_raw.GetSubCrateItem(store_c, knife2), nil)
+    eq("missing quality label falls back to Q2", line_text(row, 2, 1), "Q2")
+    eq("other labels still come from the game", line_text(row, 1, 1), "Normal quality")
+end)
+
+-- T8: the game's two-number owned text --------------------------------------------------------------
+
+run_test("T8 owned split keeps the game's two-number owned text", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_t8", 5000)
+    local inv = {}
+    for i = 1, 4 do inv[#inv + 1] = env.new_item(knife, { id = 1600 + i, quality = 0, condition = 100, }) end
+    inv[#inv + 1] = env.new_item(knife, { id = 1605, quality = 3, condition = 100, })
+    inv[#inv + 1] = env.new_item(knife, { id = 1606, quality = 3, condition = 100, })
+    -- One more knife bought but empty: NonEmpty 6, Total 7.
+    local w = env.new_world(store_info, inv, {}, { { prefab = knife, qty = 1, empty = true, }, })
+    w.store_raw._owned_label_width = 400
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, knife)
+    eq("two-number base text kept", row.FindChild("owned", true).Text.SanitizedValue, "Owned: 6 (7) (5 Normal, 2 Masterwork)")
+end)
+
+-- B1 / T9: the inventory Sell tab shows a rejected copy again once the window ends -----------------
+
+local function b1_setup(start)
+    local env = new_env({ multiplayer = true, start_time = start, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_b1", 5000)
+    local inv = {
+        env.new_item(knife, { id = 1701, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1702, quality = 3, condition = 100, }),
+    }
+    local w = env.new_world(store_info, inv, {})
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, knife)
+    plus_on(row, 2).OnClicked()
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    env.advance(start + 2)
+    w.cm_raw.SetSoldItems({}) -- the server rejected the sale
+    w.store_raw.RefreshStoreSellList() -- a rebuild inside the window hides the withheld copy
+    return env, w, row
+end
+
+run_test("B1 MP Sell tab: an open store shows a rejected copy again when the 10 s window ends", function()
+    local env, w, row = b1_setup(100)
+    eq("B1 hidden inside the window", row.UserData.Quantity, 1)
+    eq("B1 no lines inside the window", row.FindChild("sbq_quality_group", false), nil)
+    env.advance(110)
+    eq("B1 no refresh requested before the window has passed", w.store_raw.needsRefresh, false)
+    env.advance(110.3)
+    eq("B1 refresh requested once the window ends", w.store_raw.needsRefresh, true)
+    eq("B1 sellable list refresh requested", w.store_raw.needsItemsToSellRefresh, true)
+    w.store_raw.Update()
+    eq("B1 copy shown again without user action", row.UserData.Quantity, 2)
+    check("B1 quality lines back", row.FindChild("sbq_quality_group", false) ~= nil)
+end)
+
+run_test("B1 does nothing when the store is closed, on another tab, after round end or after a reload", function()
+    local env, w = b1_setup(200)
+    w.campaign.ShowCampaignUI = false
+    env.advance(211)
+    eq("B1 closed campaign UI: no refresh", w.store_raw.needsRefresh, false)
+
+    env, w = b1_setup(300)
+    w.store_raw.campaignUI.SelectedTab = env.InteractionType.Map
+    env.advance(311)
+    eq("B1 other campaign tab: no refresh", w.store_raw.needsRefresh, false)
+
+    env, w = b1_setup(400)
+    env.hooks.roundEnd["SellByQuality.roundEnd"]()
+    env.advance(411)
+    eq("B1 round ended: no refresh", w.store_raw.needsRefresh, false)
+
+    env, w = b1_setup(500)
+    w.campaign.ShowCampaignUI = false -- closed while reloading, so the reload itself asks nothing
+    env.load_mod()
+    w.campaign.ShowCampaignUI = true
+    env.advance(511)
+    eq("B1 Lua reloaded: the old load's timer does nothing", w.store_raw.needsRefresh, false)
+end)
+
+-- B2 / T9: cl_reloadlua with the store open ---------------------------------------------------------
+
+local function b2_setup()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local req_wrench = env.new_prefab("wrench", 20, false)
+    local store_info = env.new_store_info("merchant_b2", 5000, { req_wrench, })
+    local inv = {
+        env.new_item(knife, { id = 1801, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 1802, quality = 3, condition = 100, }),
+        env.new_item(req_wrench, { id = 1803, quality = 0, condition = 100, }),
+        env.new_item(req_wrench, { id = 1804, quality = 2, condition = 100, }),
+    }
+    local w = env.new_world(store_info, inv, {})
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, knife)
+    plus_on(row, 2).OnClicked() -- choose the Masterwork copy
+    w.store_raw.RefreshStoreSellList()
+    return env, w, row, find_row(w.store_raw.storeRequestedGoodGroup, req_wrench), knife
+end
+
+run_test("B2 reload with the store open: the sell tabs are rebuilt from the new, empty state", function()
+    local env, w, row, _, knife = b2_setup()
+    local old_group = row.FindChild("sbq_quality_group", false)
+    eq("B2 before reload Masterwork chosen", chosen_text(row, 2), "1")
+    env.load_mod()
+    eq("B2 rebuild requested after a successful install", w.store_raw.needsRefresh, true)
+    w.store_raw.Update()
+    local new_group = row.FindChild("sbq_quality_group", false)
+    check("B2 old line group replaced", new_group ~= nil and new_group ~= old_group)
+    eq("B2 only one line group on the row", #row._children, 2)
+    -- The crate still holds 1 knife; with no stored choice it reconciles to the lowest quality.
+    eq("B2 old Masterwork choice gone", chosen_text(row, 2), "0")
+    eq("B2 crate reconciled to Normal", chosen_text(row, 1), "1")
+    eq("B2 new choice honoured", plus_on(row, 2).OnClicked(), true)
+    eq("B2 crate grows", w.cm_raw.GetSellCrateItem(w.store_raw.ActiveStore, knife).Quantity, 2)
+    eq("B2 new choice recorded", SellByQuality.store.get_state().choices.sell.merchant_b2.divingknife[3], 1)
+
+    -- A closed store is rebuilt by vanilla when it opens, so a reload then asks nothing.
+    w.campaign.ShowCampaignUI = false
+    env.load_mod()
+    eq("B2 closed store: no rebuild requested", w.store_raw.needsRefresh, false)
+end)
+
+run_test("B2 failed install after a reload removes the earlier load's lines and restores the rows", function()
+    local env, w, row, req_row = b2_setup()
+    check("B2f lines before", row.FindChild("sbq_quality_group", false) ~= nil and req_row.FindChild("sbq_quality_group", false) ~= nil)
+    local deals_parent = w.store_raw.storeRequestedGoodGroup.Parent
+    -- Vanilla deals frame with one requested row: header 80 + divider 3 + row 80.
+    check("B2f deals frame grown", deals_parent.Rect.Height > 163)
+    env.logs = {}
+    env.fail_patch = "SendCampaignState"
+    env.load_mod()
+    eq("B2f inactive", SellByQuality.store.is_active(), false)
+    eq("B2f one log line", #env.logs, 1)
+    eq("B2f list row lines removed", row.FindChild("sbq_quality_group", false), nil)
+    eq("B2f list row height restored", row.Rect.Height, 80)
+    eq("B2f list row top group not fixed", row._children[1].RectTransform.IsFixedSize, false)
+    eq("B2f requested row lines removed", req_row.FindChild("sbq_quality_group", false), nil)
+    eq("B2f requested row height restored", req_row.Rect.Height, 80)
+    eq("B2f deals frame back to vanilla", deals_parent.Rect.Height, 163)
+end)
+
+-- E1 / T9: owned split only from a complete scan ----------------------------------------------------
+
+run_test("E1 owned split shows only after both the sub scan and the crew scan succeed", function()
+    for _, which in ipairs({ "fail_sub_scan", "fail_crew_scan", }) do
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local knife = env.new_prefab("divingknife", 29, false)
+        local store_info = env.new_store_info("merchant_e1", 5000)
+        local inv = {
+            env.new_item(knife, { id = 1901, quality = 0, condition = 100, }),
+            env.new_item(knife, { id = 1902, quality = 3, condition = 100, }),
+        }
+        local sub = {
+            env.new_item(knife, { id = 1911, quality = 0, condition = 100, }),
+            env.new_item(knife, { id = 1912, quality = 3, condition = 100, }),
+        }
+        local w = env.new_world(store_info, inv, sub)
+        env[which] = true
+        w.store_raw.UpdateOwnedItems()
+        w.store_raw.RefreshStoreSellList()
+        local row = find_row(w.store_raw.storeSellList.Content, knife)
+        eq(which .. ": vanilla text while the scan fails", row.FindChild("owned", true).Text.SanitizedValue, "Owned: 4")
+        eq(which .. ": vanilla tooltip while the scan fails", row.ToolTip.SanitizedValue, "divingknife\n\nOwned: 4")
+        local scans = w.sub_scan_counter.count
+        w.store_raw.UpdateOwnedItems()
+        eq(which .. ": unchanged totals still rescan after a failed scan", w.sub_scan_counter.count, scans + 1)
+        env[which] = false
+        w.store_raw.UpdateOwnedItems()
+        w.store_raw.RefreshStoreSellList()
+        eq(which .. ": split once both scans succeed", row.FindChild("owned", true).Text.SanitizedValue,
+            "Owned: 4 (2 Normal, 2 Masterwork)")
+    end
+end)
+
+-- E2 / T9: a failed line build leaves the row vanilla -----------------------------------------------
+
+run_test("E2 failed line build removes the partial group and restores height and IsFixedSize", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_e2", 5000)
+    local inv = {
+        env.new_item(knife, { id = 2001, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 2002, quality = 3, condition = 100, }),
+    }
+    local w = env.new_world(store_info, inv, {})
+    local real_button = GUI.Button
+    local buttons = 0
+    GUI.Button = function(...)
+        buttons = buttons + 1
+        if buttons == 3 then error("simulated GUI failure") end -- first button of the second line
+        return real_button(...)
+    end
+    w.store_raw.RefreshStoreSellList()
+    GUI.Button = real_button
+    local row = find_row(w.store_raw.storeSellList.Content, knife)
+    eq("E2 no partial group left", row.FindChild("sbq_quality_group", false), nil)
+    eq("E2 row keeps only its vanilla child", #row._children, 1)
+    eq("E2 row height vanilla", row.Rect.Height, 80)
+    eq("E2 top group not fixed", row._children[1].RectTransform.IsFixedSize, false)
+    local logged = false
+    for _, line in ipairs(env.logs) do
+        if line:find("build_quality_group", 1, true) then logged = true end
+    end
+    check("E2 error logged", logged)
+
+    -- The next build works; removing the lines later also restores IsFixedSize.
+    w.store_raw.RefreshStoreSellList()
+    check("E2 lines built on retry", row.FindChild("sbq_quality_group", false) ~= nil)
+    eq("E2 top group fixed while lines show", row._children[1].RectTransform.IsFixedSize, true)
+    inv[2].Removed = true
+    w.store_raw.RefreshStoreSellList()
+    eq("E2 lines removed", row.FindChild("sbq_quality_group", false), nil)
+    eq("E2 removal restores height", row.Rect.Height, 80)
+    eq("E2 removal restores IsFixedSize", row._children[1].RectTransform.IsFixedSize, false)
+end)
+
+-- E3 / T9: a fallback label is not cached -----------------------------------------------------------
+
+run_test("E3 a Q<n> fallback label is retried on the next build", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_e3", 5000)
+    local inv = {
+        env.new_item(knife, { id = 2101, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 2102, quality = 3, condition = 100, }),
+    }
+    local w = env.new_world(store_info, inv, {})
+    local real_get = TextManager.Get
+    TextManager.Get = function(tag)
+        if tag == "itemname.quality3" then error("text not loaded yet") end
+        return real_get(tag)
+    end
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, knife)
+    eq("E3 fallback while the text fails", line_text(row, 2, 1), "Q3")
+    TextManager.Get = real_get
+    w.store_raw.RefreshStoreSellList()
+    eq("E3 game label on the next build", line_text(row, 2, 1), "Masterwork quality")
+end)
+
+-- E4 / T9: re-apply the split after the forced rescan, tooltip and crate rows included --------------
+
+run_test("E4 forced rescan re-applies the split to list and crate rows, tooltips included", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_e4", 5000)
+    local k2 = env.new_item(knife, { id = 2202, quality = 0, condition = 100, })
+    local sub = {
+        env.new_item(knife, { id = 2201, quality = 0, condition = 100, }),
+        k2,
+        env.new_item(knife, { id = 2203, quality = 3, condition = 100, }),
+    }
+    local w = env.new_world(store_info, {}, sub)
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.ModifySellFromSubQuantity(env.new_purchased_item(knife, 1), 1)
+    w.store_raw.RefreshShoppingCrateList(env.StoreTab.SellSub)
+    w.store_raw.RefreshStoreSellFromSubList()
+    local row = find_row(w.store_raw.storeSellFromSubList.Content, knife)
+    eq("E4 first split", row.FindChild("owned", true).Text.SanitizedValue, "Owned: 3 (2 Normal, 1 Masterwork)")
+
+    -- Same total, different qualities: the 1.5 s UpdateOwnedItems skips the sub walk (F9).
+    k2.Removed = true
+    sub[#sub + 1] = env.new_item(knife, { id = 2204, quality = 3, condition = 100, })
+    w.store_raw.UpdateOwnedItems()
+    -- Vanilla order (RefreshSelling): crate list first, then the store list with the forced rescan.
+    w.store_raw.RefreshShoppingCrateList(env.StoreTab.SellSub)
+    w.store_raw.RefreshStoreSellFromSubList()
+
+    local new_split = "Owned: 3 (1 Normal, 2 Masterwork)"
+    eq("E4 list row label re-applied", row.FindChild("owned", true).Text.SanitizedValue, new_split)
+    eq("E4 list row tooltip re-applied, old line replaced", row.ToolTip.SanitizedValue,
+        "divingknife\n\nOwned: 3\n1 Normal, 2 Masterwork")
+    local crate_row = find_row(w.store_raw.shoppingCrateSellFromSubList.Content, knife)
+    eq("E4 crate row label re-applied", crate_row.FindChild("owned", true).Text.SanitizedValue, new_split)
+    eq("E4 crate row tooltip re-applied", crate_row.ToolTip.SanitizedValue, "divingknife\n\nOwned: 3\n1 Normal, 2 Masterwork")
+end)
 
 -- Summary -----------------------------------------------------------------------------------------
 

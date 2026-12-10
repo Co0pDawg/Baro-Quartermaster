@@ -30,6 +30,12 @@ local HOLDABLE_CLASS = "Barotrauma.Items.Components.Holdable"
 local WIRE_CLASS = "Barotrauma.Items.Components.Wire"
 local CHARACTER_CLASS = "Barotrauma.Character"
 local LAYOUT_GROUP_CLASS = "Barotrauma.GUILayoutGroup"
+local GAME_CLIENT_CLASS = "Barotrauma.Networking.GameClient"
+local INTERACTION_TYPE_CLASS = "Barotrauma.CampaignMode+InteractionType"
+
+-- Extra delay after the recently-sold window before asking an open store to rebuild (B1), so the
+-- window has expired by the time vanilla rebuilds the sellable lists.
+local WINDOW_REFRESH_MARGIN_MS = 250
 
 -- Module state (reset on install / cl_reloadlua / roundEnd) ---------------------------------------
 
@@ -42,16 +48,19 @@ local owned_totals = {} -- prefab_id -> vanilla OwnedItems[prefab].Total
 local owned_high = {} -- prefab_id -> { [q] = count } for q >= 1
 local owned_scan_valid = false -- true once owned_high matches owned_totals (F9)
 local base_owned_text = {} -- prefab_id -> vanilla owned label string (idempotent re-fit)
+local appended_breakdowns = {} -- prefab_id -> { [breakdown] = true } lines this mod added to tooltips
 local quality_labels_cache = nil -- { rich = { [q] = str }, plain = { [q] = str }, short = { [q] = str } }
+local pending_removed = {} -- SoldItems this mod gave an ID to, not yet sent to the server (M1)
+local round_epoch = 0 -- bumped by reset_round, so timers from an earlier round do nothing
 local StoreTab = nil
 local SellOrigin = nil
+local InteractionType = nil
 
 -- Helpers -----------------------------------------------------------------------------------------
 
 local function get_time()
-    local timer = _G["Timer"]
-    if timer ~= nil and timer.GetTime ~= nil then
-        local ok, t = pcall(function() return timer.GetTime() end)
+    if Timer ~= nil and Timer.GetTime ~= nil then
+        local ok, t = pcall(function() return Timer.GetTime() end)
         if ok and type(t) == "number" then
             return t
         end
@@ -167,9 +176,11 @@ end
 
 -- Quality labels from the game's localized text (itemname.quality0..3, B2) ------------------------
 
+-- Returns the labels and whether every quality resolved from the game's text (no "Q<n>" fallback).
 local function load_quality_labels()
     local rich_map = {}
     local plain_map = {}
+    local complete = true
     for q = 0, 3 do
         local raw = try("TextManager.Get", function()
             local tag = "itemname.quality" .. tostring(q)
@@ -180,9 +191,15 @@ local function load_quality_labels()
                 loc = TextManager.GetWithVariable(tag, "[itemname]", empty_loc)
                 val = localized_value(loc)
             end
+            if val == tag then
+                return "" -- still unresolved: use the fallback label
+            end
             return val
         end) or ""
         local parsed = core.parse_quality_label(raw, q)
+        if parsed.fallback then
+            complete = false
+        end
         rich_map[q] = parsed.rich
         plain_map[q] = parsed.plain
     end
@@ -191,27 +208,31 @@ local function load_quality_labels()
         rich = rich_map,
         plain = plain_map,
         short = short_map,
-    }
+    }, complete
 end
 
 local function get_quality_labels()
-    if quality_labels_cache == nil then
-        quality_labels_cache = load_quality_labels()
+    if quality_labels_cache ~= nil then
+        return quality_labels_cache
     end
-    return quality_labels_cache
+    local labels, complete = load_quality_labels()
+    -- E3: a "Q<n>" fallback is never cached, so the next build tries the game's text again.
+    if complete then
+        quality_labels_cache = labels
+    end
+    return labels
 end
 
 local function get_quality_label(q)
     local labels = get_quality_labels()
     if labels.rich[q] ~= nil then
-        return labels.rich[q], labels.short[q] or labels.plain[q]
+        return labels.rich[q]
     end
     -- Fallback for qualities > 3, matching vanilla Inventory.cs:159 (falls back to quality3).
     if q > 3 and labels.rich[3] ~= nil then
-        return labels.rich[3], labels.short[3] or labels.plain[3]
+        return labels.rich[3]
     end
-    local fallback = "Q" .. tostring(q)
-    return fallback, fallback
+    return "Q" .. tostring(q)
 end
 
 -- Item extraction helpers -------------------------------------------------------------------------
@@ -324,6 +345,21 @@ local function is_item_and_containers_interactable(item)
     return true
 end
 
+-- Wire.Connections is a Connection[] whose slots may be null. An array reaches Lua as a table through
+-- MoonSharp's IList conversion, where a null first slot is a hole that ends an index walk, so every
+-- slot is checked, as vanilla's Connections.All(c => c == null) does (Store.cs:2031).
+local function has_any_connection(conns)
+    if type(conns) == "table" then
+        return next(conns) ~= nil
+    end
+    for conn in iter_clr(conns) do
+        if conn ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
 local function is_sub_owned_candidate(item)
     if item == nil or item.Removed == true then return false end
     if (item.Quality or 0) <= 0 then return false end
@@ -334,10 +370,8 @@ local function is_sub_owned_candidate(item)
                     return false
                 end
             elseif LuaUserData.IsTargetType(comp, WIRE_CLASS) then
-                for conn in iter_clr(comp.Connections) do
-                    if conn ~= nil then
-                        return false
-                    end
+                if has_any_connection(comp.Connections) then
+                    return false
                 end
             end
         end
@@ -391,12 +425,14 @@ local function refresh_owned_quality_counts(store, force)
 
     owned_totals = new_totals
     owned_high = {}
-    owned_scan_valid = true
+    owned_scan_valid = false
 
     if next(owned_totals) == nil then
+        owned_scan_valid = true
         return
     end
 
+    local new_high = {}
     local seen_ids = {}
     local function count_high_item(item)
         if item == nil or item.Removed == true then return end
@@ -411,27 +447,28 @@ local function refresh_owned_quality_counts(store, force)
         if prefab == nil then return end
         local pid = prefab_id_of(prefab)
         if pid == nil or owned_totals[pid] == nil then return end
-        local by_q = owned_high[pid]
+        local by_q = new_high[pid]
         if by_q == nil then
             by_q = {}
-            owned_high[pid] = by_q
+            new_high[pid] = by_q
         end
         by_q[q] = (by_q[q] or 0) + 1
     end
 
     -- Submarine items (same filter as Store.UpdateOwnedItems, Store.cs:2026-2040).
-    try("Submarine.MainSub.GetItems", function()
+    local sub_ok = try("Submarine.MainSub.GetItems", function()
         local main_sub = Submarine ~= nil and Submarine.MainSub or nil
-        if main_sub == nil then return end
+        if main_sub == nil then return true end
         for item in iter_clr(main_sub.GetItems(true)) do
             if is_sub_owned_candidate(item) then
                 count_high_item(item)
             end
         end
-    end)
+        return true
+    end) == true
 
     -- Crew character inventories (same set as Store.UpdateOwnedItems, Store.cs:2041-2051).
-    try("CrewManager.GetCharacters", function()
+    local crew_ok = try("CrewManager.GetCharacters", function()
         local campaign_ui = store.campaignUI
         local crew_manager = nil
         if campaign_ui ~= nil and campaign_ui.Campaign ~= nil then
@@ -440,7 +477,7 @@ local function refresh_owned_quality_counts(store, force)
         if crew_manager == nil and Game ~= nil and Game.GameSession ~= nil then
             crew_manager = Game.GameSession.CrewManager
         end
-        if crew_manager == nil then return end
+        if crew_manager == nil then return true end
         for character in iter_clr(crew_manager.GetCharacters()) do
             if character ~= nil and character.Inventory ~= nil then
                 for item in iter_clr(character.Inventory.FindAllItems(nil, true)) do
@@ -448,7 +485,14 @@ local function refresh_owned_quality_counts(store, force)
                 end
             end
         end
-    end)
+        return true
+    end) == true
+
+    -- E1: the split is valid only when both scans finished; until then rows show vanilla's text.
+    if sub_ok and crew_ok then
+        owned_high = new_high
+        owned_scan_valid = true
+    end
 end
 
 local function is_sell_tab_component(store, item_component)
@@ -464,7 +508,41 @@ local function is_sell_tab_component(store, item_component)
     return false
 end
 
-local function apply_owned_split_to_row(store, item_component, owned_label, update_tooltip)
+-- Removes a breakdown line this mod appended to a tooltip earlier, so a re-apply never stacks lines.
+local function strip_appended_breakdown(pid, tip)
+    local known = appended_breakdowns[pid]
+    if known == nil then return tip end
+    for breakdown in pairs(known) do
+        local suffix = "\n" .. breakdown
+        if #tip > #suffix and tip:sub(-#suffix) == suffix then
+            return tip:sub(1, #tip - #suffix)
+        end
+    end
+    return tip
+end
+
+-- Puts the breakdown (or none, when breakdown is nil) at the end of the row tooltip. A fresh tooltip was
+-- just written by vanilla SetOwnedText; any other tooltip may still carry the line added last time (E4).
+local function update_row_tooltip(item_component, pid, breakdown, fresh)
+    if item_component.ToolTip == nil then return end
+    local tip = localized_value(item_component.ToolTip.NestedStr or item_component.ToolTip)
+    if tip == "" then return end
+    local base_tip = fresh and tip or strip_appended_breakdown(pid, tip)
+    local new_tip = base_tip
+    -- The vanilla tooltip already gives the total, so only the breakdown is added.
+    if breakdown ~= nil and not base_tip:find(breakdown, 1, true) then
+        new_tip = base_tip .. "\n" .. breakdown
+        local known = appended_breakdowns[pid] or {}
+        known[breakdown] = true
+        appended_breakdowns[pid] = known
+    end
+    if new_tip ~= tip then
+        item_component.ToolTip = make_rich_string(new_tip, true)
+    end
+end
+
+-- fresh = true when vanilla SetOwnedText has just written this row's owned label and tooltip.
+local function apply_owned_split_to_row(store, item_component, owned_label, fresh)
     if not is_sell_tab_component(store, item_component) then return end
     local pi = item_component.UserData
     if pi == nil or pi.ItemPrefab == nil then return end
@@ -476,24 +554,27 @@ local function apply_owned_split_to_row(store, item_component, owned_label, upda
     end
     if owned_label == nil then return end
 
-    if update_tooltip then
-        local raw_text = rich_sanitized_value(owned_label.Text)
-        base_owned_text[pid] = (raw_text ~= "") and raw_text or nil
+    local label_text = rich_sanitized_value(owned_label.Text)
+    if fresh then
+        base_owned_text[pid] = (label_text ~= "") and label_text or nil
     end
 
     local base_text = base_owned_text[pid]
     if base_text == nil then
-        base_text = rich_sanitized_value(owned_label.Text)
-        if base_text == "" then return end
+        if label_text == "" then return end
+        base_text = label_text
         base_owned_text[pid] = base_text
     end
 
     local total = owned_totals[pid]
     local high = owned_high[pid]
-    if total == nil or total <= 0 or high == nil then
-        if not update_tooltip and total ~= nil and total > 0
-            and rich_sanitized_value(owned_label.Text) ~= base_text then
-            owned_label.Text = make_rich_string(base_text, false)
+    if not owned_scan_valid or total == nil or total <= 0 or high == nil then
+        -- No split to show (or the owned scan has not completed, E1): vanilla text and tooltip.
+        if not fresh then
+            if total ~= nil and total > 0 and label_text ~= base_text then
+                owned_label.Text = make_rich_string(base_text, false)
+            end
+            update_row_tooltip(item_component, pid, nil, false)
         end
         return
     end
@@ -524,14 +605,7 @@ local function apply_owned_split_to_row(store, item_component, owned_label, upda
         final_text = localized_value(ToolBox.LimitString(make_raw_lstring(final_text), font, limit_w))
     end
     owned_label.Text = make_rich_string(final_text, false)
-
-    if update_tooltip and item_component.ToolTip ~= nil then
-        local existing_tip = localized_value(item_component.ToolTip.NestedStr or item_component.ToolTip)
-        -- The vanilla tooltip already gives the total, so only the breakdown is added.
-        if existing_tip ~= "" and not existing_tip:find(formatted.breakdown, 1, true) then
-            item_component.ToolTip = make_rich_string(existing_tip .. "\n" .. formatted.breakdown, true)
-        end
-    end
+    update_row_tooltip(item_component, pid, formatted.breakdown, fresh)
 end
 
 -- Quality selector rows UI (B1, B2, B3, B4, B7) ---------------------------------------------------
@@ -580,6 +654,8 @@ local function restore_vanilla_row_height(item_frame, base_h)
             and top_group.Rect.Width or math.floor(width * 0.95)
         top_group.RectTransform.SetPosition(GUI.Anchor.Center)
         top_group.RectTransform.Resize(Point(top_w, base_h), false)
+        -- Vanilla never fixes the row's top layout group (Store.cs:1806), only its children (2012-2015).
+        top_group.RectTransform.IsFixedSize = false
     end
 end
 
@@ -621,34 +697,9 @@ local function handle_quality_step(store, tab_key, store_id, prefab, pid, pi, qu
     return true
 end
 
-local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid, count_by_q, chosen, has_perms, base_h)
-    local qualities = core.sorted_qualities(count_by_q)
-    local row_base_h = (base_h ~= nil and base_h > 0) and base_h or base_row_height()
-    local line_h = quality_line_height()
-    local spacing = 2
-    local pad_bottom = 4
-    local extra_h = (#qualities * line_h) + (math.max(0, #qualities - 1) * spacing) + pad_bottom
-
-    local width = item_frame.Rect.Width
-    local top_group = find_top_layout_group(item_frame)
-    local top_w = (top_group ~= nil and top_group.Rect ~= nil and top_group.Rect.Width > 0)
-        and top_group.Rect.Width or math.floor(width * 0.95)
-    if top_group ~= nil then
-        top_group.RectTransform.SetPosition(GUI.Anchor.TopCenter)
-        top_group.RectTransform.IsFixedSize = true
-        top_group.RectTransform.Resize(Point(top_w, row_base_h), false)
-    end
-
-    item_frame.RectTransform.Resize(Point(width, row_base_h + extra_h), false)
-
-    local group_rt = GUI.RectTransform(Point(top_w, extra_h - pad_bottom), item_frame.RectTransform, GUI.Anchor.TopCenter)
-    group_rt.AbsoluteOffset = Point(0, row_base_h)
-    group_rt.IsFixedSize = true
-    local group_layout = GUI.LayoutGroup(group_rt, false, GUI.Anchor.TopLeft)
-    group_layout.AbsoluteSpacing = spacing
-    group_layout.CanBeFocused = false
-    group_layout.UserData = QUALITY_GROUP_TAG
-
+-- Builds one line per quality inside the already tagged line group.
+local function build_quality_lines(store, tab_key, store_id, group_layout, top_w, line_h, pi, pid, qualities,
+    count_by_q, chosen, has_perms)
     local font = GUI.Style.SmallFont or GUI.Style.Font
     local prefab = pi.ItemPrefab
 
@@ -726,8 +777,58 @@ local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid
 
         row_layout.Recalculate()
     end
+end
 
-    group_layout.Recalculate()
+local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid, count_by_q, chosen, has_perms, base_h)
+    local qualities = core.sorted_qualities(count_by_q)
+    local row_base_h = (base_h ~= nil and base_h > 0) and base_h or base_row_height()
+    local line_h = quality_line_height()
+    local spacing = 2
+    local pad_bottom = 4
+    local extra_h = (#qualities * line_h) + (math.max(0, #qualities - 1) * spacing) + pad_bottom
+
+    local width = item_frame.Rect.Width
+    local top_group = find_top_layout_group(item_frame)
+    local top_w = (top_group ~= nil and top_group.Rect ~= nil and top_group.Rect.Width > 0)
+        and top_group.Rect.Width or math.floor(width * 0.95)
+
+    local group_rt, group_layout = nil, nil
+    local ok, err = pcall(function()
+        group_rt = GUI.RectTransform(Point(top_w, extra_h - pad_bottom), item_frame.RectTransform, GUI.Anchor.TopCenter)
+        group_rt.AbsoluteOffset = Point(0, row_base_h)
+        group_rt.IsFixedSize = true
+        group_layout = GUI.LayoutGroup(group_rt, false, GUI.Anchor.TopLeft)
+        group_layout.UserData = QUALITY_GROUP_TAG
+        group_layout.AbsoluteSpacing = spacing
+        group_layout.CanBeFocused = false
+        build_quality_lines(store, tab_key, store_id, group_layout, top_w, line_h, pi, pid, qualities, count_by_q,
+            chosen, has_perms)
+        group_layout.Recalculate()
+
+        -- E2: the row grows only once its line group is complete and tagged.
+        if top_group ~= nil then
+            top_group.RectTransform.SetPosition(GUI.Anchor.TopCenter)
+            top_group.RectTransform.IsFixedSize = true
+            top_group.RectTransform.Resize(Point(top_w, row_base_h), false)
+        end
+        item_frame.RectTransform.Resize(Point(width, row_base_h + extra_h), false)
+    end)
+    if ok then return true end
+
+    -- A partial group must not stay behind: remove it and give the row back its vanilla size.
+    log_error_once("build_quality_group", err)
+    pcall(function()
+        if group_layout ~= nil then
+            item_frame.RemoveChild(group_layout)
+        elseif group_rt ~= nil then
+            group_rt.Parent = nil
+        end
+    end)
+    local ok_restore, err_restore = pcall(function() restore_vanilla_row_height(item_frame, row_base_h) end)
+    if not ok_restore then
+        log_error_once("restore_vanilla_row_height", err_restore)
+    end
+    return false
 end
 
 local function update_row_container(store, tab_key, store_id, container, grouped, crate_map, has_perms)
@@ -748,6 +849,7 @@ local function update_row_container(store, tab_key, store_id, container, grouped
                     local prev_choice = core.get_choice(state, tab_key, store_id, pid)
                     local reconciled = core.reconcile_choice(group.count_by_q, prev_choice, crate_qty)
                     core.set_choice(state, tab_key, store_id, pid, reconciled)
+                    -- Built, or restored to vanilla size after a failed build: the row changed either way.
                     build_quality_group(
                         store, tab_key, store_id, child, pi, pid,
                         group.count_by_q, reconciled, has_perms, row_base_h
@@ -827,6 +929,59 @@ local function refresh_sell_tab_ui(store, tab_key)
         list_box.UpdateScrollBarSize()
         list_box.BarScroll = saved_scroll
     end
+
+    -- E4: vanilla refreshes the crate list before this list, so its rows still carry the pre-rescan split.
+    local crate_list = tab_key == TAB_SELL and store.shoppingCrateSellList or store.shoppingCrateSellFromSubList
+    if crate_list ~= nil and crate_list.Content ~= nil then
+        for child in iter_clr(crate_list.Content.Children) do
+            if child ~= nil then
+                apply_owned_split_to_row(store, child, nil, false)
+            end
+        end
+    end
+end
+
+-- Store refresh requests (B1, B2) -----------------------------------------------------------------
+
+-- The store UI of the running campaign (CampaignMode.CampaignUI field, CampaignUI.Store property).
+local function find_campaign_store()
+    local session = Game ~= nil and Game.GameSession or nil
+    local campaign = session ~= nil and session.Campaign or nil
+    local campaign_ui = campaign ~= nil and campaign.CampaignUI or nil
+    if campaign_ui == nil then return nil end
+    return campaign_ui.Store
+end
+
+-- Open = the campaign UI is shown on its Store tab (CampaignUI.Update only updates the store then).
+local function is_store_open(store)
+    if store == nil or store.ActiveStore == nil or InteractionType == nil then return false end
+    local campaign_ui = store.campaignUI
+    if campaign_ui == nil then return false end
+    local campaign = campaign_ui.Campaign
+    if campaign == nil or campaign.ShowCampaignUI ~= true then return false end
+    return campaign_ui.SelectedTab == InteractionType.Store
+end
+
+-- Sets the flags vanilla sets on OnSoldItemsChanged (Store.cs:320-325), so the next Store.Update
+-- rebuilds the sellable lists and both sell tabs. Does nothing unless the store is open.
+local function request_store_refresh(store)
+    if not is_store_open(store) then return false end
+    store.needsItemsToSellRefresh = true
+    store.needsRefresh = true
+    return true
+end
+
+-- B1: vanilla rebuilds the inventory Sell list only on some events, so a copy withheld after a rejected
+-- sale would stay hidden past the window. Once the window ends, an open store rebuilds its lists.
+local function schedule_window_refresh()
+    local epoch = round_epoch
+    Timer.Wait(function()
+        -- Nothing after a round end or a Lua reload (init.lua replaces the SellByQuality table).
+        if not active or epoch ~= round_epoch or SellByQuality ~= SBQ or SBQ.store ~= M then return end
+        try("WindowRefresh", function()
+            request_store_refresh(find_campaign_store())
+        end)
+    end, core.RECENT_SOLD_TTL * 1000 + WINDOW_REFRESH_MARGIN_MS)
 end
 
 -- Patch callbacks ---------------------------------------------------------------------------------
@@ -897,14 +1052,10 @@ local function handle_get_sellable_after(instance, ptable, expected_tab)
             return
         end
         local ok, filtered = pcall(function()
+            local records = extract_item_records(ptable.OriginalReturnValue, true)
             local out = {}
-            for item in iter_clr(ptable.OriginalReturnValue) do
-                if item ~= nil then
-                    local id = item.ID
-                    if id == nil or id == 0 or not active_recent[id] then
-                        out[#out + 1] = item
-                    end
-                end
+            for _, rec in ipairs(core.filter_recently_sold(records, active_recent)) do
+                out[#out + 1] = rec.item
             end
             return out
         end)
@@ -994,6 +1145,9 @@ local function apply_mp_sub_assignments(cm, sale, active_recent)
         if (si.ID or 0) == 0 and se.Item == nil then
             local ok_id, err_id = pcall(function() si.SetItemId(entry.id) end)
             if ok_id then
+                -- M1: the server pays every non-Removed entry with an ID on every campaign send, so this
+                -- entry is marked Removed once it has been sent (on_send_campaign_state_after).
+                pending_removed[#pending_removed + 1] = si
                 local ok_item, err_item = pcall(function() se.SetItem(entry.item) end)
                 if not ok_item then
                     log_error_once("SoldEntity.SetItem", err_item)
@@ -1017,6 +1171,7 @@ local function record_mp_sent_ids(cm, sale, now)
     if #sent_ids > 0 then
         core.record_recently_sold(state, sent_ids, now)
     end
+    return #sent_ids
 end
 
 local function on_sell_items_after(instance, _ptable)
@@ -1031,7 +1186,9 @@ local function on_sell_items_after(instance, _ptable)
             if sale.is_mp_sub then
                 apply_mp_sub_assignments(instance, sale, active_recent)
             end
-            record_mp_sent_ids(instance, sale, now)
+            if record_mp_sent_ids(instance, sale, now) > 0 then
+                try("Timer.Wait", schedule_window_refresh)
+            end
         end
         -- Drop choices for prefabs sold in this transaction (B4); keep any skipped due to balance.
         local remaining_crate = get_crate_quantities(instance, sale.tab_key, sale.store_id_obj)
@@ -1041,6 +1198,22 @@ local function on_sell_items_after(instance, _ptable)
             end
         end
     end)
+end
+
+-- M1: GameClient.SendCampaignState writes SoldItems into the message (MultiPlayerCampaign.ClientWrite)
+-- and sends it before this runs, so the first send carries Removed = false and the server sells the
+-- copy. Every later send, until the server's reply replaces the list, carries Removed = true, which
+-- the server skips instead of paying again. Only entries this mod gave an ID to are marked.
+local function on_send_campaign_state_after(_instance, _ptable)
+    if not active or #pending_removed == 0 then return end
+    local sent = pending_removed
+    pending_removed = {}
+    for _, si in ipairs(sent) do
+        local ok, err = pcall(function() si.Removed = true end)
+        if not ok then
+            log_error_once("SoldItem.Removed", err)
+        end
+    end
 end
 
 local function on_refresh_sell_list_after(instance, _ptable)
@@ -1134,6 +1307,55 @@ local function expose_fields(desc, type_name, fields)
     return true, nil
 end
 
+-- B2: after a failed install the store stays vanilla, so quality lines an earlier load left in the
+-- sell lists (whose buttons still call that load) are removed and their rows get back their vanilla
+-- height. Best effort and silent: the install has already logged its one reason.
+local function remove_stale_quality_lines()
+    pcall(function()
+        local desc = register_type_checked(STORE_CLASS)
+        if desc ~= nil then
+            expose_fields(desc, STORE_CLASS, {
+                "storeSellList",
+                "storeSellFromSubList",
+                "storeRequestedGoodGroup",
+                "storeRequestedSubGoodGroup",
+            })
+        end
+        local store = find_campaign_store()
+        if store == nil then return end
+        local function strip(container)
+            local removed_any = false
+            if container == nil then return false end
+            for child in iter_clr(container.Children) do
+                if child ~= nil then
+                    local had_lines, saved_base_h = remove_quality_group(child)
+                    if had_lines then
+                        local base_h = (saved_base_h ~= nil and saved_base_h > 0) and saved_base_h or base_row_height()
+                        restore_vanilla_row_height(child, base_h)
+                        removed_any = true
+                    end
+                end
+            end
+            return removed_any
+        end
+        local tabs = {
+            { list_box = store.storeSellList, deals = store.storeRequestedGoodGroup, },
+            { list_box = store.storeSellFromSubList, deals = store.storeRequestedSubGoodGroup, },
+        }
+        for _, tab in ipairs(tabs) do
+            local changed = tab.list_box ~= nil and strip(tab.list_box.Content)
+            if strip(tab.deals) then
+                resize_deals_group(tab.deals)
+                changed = true
+            end
+            if changed and tab.list_box ~= nil then
+                tab.list_box.RecalculateChildren()
+                tab.list_box.UpdateScrollBarSize()
+            end
+        end
+    end)
+end
+
 local function expose_properties(desc, type_name, props)
     for _, prop in ipairs(props) do
         local ok, err = pcall(function() LuaUserData.MakePropertyAccessible(desc, prop) end)
@@ -1190,7 +1412,10 @@ function M.reset_round()
     owned_high = {}
     owned_scan_valid = false
     base_owned_text = {}
+    appended_breakdowns = {}
     quality_labels_cache = nil
+    pending_removed = {}
+    round_epoch = round_epoch + 1
 end
 
 function M.is_active()
@@ -1210,37 +1435,38 @@ function M.install()
 
     local function fail(reason)
         rollback_patches()
+        remove_stale_quality_lines()
         SBQ.log("disabled (pure vanilla): " .. tostring(reason))
         return false, reason
     end
 
     -- 1. Register CLR types.
-    local store_desc, err = register_type_checked(STORE_CLASS)
-    if not store_desc then return fail(err) end
-    local _, err2 = register_type_checked(STORE_TAB_CLASS)
-    if err2 then return fail(err2) end
-    local _, err3 = register_type_checked(ITEM_QUANTITY_CLASS)
-    if err3 then return fail(err3) end
-    local cm_desc, err4 = register_type_checked(CARGO_MANAGER_CLASS)
-    if not cm_desc then return fail(err4) end
-    local se_desc, err5 = register_type_checked(SOLD_ENTITY_CLASS)
-    if not se_desc then return fail(err5) end
-    local _, err6 = register_type_checked(SELL_STATUS_CLASS)
-    if err6 then return fail(err6) end
-    local si_desc, err7 = register_type_checked(SOLD_ITEM_CLASS)
-    if not si_desc then return fail(err7) end
-    local _, err8 = register_type_checked(SELL_ORIGIN_CLASS)
-    if err8 then return fail(err8) end
-    local pi_desc, err9 = register_type_checked(PURCHASED_ITEM_CLASS)
-    if not pi_desc then return fail(err9) end
-    local store_info_desc, err10 = register_type_checked(STORE_INFO_CLASS)
-    if not store_info_desc then return fail(err10) end
-    local _, err11 = register_type_checked(CAMPAIGN_UI_CLASS)
-    if err11 then return fail(err11) end
-    local _, err12 = register_type_checked(CAMPAIGN_MODE_CLASS)
-    if err12 then return fail(err12) end
-    local _, err13 = register_type_checked(CREW_MANAGER_CLASS)
-    if err13 then return fail(err13) end
+    local descs = {}
+    for _, type_name in ipairs({
+        STORE_CLASS,
+        STORE_TAB_CLASS,
+        ITEM_QUANTITY_CLASS,
+        CARGO_MANAGER_CLASS,
+        SOLD_ENTITY_CLASS,
+        SELL_STATUS_CLASS,
+        SOLD_ITEM_CLASS,
+        SELL_ORIGIN_CLASS,
+        PURCHASED_ITEM_CLASS,
+        STORE_INFO_CLASS,
+        CAMPAIGN_UI_CLASS,
+        CAMPAIGN_MODE_CLASS,
+        CREW_MANAGER_CLASS,
+    }) do
+        local desc, err = register_type_checked(type_name)
+        if not desc then return fail(err) end
+        descs[type_name] = desc
+    end
+    local store_desc = descs[STORE_CLASS]
+    local cm_desc = descs[CARGO_MANAGER_CLASS]
+    local se_desc = descs[SOLD_ENTITY_CLASS]
+    local si_desc = descs[SOLD_ITEM_CLASS]
+    local pi_desc = descs[PURCHASED_ITEM_CLASS]
+    local store_info_desc = descs[STORE_INFO_CLASS]
 
     -- 2. Enum tables.
     local ok_tab, tab_enum = pcall(function() return LuaUserData.CreateEnumTable(STORE_TAB_CLASS) end)
@@ -1255,6 +1481,12 @@ function M.install()
     end
     SellOrigin = orig_enum
 
+    local ok_int, int_enum = pcall(function() return LuaUserData.CreateEnumTable(INTERACTION_TYPE_CLASS) end)
+    if not ok_int or int_enum == nil or int_enum.Store == nil then
+        return fail("CreateEnumTable(" .. INTERACTION_TYPE_CLASS .. ") missing Store")
+    end
+    InteractionType = int_enum
+
     -- 3. Expose required private members.
     local ok, merr = expose_fields(store_desc, STORE_CLASS, {
         "storeSellList",
@@ -1264,6 +1496,8 @@ function M.install()
         "shoppingCrateSellList",
         "shoppingCrateSellFromSubList",
         "campaignUI",
+        "needsRefresh",
+        "needsItemsToSellRefresh",
     })
     if not ok then return fail(merr) end
 
@@ -1325,6 +1559,12 @@ function M.install()
     ok, merr = require_members(store_info_desc, STORE_INFO_CLASS, { "Identifier", })
     if not ok then return fail(merr) end
 
+    ok, merr = require_members(descs[CAMPAIGN_UI_CLASS], CAMPAIGN_UI_CLASS, { "Campaign", "SelectedTab", "Store", })
+    if not ok then return fail(merr) end
+
+    ok, merr = require_members(descs[CAMPAIGN_MODE_CLASS], CAMPAIGN_MODE_CLASS, { "CampaignUI", "ShowCampaignUI", })
+    if not ok then return fail(merr) end
+
     -- 5. Register all patches (if any fails, fail() rolls back all previously registered patches).
     local h_before = Hook.HookMethodType.Before
     local h_after = Hook.HookMethodType.After
@@ -1366,6 +1606,14 @@ function M.install()
             h_after,
         },
         { "RefreshShoppingCrateList", STORE_CLASS, "RefreshShoppingCrateList", nil, on_refresh_crate_list_after, h_after, },
+        {
+            "SendCampaignState",
+            GAME_CLIENT_CLASS,
+            "SendCampaignState",
+            {},
+            on_send_campaign_state_after,
+            h_after,
+        },
     }
     for _, spec in ipairs(patch_specs) do
         ok, merr = add_patch(spec[1], spec[2], spec[3], spec[4], spec[5], spec[6])
@@ -1373,6 +1621,12 @@ function M.install()
     end
 
     active = true
+
+    -- B2: after cl_reloadlua with the store open, the previous load's lines are still on screen with
+    -- that load's choices; have vanilla rebuild both sell tabs, which runs this load's patches.
+    try("Install.RefreshOpenStore", function()
+        request_store_refresh(find_campaign_store())
+    end)
     return true, nil
 end
 

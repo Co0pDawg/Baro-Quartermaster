@@ -23,6 +23,7 @@ local luacs_globals = {
     "Color",
     "Character",
     "Submarine",
+    "Timer",
 }
 
 -- core.lua is pure logic and must not touch any game globals.
@@ -62,6 +63,7 @@ files["tests/run_tests.lua"] = {
         "Color",
         "Character",
         "Submarine",
+        "Timer",
         "print",
     },
 }
