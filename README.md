@@ -25,6 +25,7 @@ A client-side Barotrauma mod that lets you choose how many copies of each qualit
 - On both sell tabs in multiplayer, item IDs this client has just sent as sold are withheld from the sellable lists for 10 seconds (cleared on round end and `cl_reloadlua`), so vanilla's row counts, quality lines and sales always agree while waiting for the server, and a rejected sale becomes sellable again after 10 seconds; an open store rebuilds its sell lists when the 10 seconds end. The same ID is never placed into two `SoldItem` entries of one sale.
 - On the **Submarine** sell tab in multiplayer, the client assigns the chosen item IDs to the newly created `SoldItem` and `SoldEntity` entries before sending the campaign state to the server, falling back to vanilla (`ID = 0`) if no valid item can be chosen. Once such an entry has been sent, the client marks it as already handled, so a later campaign state (another sale, or a `[+]`/`[-]` on the Submarine crate before the server replies) never makes the server pay for it again.
 - **Limit:** two players selling the same submarine item at the same moment can still both be paid for it. A client-side mod cannot prevent this.
+- **Limit:** if a crewmate picks up the chosen submarine item before the server processes your sale, the server still removes that item and pays you.
 - **Limit:** if the server refuses a whole Submarine sale (for example, you are no longer at the merchant) and another change is sent before its correction arrives, that sale is not retried. Sell the item again.
 
 ## Limits

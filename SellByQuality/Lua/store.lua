@@ -51,6 +51,7 @@ local base_owned_text = {} -- prefab_id -> vanilla owned label string (idempoten
 local appended_breakdowns = {} -- prefab_id -> { [breakdown] = true } lines this mod added to tooltips
 local quality_labels_cache = nil -- { rich = { [q] = str }, plain = { [q] = str }, short = { [q] = str } }
 local pending_removed = {} -- SoldItems this mod gave an ID to, not yet sent to the server (M1)
+local seen_stores = {} -- store_id -> StoreInfo seen this round, to check other stores' crates (B4)
 local round_epoch = 0 -- bumped by reset_round, so timers from an earlier round do nothing
 local StoreTab = nil
 local SellOrigin = nil
@@ -856,7 +857,17 @@ local function update_row_container(store, tab_key, store_id, container, grouped
                     )
                     changed = true
                 else
-                    core.drop_choice(state, tab_key, store_id, pid)
+                    -- B4: an existing choice lives while the crate holds the item, even when only one
+                    -- quality is sellable for now; no choice is created for a row without lines.
+                    local prev_choice = core.get_choice(state, tab_key, store_id, pid)
+                    if prev_choice ~= nil and crate_qty > 0 then
+                        if group ~= nil then
+                            core.set_choice(state, tab_key, store_id, pid,
+                                core.reconcile_choice(group.count_by_q, prev_choice, crate_qty))
+                        end
+                    else
+                        core.drop_choice(state, tab_key, store_id, pid)
+                    end
                     if had_lines then
                         local row_base_h = (saved_base_h ~= nil and saved_base_h > 0)
                             and saved_base_h or base_row_height()
@@ -910,6 +921,15 @@ local function refresh_sell_tab_ui(store, tab_key)
     local records = get_sellable_items_for_tab(cm, tab_key)
     local grouped = core.group_items_by_prefab(records)
     local crate_map = get_crate_quantities(cm, tab_key, active_store)
+    seen_stores[store_id] = active_store
+    -- B4: a crate emptied while another store was open drops that store's choices too.
+    local other_ids = {}
+    for sid in pairs(state.choices[tab_key] or {}) do
+        if sid ~= store_id and seen_stores[sid] ~= nil then other_ids[#other_ids + 1] = sid end
+    end
+    for _, sid in ipairs(other_ids) do
+        core.drop_choices_not_in_crate(state, tab_key, sid, get_crate_quantities(cm, tab_key, seen_stores[sid]))
+    end
     core.drop_choices_not_in_crate(state, tab_key, store_id, crate_map)
 
     local has_perms = get_tab_permissions(store, tab_key)
@@ -1319,10 +1339,14 @@ local function remove_stale_quality_lines()
                 "storeSellFromSubList",
                 "storeRequestedGoodGroup",
                 "storeRequestedSubGoodGroup",
+                "needsRefresh",
             })
         end
         local store = find_campaign_store()
         if store == nil then return end
+        -- The rows still carry the owned split; vanilla's next Store.Refresh (Store.cs:441-453, run from
+        -- Update at 2683-2686) rewrites owned text and tooltips on both sell lists and crate rows, now unpatched.
+        pcall(function() store.needsRefresh = true end)
         local function strip(container)
             local removed_any = false
             if container == nil then return false end
@@ -1415,6 +1439,7 @@ function M.reset_round()
     appended_breakdowns = {}
     quality_labels_cache = nil
     pending_removed = {}
+    seen_stores = {}
     round_epoch = round_epoch + 1
 end
 
@@ -1564,6 +1589,13 @@ function M.install()
 
     ok, merr = require_members(descs[CAMPAIGN_MODE_CLASS], CAMPAIGN_MODE_CLASS, { "CampaignUI", "ShowCampaignUI", })
     if not ok then return fail(merr) end
+
+    -- LuaCsTimer members used by the 10 s window (GetTime) and the window-end refresh (Wait, B1). A
+    -- missing member on CLR userdata raises, so each read is guarded.
+    for _, member in ipairs({ "GetTime", "Wait", }) do
+        local ok_timer, found = pcall(function() return Timer ~= nil and Timer[member] ~= nil end)
+        if not ok_timer or not found then return fail("Timer." .. member .. " missing") end
+    end
 
     -- 5. Register all patches (if any fails, fail() rolls back all previously registered patches).
     local h_before = Hook.HookMethodType.Before

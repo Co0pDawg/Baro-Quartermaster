@@ -3106,6 +3106,122 @@ run_test("E4 forced rescan re-applies the split to list and crate rows, tooltips
     eq("E4 crate row tooltip re-applied", crate_row.ToolTip.SanitizedValue, "divingknife\n\nOwned: 3\n1 Normal, 2 Masterwork")
 end)
 
+-- MF1: an existing choice survives while the crate holds the item, selector shown or not ------------
+
+run_test("MF1 choice kept while the other quality briefly leaves; no implicit choice for a single-quality item", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_mf1", 5000)
+    local normal = env.new_item(knife, { id = 3001, quality = 0, condition = 100, })
+    local masterwork = env.new_item(knife, { id = 3002, quality = 3, condition = 100, })
+    local sub = { normal, masterwork, }
+    local w = env.new_world(store_info, {}, sub)
+    w.store_raw.RefreshStoreSellFromSubList()
+    local row = find_row(w.store_raw.storeSellFromSubList.Content, knife)
+    eq("MF1 choose Masterwork", plus_on(row, 2).OnClicked(), true)
+
+    table.remove(sub, 1) -- the Normal copy leaves the sub (picked up, moved)
+    w.store_raw.RefreshStoreSellFromSubList()
+    eq("MF1 single quality now: no lines", row.FindChild("sbq_quality_group", false), nil)
+    local by_tab = SellByQuality.store.get_state().choices.sell_sub
+    eq("MF1 Masterwork choice kept while the crate holds it", by_tab and by_tab.merchant_mf1.divingknife[3], 1)
+
+    table.insert(sub, 1, normal) -- and comes back
+    w.store_raw.RefreshStoreSellFromSubList()
+    eq("MF1 Masterwork still chosen", chosen_text(row, 2), "1")
+    eq("MF1 Normal not chosen", chosen_text(row, 1), "0")
+    w.store_raw.SellItems(env.StoreTab.SellSub)
+    eq("MF1 sale takes the chosen Masterwork", env.removed_queue[1] and env.removed_queue[1].ID, 3002)
+
+    -- A single-quality item with no choice gets none, so it still defaults to lowest first.
+    local env2 = new_env({ multiplayer = false, })
+    env2.load_mod()
+    local knife2 = env2.new_prefab("divingknife", 29, false)
+    local store2 = env2.new_store_info("merchant_mf1b", 5000)
+    local normal2 = env2.new_item(knife2, { id = 3011, quality = 0, condition = 100, })
+    local sub2 = { env2.new_item(knife2, { id = 3012, quality = 3, condition = 100, }), }
+    local w2 = env2.new_world(store2, {}, sub2)
+    w2.store_raw.ModifySellFromSubQuantity(env2.new_purchased_item(knife2, 1), 1)
+    w2.store_raw.RefreshStoreSellFromSubList()
+    eq("MF1 no implicit choice for a single-quality item", SellByQuality.store.get_state().choices.sell_sub, nil)
+    sub2[#sub2 + 1] = normal2
+    w2.store_raw.RefreshStoreSellFromSubList()
+    local row2 = find_row(w2.store_raw.storeSellFromSubList.Content, knife2)
+    eq("MF1 lower copy appears: lowest first", chosen_text(row2, 1), "1")
+    eq("MF1 Masterwork not chosen", chosen_text(row2, 2), "0")
+end)
+
+-- MF2: choices of other stores are dropped when their crate no longer holds the item ---------------
+
+run_test("MF2 a refresh at another store drops the first store's choice once its crate is empty", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_a = env.new_store_info("merchant_mf2a", 5000)
+    local store_b = env.new_store_info("merchant_mf2b", 5000)
+    local sub = {
+        env.new_item(knife, { id = 3101, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 3102, quality = 3, condition = 100, }),
+    }
+    local w = env.new_world(store_a, {}, sub)
+    w.store_raw.RefreshStoreSellFromSubList()
+    local row = find_row(w.store_raw.storeSellFromSubList.Content, knife)
+    eq("MF2 choose Masterwork at A", plus_on(row, 2).OnClicked(), true)
+
+    w.store_raw.ActiveStore = store_b
+    w.store_raw.RefreshStoreSellFromSubList()
+    eq("MF2 A's choice kept while A's crate holds it", SellByQuality.store.get_state().choices.sell_sub.merchant_mf2a.divingknife[3], 1)
+    w.modify_crate(w.cm_raw._sub_crate, "merchant_mf2a", knife, -1) -- A's sub crate cleared
+    w.store_raw.RefreshStoreSellFromSubList()
+    eq("MF2 A's choice dropped at B's refresh", SellByQuality.store.get_state().choices.sell_sub, nil)
+
+    w.modify_crate(w.cm_raw._sub_crate, "merchant_mf2a", knife, 1) -- refilled to 1
+    w.store_raw.ActiveStore = store_a
+    w.store_raw.RefreshStoreSellFromSubList()
+    eq("MF2 back at A: default lowest first", chosen_text(row, 1), "1")
+    eq("MF2 back at A: old Masterwork choice not used", chosen_text(row, 2), "0")
+end)
+
+-- MF3: a failed install after a good load gives the rows back their vanilla owned text -------------
+
+run_test("MF3 failed install after a reload has vanilla rewrite owned text and tooltips", function()
+    local env, w, row = b2_setup()
+    local knife = row.UserData.ItemPrefab
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshShoppingCrateList(env.StoreTab.Sell)
+    w.store_raw.RefreshStoreSellList()
+    local split = "Owned: 2 (1 Normal, 1 Masterwork)"
+    eq("MF3 list row split before", row.FindChild("owned", true).Text.SanitizedValue, split)
+    local crate_row = find_row(w.store_raw.shoppingCrateSellList.Content, knife)
+    eq("MF3 crate row split before", crate_row.FindChild("owned", true).Text.SanitizedValue, split)
+
+    env.fail_patch = "SendCampaignState"
+    env.load_mod()
+    eq("MF3 inactive", SellByQuality.store.is_active(), false)
+    eq("MF3 vanilla rebuild requested", w.store_raw.needsRefresh, true)
+    w.store_raw.Update()
+    eq("MF3 list row vanilla text", row.FindChild("owned", true).Text.SanitizedValue, "Owned: 2")
+    eq("MF3 list row vanilla tooltip", row.ToolTip.SanitizedValue, "divingknife\n\nOwned: 2")
+    crate_row = find_row(w.store_raw.shoppingCrateSellList.Content, knife)
+    eq("MF3 crate row vanilla text", crate_row.FindChild("owned", true).Text.SanitizedValue, "Owned: 2")
+    eq("MF3 crate row vanilla tooltip", crate_row.ToolTip.SanitizedValue, "divingknife\n\nOwned: 2")
+end)
+
+-- MF4: the timer members are part of the all-or-nothing install -------------------------------------
+
+run_test("MF4 missing Timer.Wait or Timer.GetTime rolls back the install", function()
+    for _, member in ipairs({ "Wait", "GetTime", }) do
+        local env = new_env({ multiplayer = true, })
+        Timer[member] = nil
+        env.load_mod()
+        eq("MF4 inactive without Timer." .. member, SellByQuality.store.is_active(), false)
+        eq("MF4 no patches without Timer." .. member, env.count_patches(), 0)
+        eq("MF4 one log line without Timer." .. member, #env.logs, 1)
+        check("MF4 log names Timer." .. member, env.logs[1] ~= nil and env.logs[1]:find("Timer", 1, true) ~= nil)
+    end
+end)
+
 -- Summary -----------------------------------------------------------------------------------------
 
 print = real_print

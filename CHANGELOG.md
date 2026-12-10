@@ -14,4 +14,5 @@ First version of Sell by Quality, for Barotrauma 1.15.38.1. Requires Lua For Bar
 - An open store now rebuilds its sell lists when the 10-second window ends, so a rejected copy reappears without any click.
 - `cl_reloadlua` with the store open rebuilds both sell tabs from the new load; a failed install removes the earlier load's quality lines and restores the rows.
 - The owned split now shows only after both the sub scan and the crew scan succeed; a failed line build leaves the row vanilla; a `Q<n>` fallback label is retried instead of cached; the split and its tooltip line are re-applied after a forced rescan, crate rows included.
+- A quality choice is now kept while the crate still holds the item, even if the other quality briefly leaves; a choice at another merchant is dropped once that merchant's crate is emptied.
 - Loading and the owned text split have been seen in game; quality lines, selling and multiplayer are not yet confirmed. See [TESTING.md](TESTING.md) for the boot-test checklist.
