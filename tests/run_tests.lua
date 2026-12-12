@@ -310,6 +310,7 @@ run_test("core: B6 owned text formatting and shortening", function()
     -- Extremely narrow width signals fits = false
     local r3 = core.format_owned_split("Owned: 7", 7, { [3] = 2, }, short, function(s) return #s <= 12 end)
     eq("very narrow fits false", r3.fits, false)
+    eq("very narrow shows vanilla text, never a cut split", r3.display, "Owned: 7")
     eq("very narrow breakdown kept", r3.breakdown, "5 Normal, 2 Masterwork")
 
     -- Normal derived from vanilla_total - sum_high even when vanilla_total includes undelivered items
@@ -1966,7 +1967,12 @@ local function run_f5_scenario(label, q501, q502, pick_q)
     -- Refresh within 10s: vanilla row count is 1, quality lines disappear (only other knife left)
     w.store_raw.RefreshStoreSellFromSubList()
     eq(label .. ": within 10s row quantity agrees (1)", row.UserData.Quantity, 1)
-    eq(label .. ": within 10s no quality lines shown (only 1 quality)", row.FindChild("sbq_quality_group", false), nil)
+    -- G1: only the other knife's quality is left; a copy above Normal keeps its single line, a Normal one
+    -- (with nothing above Normal owned; this test runs no owned scan) shows none.
+    local other_q = (other_id == 501) and q501 or q502
+    local within_group = row.FindChild("sbq_quality_group", false)
+    eq(label .. ": within 10s lines show only the other knife", within_group and #within_group._children or 0,
+        other_q > 0 and 1 or 0)
 
     -- After 10 seconds (t=111): vanilla rules apply again, both knives sellable!
     env.now = 111
@@ -2641,8 +2647,8 @@ end)
 
 -- T3: narrow owned label ----------------------------------------------------------------------------
 
-run_test("T3 narrow owned label: exact compact text where it fits, exact truncated text where it does not", function()
-    local function owned_text_at(width)
+run_test("T3 narrow owned label: full split, else compact split, else vanilla text; list and crate rows", function()
+    local function owned_at(width)
         local env = new_env({ multiplayer = false, })
         env.load_mod()
         local knife = env.new_prefab("divingknife", 29, false)
@@ -2655,18 +2661,34 @@ run_test("T3 narrow owned label: exact compact text where it fits, exact truncat
         local w = env.new_world(store_info, inv, {})
         w.store_raw._owned_label_width = width
         w.store_raw.UpdateOwnedItems()
+        w.store_raw.ModifySellQuantity(env.new_purchased_item(knife, 1), 1)
+        w.store_raw.RefreshShoppingCrateList(env.StoreTab.Sell)
         w.store_raw.RefreshStoreSellList()
         local row = find_row(w.store_raw.storeSellList.Content, knife)
-        return row.FindChild("owned", true).Text.SanitizedValue, row.ToolTip.SanitizedValue
+        local crate_row = find_row(w.store_raw.shoppingCrateSellList.Content, knife)
+        return {
+            text = row.FindChild("owned", true).Text.SanitizedValue,
+            tip = row.ToolTip.SanitizedValue,
+            crate_text = crate_row.FindChild("owned", true).Text.SanitizedValue,
+            crate_tip = crate_row.ToolTip.SanitizedValue,
+        }
     end
+    local full_tip = "divingknife\n\nOwned: 3\n1 Normal, 1 Good, 1 Masterwork"
     -- Stub font: 8 px per character at TextScale 0.85, so the full text (41 characters) needs 279 px
     -- and the compact one (31 characters) 211 px.
-    eq("full text when it fits", owned_text_at(300), "Owned: 3 (1 Normal, 1 Good, 1 Masterwork)")
-    local compact, compact_tip = owned_text_at(220)
-    eq("compact text leaves Normal out", compact, "Owned: 3 (1 Good, 1 Masterwork)")
-    check("compact tooltip keeps the full breakdown", compact_tip:find("1 Normal, 1 Good, 1 Masterwork", 1, true) ~= nil)
-    -- 150 px: ToolBox.LimitString gets floor(150 / 0.85) = 176 px, 22 characters in the stub.
-    eq("truncated text", owned_text_at(150), "Owned: 3 (1 Good, 1...")
+    local wide = owned_at(300)
+    eq("full text when it fits", wide.text, "Owned: 3 (1 Normal, 1 Good, 1 Masterwork)")
+    eq("crate row: full text when it fits", wide.crate_text, "Owned: 3 (1 Normal, 1 Good, 1 Masterwork)")
+    local compact = owned_at(220)
+    eq("compact text leaves Normal out", compact.text, "Owned: 3 (1 Good, 1 Masterwork)")
+    eq("compact tooltip keeps the full breakdown", compact.tip, full_tip)
+    eq("crate row: compact text", compact.crate_text, "Owned: 3 (1 Good, 1 Masterwork)")
+    -- 150 px: neither split fits, so the row shows exactly vanilla's text, never a cut split.
+    local narrow = owned_at(150)
+    eq("too narrow for any split: vanilla text", narrow.text, "Owned: 3")
+    eq("too narrow: tooltip keeps the full breakdown", narrow.tip, full_tip)
+    eq("crate row too narrow: vanilla text", narrow.crate_text, "Owned: 3")
+    eq("crate row too narrow: tooltip keeps the full breakdown", narrow.crate_tip, full_tip)
 end)
 
 -- T4: sub owned-scan exclusions ---------------------------------------------------------------------
@@ -3123,7 +3145,9 @@ run_test("MF1 choice kept while the other quality briefly leaves; no implicit ch
 
     table.remove(sub, 1) -- the Normal copy leaves the sub (picked up, moved)
     w.store_raw.RefreshStoreSellFromSubList()
-    eq("MF1 single quality now: no lines", row.FindChild("sbq_quality_group", false), nil)
+    local single = row.FindChild("sbq_quality_group", false)
+    eq("MF1 single quality now: one Masterwork line (G1)", single and #single._children, 1)
+    eq("MF1 the single line shows the kept choice", chosen_text(row, 1), "1")
     local by_tab = SellByQuality.store.get_state().choices.sell_sub
     eq("MF1 Masterwork choice kept while the crate holds it", by_tab and by_tab.merchant_mf1.divingknife[3], 1)
 
@@ -3220,6 +3244,88 @@ run_test("MF4 missing Timer.Wait or Timer.GetTime rolls back the install", funct
         eq("MF4 one log line without Timer." .. member, #env.logs, 1)
         check("MF4 log names Timer." .. member, env.logs[1] ~= nil and env.logs[1]:find("Timer", 1, true) ~= nil)
     end
+end)
+
+-- G1: one quality line when the player owns a copy above Normal ------------------------------------
+
+run_test("G1 rows show their quality when anything above Normal is owned; all-Normal items stay vanilla", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local welder = env.new_prefab("weldingtool", 20, false)
+    local drill = env.new_prefab("handheldelectricdrill", 40, false)
+    local bandage = env.new_prefab("bandage", 15, false) -- no Quality component: always quality 0
+    local wrench = env.new_prefab("wrench", 20, false) -- a requested good
+    local store_info = env.new_store_info("merchant_g1", 5000, { wrench, })
+    local inv = {
+        env.new_item(welder, { id = 4001, quality = 1, condition = 100, }),
+        env.new_item(welder, { id = 4002, quality = 2, condition = 100, }),
+        env.new_item(welder, { id = 4003, quality = 2, condition = 100, }),
+        env.new_item(drill, { id = 4011, quality = 1, condition = 100, }),
+        env.new_item(bandage, { id = 4021, quality = 0, condition = 100, }),
+        env.new_item(bandage, { id = 4022, quality = 0, condition = 100, }),
+        env.new_item(wrench, { id = 4031, quality = 1, condition = 100, }),
+    }
+    local sub = {
+        env.new_item(welder, { id = 4101, quality = 0, condition = 100, }),
+        env.new_item(welder, { id = 4102, quality = 0, condition = 100, }),
+        env.new_item(welder, { id = 4103, quality = 0, condition = 100, }),
+        env.new_item(wrench, { id = 4131, quality = 0, condition = 100, }),
+        env.new_item(bandage, { id = 4121, quality = 0, condition = 100, }),
+    }
+    -- The owner's example: 12 welding tools owned (9 Normal, 1 Good, 2 Excellent), 3 sellable on the sub.
+    local w = env.new_world(store_info, inv, sub, { { prefab = welder, qty = 6, }, })
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellFromSubList()
+    w.store_raw.RefreshStoreSellList()
+
+    local welder_row = find_row(w.store_raw.storeSellFromSubList.Content, welder)
+    local group = welder_row.FindChild("sbq_quality_group", false)
+    check("G1 sub welder row has a line group", group ~= nil)
+    eq("G1 sub welder: one line", group and #group._children, 1)
+    eq("G1 sub welder line is Normal", line_text(welder_row, 1, 1), "Normal quality")
+    eq("G1 sub welder line shows 3 sellable", line_text(welder_row, 1, 2), "3")
+    eq("G1 sub welder line shows 0 chosen", chosen_text(welder_row, 1), "0")
+    eq("G1 showing a line creates no choice", SellByQuality.store.get_state().choices.sell_sub, nil)
+
+    local drill_row = find_row(w.store_raw.storeSellList.Content, drill)
+    eq("G1 drill: one Good line", drill_row.FindChild("sbq_quality_group", false) and line_text(drill_row, 1, 1),
+        "Good quality")
+    eq("G1 drill line shows 1 sellable", line_text(drill_row, 1, 2), "1")
+
+    local req_row = find_row(w.store_raw.storeRequestedSubGoodGroup, wrench)
+    eq("G1 requested good: one Normal line", req_row.FindChild("sbq_quality_group", false) and line_text(req_row, 1, 1),
+        "Normal quality")
+
+    for _, list in ipairs({ w.store_raw.storeSellList, w.store_raw.storeSellFromSubList, }) do
+        local bandage_row = find_row(list.Content, bandage)
+        eq("G1 all-Normal bandage: no lines", bandage_row.FindChild("sbq_quality_group", false), nil)
+        eq("G1 all-Normal bandage: vanilla height", bandage_row.Rect.Height, 80)
+        eq("G1 all-Normal bandage: vanilla owned text", bandage_row.FindChild("owned", true).Text.SanitizedValue, "Owned: 3")
+    end
+
+    -- The line follows the vanilla crate without storing a choice; a click stores one.
+    w.store_raw.ModifySellFromSubQuantity(env.new_purchased_item(welder, 1), 1)
+    w.store_raw.RefreshStoreSellFromSubList()
+    eq("G1 line shows the vanilla crate count", chosen_text(welder_row, 1), "1")
+    eq("G1 still no stored choice", SellByQuality.store.get_state().choices.sell_sub, nil)
+    eq("G1 [+] on the single line", plus_on(welder_row, 1).OnClicked(), true)
+    eq("G1 crate 2", w.cm_raw.GetSubCrateItem(store_info, welder).Quantity, 2)
+    eq("G1 click stores the choice", SellByQuality.store.get_state().choices.sell_sub.merchant_g1.weldingtool[0], 2)
+end)
+
+run_test("G1 a sellable copy above Normal shows its line even when the owned scan failed", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local drill = env.new_prefab("handheldelectricdrill", 40, false)
+    local store_info = env.new_store_info("merchant_g1b", 5000)
+    local w = env.new_world(store_info, { env.new_item(drill, { id = 4201, quality = 1, condition = 100, }), }, {})
+    env.fail_crew_scan = true
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, drill)
+    eq("G1b Good line without a completed scan", row.FindChild("sbq_quality_group", false) and line_text(row, 1, 1),
+        "Good quality")
+    eq("G1b owned text stays vanilla while the scan fails", row.FindChild("owned", true).Text.SanitizedValue, "Owned: 1")
 end)
 
 -- Summary -----------------------------------------------------------------------------------------

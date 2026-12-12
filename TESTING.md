@@ -19,14 +19,15 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 - [ ] **Load:** Start a campaign round at an outpost. Console shows `[SellByQuality] loaded (v0.1.0).` with zero `[LUA ERROR]` or Harmony patch warnings.
 - [ ] **Reload (`cl_reloadlua`):** Choose 1 Masterwork, then run `cl_reloadlua` while at an outpost (both with the store closed and with the store open). No errors and no stale or duplicate quality lines. The choice made before the reload is cleared (the crate copy shows under the lowest quality), and choices made after the reload are honoured when selling.
 - [ ] **Buy tab untouched:** Open the **Buy** tab (including Daily Specials and Buy Crate). No quality lines appear and owned text matches vanilla.
-- [ ] **Single-quality row:** Have multiple copies of an item with only one quality. 3 Normal `bandage` look identical to vanilla. 2 Masterwork `divingknife` with no other quality get no quality lines, but the owned text still shows the split (`Owned: 2 (2 Masterwork)`), so that row is not identical to vanilla.
+- [ ] **Single-quality row:** Have multiple copies of an item with only one quality. 3 Normal `bandage` look identical to vanilla. 2 Masterwork `divingknife` with no other quality show one `Masterwork quality` line and the owned split (`Owned: 2 (2 Masterwork)`).
+- [ ] **One line from owned quality:** Own 12 welding tools (`spawnitem weldingtool cargo 3 100 normal`, plus `spawnitem weldingtool inventory 1 100 good` and `spawnitem weldingtool inventory 2 100 excellent` and Normal ones until you own 12). The **Submarine** row shows one line `Normal quality 3 [-] 0 [+]`. Add one with the row's vanilla add button: the line shows 1 chosen. Then spawn a Good copy on the sub: the default pick is still lowest quality first.
 
 ## Quality lines & UI (Sell and Sell from Sub)
 
 - [ ] **Multi-quality rows:** Have 2+ qualities of `divingknife` (e.g. Normal, Good, Masterwork) in inventory and on the submarine. On both **Sell** and **Submarine** tabs, one line per quality present appears directly under the row, lowest quality first, with localized quality names and colours.
 - [ ] **Requested goods group:** Have a multi-quality item that is listed under **Requested Goods**. Quality lines appear under it without clipping or overlapping the divider or items below.
 - [ ] **Sort, filter, search, scroll, tooltips:** Change sort order (alphabetical, price asc/desc), switch category filters, type in the search box, scroll up and down, and hover rows for tooltips. Quality lines move, hide, show, clip and scroll cleanly with their rows.
-- [ ] **Owned text split:** Own 5 Normal and 2 Masterwork copies of an item (including at least one copy on the sub or in a crewmate's inventory). The sell-tab row shows `Owned: 7 (5 Normal, 2 Masterwork)` (or shortened compact form when narrow, never clipped off-row) and the tooltip includes the full split.
+- [ ] **Owned text split:** Own 5 Normal and 2 Masterwork copies of an item (including at least one copy on the sub or in a crewmate's inventory). The sell-tab row shows `Owned: 7 (5 Normal, 2 Masterwork)`. When the row is too narrow it shows `Owned: 7 (2 Masterwork)`, and when even that does not fit, exactly `Owned: 7`; never a cut-off split. The tooltip always includes the full split. Crate rows follow the same rule.
 
 ## Crate controls & reconciliation
 

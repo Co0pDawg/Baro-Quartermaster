@@ -663,9 +663,13 @@ function M.format_owned_split(base_text, vanilla_total, high_counts, short_label
         return { display = full_text, breakdown = breakdown, fits = true, }
     end
 
-    -- Too wide: leave Normal out. If that is still too wide, the UI layer limits it cleanly.
+    -- Too wide: leave Normal out. If that is still too wide, show the game's own text unchanged, never a
+    -- cut split; the caller keeps the full breakdown in the tooltip.
     local compact_text = base_text .. " (" .. table.concat(higher_parts, ", ") .. ")"
-    return { display = compact_text, breakdown = breakdown, fits = fits_fn(compact_text) == true, }
+    if fits_fn(compact_text) == true then
+        return { display = compact_text, breakdown = breakdown, fits = true, }
+    end
+    return { display = base_text, breakdown = breakdown, fits = false, }
 end
 
 return M

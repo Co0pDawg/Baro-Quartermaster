@@ -600,12 +600,8 @@ local function apply_owned_split_to_row(store, item_component, owned_label, fres
     local formatted = core.format_owned_split(base_text, total, high, labels.short, fits_fn)
     if formatted == nil then return end
 
-    local final_text = formatted.display
-    if not formatted.fits and avail_w > 0 and font ~= nil and ToolBox ~= nil then
-        local limit_w = math.max(10, math.floor(avail_w / scale))
-        final_text = localized_value(ToolBox.LimitString(make_raw_lstring(final_text), font, limit_w))
-    end
-    owned_label.Text = make_rich_string(final_text, false)
+    -- G2: full split, else compact split, else the game's own text (formatted.display), never cut.
+    owned_label.Text = make_rich_string(formatted.display, false)
     update_row_tooltip(item_component, pid, formatted.breakdown, fresh)
 end
 
@@ -832,6 +828,20 @@ local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid
     return false
 end
 
+-- G1: true when a sellable copy is above Normal, or the completed owned scan found one (E1).
+local function owns_above_normal(pid, count_by_q)
+    for q, count in pairs(count_by_q) do
+        if q > 0 and count > 0 then return true end
+    end
+    local high = owned_scan_valid and owned_high[pid] or nil
+    if high ~= nil then
+        for q, count in pairs(high) do
+            if q > 0 and count > 0 then return true end
+        end
+    end
+    return false
+end
+
 local function update_row_container(store, tab_key, store_id, container, grouped, crate_map, has_perms)
     if container == nil then return false end
     local changed = false
@@ -843,13 +853,18 @@ local function update_row_container(store, tab_key, store_id, container, grouped
                 local had_lines, saved_base_h = remove_quality_group(child)
                 local group = grouped[pid]
                 local crate_qty = crate_map[pid] or 0
-                if group ~= nil and core.has_multiple_qualities(group.count_by_q) then
+                local multi = group ~= nil and core.has_multiple_qualities(group.count_by_q)
+                if multi or (group ~= nil and owns_above_normal(pid, group.count_by_q)) then
                     local row_base_h = (had_lines and saved_base_h ~= nil and saved_base_h > 0)
                         and saved_base_h
                         or (child.Rect ~= nil and child.Rect.Height > 0 and child.Rect.Height or base_row_height())
                     local prev_choice = core.get_choice(state, tab_key, store_id, pid)
                     local reconciled = core.reconcile_choice(group.count_by_q, prev_choice, crate_qty)
-                    core.set_choice(state, tab_key, store_id, pid, reconciled)
+                    -- G1/B4: a single-quality line only shows the crate count; it stores a choice only when
+                    -- one already exists (or the player clicks), so lowest first stays the default.
+                    if multi or prev_choice ~= nil then
+                        core.set_choice(state, tab_key, store_id, pid, reconciled)
+                    end
                     -- Built, or restored to vanilla size after a failed build: the row changed either way.
                     build_quality_group(
                         store, tab_key, store_id, child, pi, pid,
