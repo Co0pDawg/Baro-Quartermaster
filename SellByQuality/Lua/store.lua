@@ -589,7 +589,10 @@ local function apply_owned_split_to_row(store, item_component, owned_label, fres
     local font = owned_label.Font
 
     local fits_fn = nil
-    if avail_w > 0 and font ~= nil then
+    if avail_w <= 0 then
+        -- No usable width to measure against: nothing longer than the game's own text is known to fit.
+        fits_fn = function() return false end
+    elseif font ~= nil then
         fits_fn = function(candidate)
             local size = font.MeasureString(make_raw_lstring(candidate))
             return (size.X * scale) <= avail_w

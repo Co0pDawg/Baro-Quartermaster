@@ -2689,6 +2689,11 @@ run_test("T3 narrow owned label: full split, else compact split, else vanilla te
     eq("too narrow: tooltip keeps the full breakdown", narrow.tip, full_tip)
     eq("crate row too narrow: vanilla text", narrow.crate_text, "Owned: 3")
     eq("crate row too narrow: tooltip keeps the full breakdown", narrow.crate_tip, full_tip)
+    -- A label with no usable width cannot be measured, so nothing longer than vanilla's text is shown.
+    local none = owned_at(0)
+    eq("zero width: vanilla text", none.text, "Owned: 3")
+    eq("zero width: tooltip keeps the full breakdown", none.tip, full_tip)
+    eq("crate row zero width: vanilla text", none.crate_text, "Owned: 3")
 end)
 
 -- T4: sub owned-scan exclusions ---------------------------------------------------------------------
