@@ -1,8 +1,8 @@
--- Sell by Quality store glue: LuaCs type/member registration, Harmony patches, store UI quality
+-- Quartermaster store glue: LuaCs type/member registration, Harmony patches, store UI quality
 -- lines, owned-text split display, and sale steering (SP, MP inventory, MP submarine).
--- Loaded by Lua/Autorun/init.lua via dofile; attaches to the SellByQuality table.
+-- Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster table.
 
-local SBQ = SellByQuality
+local SBQ = Quartermaster
 local core = SBQ.core
 
 local M = {}
@@ -1014,8 +1014,8 @@ end
 local function schedule_window_refresh()
     local epoch = round_epoch
     Timer.Wait(function()
-        -- Nothing after a round end or a Lua reload (init.lua replaces the SellByQuality table).
-        if not active or epoch ~= round_epoch or SellByQuality ~= SBQ or SBQ.store ~= M then return end
+        -- Nothing after a round end or a Lua reload (init.lua replaces the Quartermaster table).
+        if not active or epoch ~= round_epoch or Quartermaster ~= SBQ or SBQ.store ~= M then return end
         try("WindowRefresh", function()
             request_store_refresh(find_campaign_store())
         end)
@@ -1425,7 +1425,7 @@ local function expose_methods(desc, type_name, methods)
 end
 
 local function add_patch(name, class_name, method, param_types, callback, hook_type)
-    local id = "SellByQuality." .. name
+    local id = "Quartermaster." .. name
     local ok, err = pcall(function()
         if param_types ~= nil then
             Hook.Patch(id, class_name, method, param_types, callback, hook_type)

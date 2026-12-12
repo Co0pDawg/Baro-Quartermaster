@@ -1,4 +1,4 @@
--- Offline unit and integration tests for Sell by Quality.
+-- Offline unit and integration tests for Quartermaster.
 -- Run from the repo root:
 --   lua tests/run_tests.lua
 --   pwsh -NoProfile -File tools/run_moonsharp.ps1
@@ -6,7 +6,7 @@
 -- EnumerableWrapper for IEnumerable properties/returns.
 
 local script_dir = (arg and arg[0] or ""):match("^(.*)[/\\][^/\\]*$") or "."
-local mod_dir = script_dir .. "/../SellByQuality"
+local mod_dir = script_dir .. "/../Quartermaster"
 local init_path = mod_dir .. "/Lua/Autorun/init.lua"
 local core_path = mod_dir .. "/Lua/core.lua"
 
@@ -323,7 +323,7 @@ run_test("core: B6 owned text formatting and shortening", function()
 end)
 
 -- =================================================================================================
--- Part 2: Integration tests loading the real SellByQuality/Lua/Autorun/init.lua against stubs
+-- Part 2: Integration tests loading the real Quartermaster/Lua/Autorun/init.lua against stubs
 -- =================================================================================================
 
 local function new_env(opts)
@@ -1609,7 +1609,7 @@ end)
 run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", function()
     local env = new_env({ missing_member = "Barotrauma.SoldItem.SetItemId", })
     env.load_mod()
-    eq("inactive on missing member", SellByQuality.store.is_active(), false)
+    eq("inactive on missing member", Quartermaster.store.is_active(), false)
     eq("zero patches remain", env.count_patches(), 0)
     eq("no roundEnd hook registered", env.hooks.roundEnd, nil)
     eq("one clear log line", #env.logs, 1)
@@ -1619,14 +1619,14 @@ end)
 run_test("S4: missing StoreInfo.Identifier rolls back cleanly to pure vanilla", function()
     local env = new_env({ missing_member = "Barotrauma.Location+StoreInfo.Identifier", })
     env.load_mod()
-    eq("inactive on missing store identifier", SellByQuality.store.is_active(), false)
+    eq("inactive on missing store identifier", Quartermaster.store.is_active(), false)
     eq("zero patches remain without store identifier", env.count_patches(), 0)
 end)
 
 run_test("S4: mid-install Hook.Patch failure rolls back all earlier patches", function()
     local env = new_env({ fail_patch = "RefreshStoreSellFromSubList", })
     env.load_mod()
-    eq("inactive on patch failure", SellByQuality.store.is_active(), false)
+    eq("inactive on patch failure", Quartermaster.store.is_active(), false)
     eq("all earlier patches rolled back", env.count_patches(), 0)
     eq("one clear log line", #env.logs, 1)
 
@@ -1654,7 +1654,7 @@ end)
 run_test("SP Sell: B1-B7 UI, buttons, reconciliation, requested goods, B5 pick, B6 owned split", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
-    eq("active on client", SellByQuality.store.is_active(), true)
+    eq("active on client", Quartermaster.store.is_active(), true)
     eq("10 patches registered", env.count_patches(), 10)
 
     -- Data precondition: divingknife carries Quality and is only sellable at >= 90% condition.
@@ -1747,7 +1747,7 @@ run_test("SP Sell: B1-B7 UI, buttons, reconciliation, requested goods, B5 pick, 
     w.cm_raw._reject_crate_add = true
     eq("rejected plus returns false", qgroup._children[2].FindChild("sbq_q_plus", false).OnClicked(), false)
     w.cm_raw._reject_crate_add = false
-    eq("choice stayed 1 after rejection", SellByQuality.store.get_state().choices.sell.merchant_1.divingknife[3], 1)
+    eq("choice stayed 1 after rejection", Quartermaster.store.get_state().choices.sell.merchant_1.divingknife[3], 1)
 
     -- B4: external add via row's vanilla add button takes lowest free quality (Normal)
     w.store_raw.ModifySellQuantity(env.new_purchased_item(knife, 1), 1)
@@ -1770,7 +1770,7 @@ run_test("SP Sell: B1-B7 UI, buttons, reconciliation, requested goods, B5 pick, 
     eq("merchant balance exact vanilla", balance_before - store_info.Balance, 73)
 
     -- B4: choice dropped after sale
-    eq("choice dropped after sale", SellByQuality.store.get_state().choices.sell, nil)
+    eq("choice dropped after sale", Quartermaster.store.get_state().choices.sell, nil)
 end)
 
 -- Test F1 & F2 (per tab): Single player reorders only, never removes reused freed IDs -------------
@@ -1849,7 +1849,7 @@ end)
 run_test("F3/S2 MP SellSub: sets SoldItem.ID + SoldEntity.Item before SendCampaignState, safe on 2nd sale & SetSoldItems", function()
     local env = new_env({ multiplayer = true, start_time = 100, })
     env.load_mod()
-    eq("active on MP client", SellByQuality.store.is_active(), true)
+    eq("active on MP client", Quartermaster.store.is_active(), true)
 
     local knife = env.new_prefab("divingknife", 29, false)
     local store_info = env.new_store_info("merchant_mp", 5000)
@@ -2059,7 +2059,7 @@ run_test("F3 MP Sell (inventory): 10s exclusion always active (UI + sale), expir
     avail = {}
     for it in iter_any(w.cm_raw.GetSellableItems(Character.Controlled)) do avail[it.ID] = true end
     eq("MP inv 602 excluded before roundEnd", avail[602], nil)
-    env.hooks.roundEnd["SellByQuality.roundEnd"]()
+    env.hooks.roundEnd["Quartermaster.roundEnd"]()
     avail = {}
     for it in iter_any(w.cm_raw.GetSellableItems(Character.Controlled)) do avail[it.ID] = true end
     eq("MP inv roundEnd clears recently_sold", avail[602], true)
@@ -2099,7 +2099,7 @@ run_test("F3 MP SellSub: roundEnd and reload clear recently_sold immediately", f
     for it in iter_any(w.cm_raw.GetSellableItemsFromSub()) do avail[it.ID] = true end
     eq("MP sub 612 excluded before roundEnd", avail[612], nil)
 
-    env.hooks.roundEnd["SellByQuality.roundEnd"]()
+    env.hooks.roundEnd["Quartermaster.roundEnd"]()
     avail = {}
     for it in iter_any(w.cm_raw.GetSellableItemsFromSub()) do avail[it.ID] = true end
     eq("MP sub roundEnd clears recently_sold", avail[612], true)
@@ -2328,10 +2328,10 @@ run_test("B3 permissions disabled & B4 Clear All / vanish drops choice", functio
     w.store_raw.HasSellInventoryPermissions = true
     w.store_raw.RefreshStoreSellList()
     row.FindChild("sbq_quality_group", false)._children[2].FindChild("sbq_q_plus", false).OnClicked()
-    eq("choice recorded", SellByQuality.store.get_state().choices.sell.merchant_perm.divingknife[3], 1)
+    eq("choice recorded", Quartermaster.store.get_state().choices.sell.merchant_perm.divingknife[3], 1)
     w.store_raw.ModifySellQuantity(env.new_purchased_item(knife, 1), -1)
     w.store_raw.RefreshStoreSellList()
-    eq("choice dropped when crate reaches 0", SellByQuality.store.get_state().choices.sell, nil)
+    eq("choice dropped when crate reaches 0", Quartermaster.store.get_state().choices.sell, nil)
 end)
 
 run_test("B4 roundEnd & cl_reloadlua idempotency + void return check", function()
@@ -2348,16 +2348,16 @@ run_test("B4 roundEnd & cl_reloadlua idempotency + void return check", function(
     w.store_raw.RefreshStoreSellList()
     local row = find_row(w.store_raw.storeSellList.Content, knife)
     row.FindChild("sbq_quality_group", false)._children[2].FindChild("sbq_q_plus", false).OnClicked()
-    check("choice stored before roundEnd", SellByQuality.store.get_state().choices.sell ~= nil)
+    check("choice stored before roundEnd", Quartermaster.store.get_state().choices.sell ~= nil)
 
     -- Verify GetSellableItems After patch returns 0 values (void) outside SellItems!
-    local get_sell_after = env.patches["Barotrauma.CargoManager.GetSellableItems.After"]["SellByQuality.GetSellableItems"]
+    local get_sell_after = env.patches["Barotrauma.CargoManager.GetSellableItems.After"]["Quartermaster.GetSellableItems"]
     local packed = table.pack(get_sell_after(w.cm, { OriginalReturnValue = make_iter(inv), }))
     eq("GetSellableItems After returns void (n=0) when not selling", packed.n, 0)
 
     -- roundEnd drops choices
-    env.hooks.roundEnd["SellByQuality.roundEnd"]()
-    eq("roundEnd drops choices", next(SellByQuality.store.get_state().choices), nil)
+    env.hooks.roundEnd["Quartermaster.roundEnd"]()
+    eq("roundEnd drops choices", next(Quartermaster.store.get_state().choices), nil)
 
     -- cl_reloadlua re-runs init.lua without duplicating patches. The stub keys patches by identifier and
     -- gives an identifier-less patch a new GUID, as LuaPatcherService does, so a patch registered under a
@@ -2373,7 +2373,7 @@ run_test("B4 roundEnd & cl_reloadlua idempotency + void return check", function(
             check("patch " .. key .. "|" .. id .. " existed before reload", ids_before[key .. "|" .. id] == true)
         end
     end
-    eq("still active after reload", SellByQuality.store.is_active(), true)
+    eq("still active after reload", Quartermaster.store.is_active(), true)
 end)
 
 run_test("B6 narrow owned label shortens & keeps full split in tooltip", function()
@@ -2562,7 +2562,7 @@ run_test("M1: never marks inventory entries or entries left at ID 0; pending ent
     plus_on(find_row(w.store_raw.storeSellFromSubList.Content, knife), 2).OnClicked()
     w.cm_raw.SellItems("merchant_m1c", { env.new_purchased_item(knife, 1), }, env.StoreTab.SellSub)
     eq("M1c unsent sub entry has the chosen ID", w.cm_raw._sold_items.merchant_m1c[1].ID, 462)
-    env.hooks.roundEnd["SellByQuality.roundEnd"]()
+    env.hooks.roundEnd["Quartermaster.roundEnd"]()
     env.send_campaign_state()
     eq("M1c roundEnd clears the pending entry", w.cm_raw._sold_items.merchant_m1c[1].Removed, false)
 
@@ -2583,7 +2583,7 @@ end)
 run_test("S4: SendCampaignState patch failure rolls back every patch", function()
     local env = new_env({ fail_patch = "SendCampaignState", })
     env.load_mod()
-    eq("inactive when SendCampaignState cannot be patched", SellByQuality.store.is_active(), false)
+    eq("inactive when SendCampaignState cannot be patched", Quartermaster.store.is_active(), false)
     eq("no patches remain", env.count_patches(), 0)
     eq("one clear log line", #env.logs, 1)
 end)
@@ -2611,7 +2611,7 @@ run_test("T2 [-] on Sell and Submarine tabs: crate decreases, choice follows, 0 
             return pi and pi.Quantity or 0
         end
         local function choice_of()
-            local by_tab = SellByQuality.store.get_state().choices[key]
+            local by_tab = Quartermaster.store.get_state().choices[key]
             return by_tab and by_tab.merchant_t2 and by_tab.merchant_t2.divingknife or {}
         end
         refresh()
@@ -2639,7 +2639,7 @@ run_test("T2 [-] on Sell and Submarine tabs: crate decreases, choice follows, 0 
         eq(tab_name .. " [-] last Masterwork", minus_on(row, 2).OnClicked(), true)
         eq(tab_name .. " crate empty", crate_of(), 0)
         refresh()
-        eq(tab_name .. " choice dropped at 0", SellByQuality.store.get_state().choices[key], nil)
+        eq(tab_name .. " choice dropped at 0", Quartermaster.store.get_state().choices[key], nil)
         eq(tab_name .. " [-] at 0 refused", minus_on(row, 2).OnClicked(), false)
         eq(tab_name .. " crate still empty", crate_of(), 0)
     end
@@ -2800,7 +2800,7 @@ run_test("T6 sale skipped for merchant balance keeps the crate and the choice", 
     eq("only the bandage sold", #env.removed_queue, 1)
     eq("bandage removed", env.removed_queue[1] and env.removed_queue[1].ID, 1401)
     eq("knife stays in the crate", w.cm_raw.GetSellCrateItem(store_info, knife).Quantity, 1)
-    local by_store = SellByQuality.store.get_state().choices.sell
+    local by_store = Quartermaster.store.get_state().choices.sell
     eq("Masterwork choice kept", by_store and by_store.merchant_t6.divingknife[3], 1)
     w.store_raw.RefreshStoreSellList()
     eq("Masterwork line still shows 1 chosen", chosen_text(row, 2), "1")
@@ -2826,7 +2826,7 @@ run_test("T7 guards: store changed, no sub-sell permission, missing quality labe
     eq("click after the active store changed does nothing", stale_plus.OnClicked(), false)
     eq("no crate line at the new store", w.cm_raw.GetSellCrateItem(store_b, knife), nil)
     eq("no crate line at the old store", w.cm_raw.GetSellCrateItem(store_a, knife), nil)
-    eq("no choice recorded", SellByQuality.store.get_state().choices.sell, nil)
+    eq("no choice recorded", Quartermaster.store.get_state().choices.sell, nil)
 
     local env2 = new_env({ multiplayer = false, })
     env2.localized_table["itemname.quality2"] = nil -- the game has no text for this quality
@@ -2917,7 +2917,7 @@ run_test("B1 does nothing when the store is closed, on another tab, after round 
     eq("B1 other campaign tab: no refresh", w.store_raw.needsRefresh, false)
 
     env, w = b1_setup(400)
-    env.hooks.roundEnd["SellByQuality.roundEnd"]()
+    env.hooks.roundEnd["Quartermaster.roundEnd"]()
     env.advance(411)
     eq("B1 round ended: no refresh", w.store_raw.needsRefresh, false)
 
@@ -2966,7 +2966,7 @@ run_test("B2 reload with the store open: the sell tabs are rebuilt from the new,
     eq("B2 crate reconciled to Normal", chosen_text(row, 1), "1")
     eq("B2 new choice honoured", plus_on(row, 2).OnClicked(), true)
     eq("B2 crate grows", w.cm_raw.GetSellCrateItem(w.store_raw.ActiveStore, knife).Quantity, 2)
-    eq("B2 new choice recorded", SellByQuality.store.get_state().choices.sell.merchant_b2.divingknife[3], 1)
+    eq("B2 new choice recorded", Quartermaster.store.get_state().choices.sell.merchant_b2.divingknife[3], 1)
 
     -- A closed store is rebuilt by vanilla when it opens, so a reload then asks nothing.
     w.campaign.ShowCampaignUI = false
@@ -2983,7 +2983,7 @@ run_test("B2 failed install after a reload removes the earlier load's lines and 
     env.logs = {}
     env.fail_patch = "SendCampaignState"
     env.load_mod()
-    eq("B2f inactive", SellByQuality.store.is_active(), false)
+    eq("B2f inactive", Quartermaster.store.is_active(), false)
     eq("B2f one log line", #env.logs, 1)
     eq("B2f list row lines removed", row.FindChild("sbq_quality_group", false), nil)
     eq("B2f list row height restored", row.Rect.Height, 80)
@@ -3153,7 +3153,7 @@ run_test("MF1 choice kept while the other quality briefly leaves; no implicit ch
     local single = row.FindChild("sbq_quality_group", false)
     eq("MF1 single quality now: one Masterwork line (G1)", single and #single._children, 1)
     eq("MF1 the single line shows the kept choice", chosen_text(row, 1), "1")
-    local by_tab = SellByQuality.store.get_state().choices.sell_sub
+    local by_tab = Quartermaster.store.get_state().choices.sell_sub
     eq("MF1 Masterwork choice kept while the crate holds it", by_tab and by_tab.merchant_mf1.divingknife[3], 1)
 
     table.insert(sub, 1, normal) -- and comes back
@@ -3173,7 +3173,7 @@ run_test("MF1 choice kept while the other quality briefly leaves; no implicit ch
     local w2 = env2.new_world(store2, {}, sub2)
     w2.store_raw.ModifySellFromSubQuantity(env2.new_purchased_item(knife2, 1), 1)
     w2.store_raw.RefreshStoreSellFromSubList()
-    eq("MF1 no implicit choice for a single-quality item", SellByQuality.store.get_state().choices.sell_sub, nil)
+    eq("MF1 no implicit choice for a single-quality item", Quartermaster.store.get_state().choices.sell_sub, nil)
     sub2[#sub2 + 1] = normal2
     w2.store_raw.RefreshStoreSellFromSubList()
     local row2 = find_row(w2.store_raw.storeSellFromSubList.Content, knife2)
@@ -3200,10 +3200,10 @@ run_test("MF2 a refresh at another store drops the first store's choice once its
 
     w.store_raw.ActiveStore = store_b
     w.store_raw.RefreshStoreSellFromSubList()
-    eq("MF2 A's choice kept while A's crate holds it", SellByQuality.store.get_state().choices.sell_sub.merchant_mf2a.divingknife[3], 1)
+    eq("MF2 A's choice kept while A's crate holds it", Quartermaster.store.get_state().choices.sell_sub.merchant_mf2a.divingknife[3], 1)
     w.modify_crate(w.cm_raw._sub_crate, "merchant_mf2a", knife, -1) -- A's sub crate cleared
     w.store_raw.RefreshStoreSellFromSubList()
-    eq("MF2 A's choice dropped at B's refresh", SellByQuality.store.get_state().choices.sell_sub, nil)
+    eq("MF2 A's choice dropped at B's refresh", Quartermaster.store.get_state().choices.sell_sub, nil)
 
     w.modify_crate(w.cm_raw._sub_crate, "merchant_mf2a", knife, 1) -- refilled to 1
     w.store_raw.ActiveStore = store_a
@@ -3227,7 +3227,7 @@ run_test("MF3 failed install after a reload has vanilla rewrite owned text and t
 
     env.fail_patch = "SendCampaignState"
     env.load_mod()
-    eq("MF3 inactive", SellByQuality.store.is_active(), false)
+    eq("MF3 inactive", Quartermaster.store.is_active(), false)
     eq("MF3 vanilla rebuild requested", w.store_raw.needsRefresh, true)
     w.store_raw.Update()
     eq("MF3 list row vanilla text", row.FindChild("owned", true).Text.SanitizedValue, "Owned: 2")
@@ -3244,7 +3244,7 @@ run_test("MF4 missing Timer.Wait or Timer.GetTime rolls back the install", funct
         local env = new_env({ multiplayer = true, })
         Timer[member] = nil
         env.load_mod()
-        eq("MF4 inactive without Timer." .. member, SellByQuality.store.is_active(), false)
+        eq("MF4 inactive without Timer." .. member, Quartermaster.store.is_active(), false)
         eq("MF4 no patches without Timer." .. member, env.count_patches(), 0)
         eq("MF4 one log line without Timer." .. member, #env.logs, 1)
         check("MF4 log names Timer." .. member, env.logs[1] ~= nil and env.logs[1]:find("Timer", 1, true) ~= nil)
@@ -3290,7 +3290,7 @@ run_test("G1 rows show their quality when anything above Normal is owned; all-No
     eq("G1 sub welder line is Normal", line_text(welder_row, 1, 1), "Normal quality")
     eq("G1 sub welder line shows 3 sellable", line_text(welder_row, 1, 2), "3")
     eq("G1 sub welder line shows 0 chosen", chosen_text(welder_row, 1), "0")
-    eq("G1 showing a line creates no choice", SellByQuality.store.get_state().choices.sell_sub, nil)
+    eq("G1 showing a line creates no choice", Quartermaster.store.get_state().choices.sell_sub, nil)
 
     local drill_row = find_row(w.store_raw.storeSellList.Content, drill)
     eq("G1 drill: one Good line", drill_row.FindChild("sbq_quality_group", false) and line_text(drill_row, 1, 1),
@@ -3312,10 +3312,10 @@ run_test("G1 rows show their quality when anything above Normal is owned; all-No
     w.store_raw.ModifySellFromSubQuantity(env.new_purchased_item(welder, 1), 1)
     w.store_raw.RefreshStoreSellFromSubList()
     eq("G1 line shows the vanilla crate count", chosen_text(welder_row, 1), "1")
-    eq("G1 still no stored choice", SellByQuality.store.get_state().choices.sell_sub, nil)
+    eq("G1 still no stored choice", Quartermaster.store.get_state().choices.sell_sub, nil)
     eq("G1 [+] on the single line", plus_on(welder_row, 1).OnClicked(), true)
     eq("G1 crate 2", w.cm_raw.GetSubCrateItem(store_info, welder).Quantity, 2)
-    eq("G1 click stores the choice", SellByQuality.store.get_state().choices.sell_sub.merchant_g1.weldingtool[0], 2)
+    eq("G1 click stores the choice", Quartermaster.store.get_state().choices.sell_sub.merchant_g1.weldingtool[0], 2)
 end)
 
 run_test("G1 a sellable copy above Normal shows its line even when the owned scan failed", function()
@@ -3336,7 +3336,7 @@ end)
 -- Summary -----------------------------------------------------------------------------------------
 
 print = real_print
-real_print(string.format("Sell by Quality tests: %d passed, %d failed", passed, failed))
+real_print(string.format("Quartermaster tests: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)
 end

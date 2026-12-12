@@ -1,4 +1,4 @@
--- Sell by Quality core: pure logic with no game globals. Handles per-quality choice state,
+-- Quartermaster core: pure logic with no game globals. Handles per-quality choice state,
 -- reconciliation against the vanilla crate quantity, item selection/ordering for sales,
 -- multiplayer submarine SoldItem/SoldEntity assignment, quality label parsing, and owned-text splits.
 

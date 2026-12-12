@@ -1,5 +1,5 @@
--- luacheck config for Sell by Quality. Run from the repo root:
---   luacheck SellByQuality/Lua tests/run_tests.lua
+-- luacheck config for Quartermaster. Run from the repo root:
+--   luacheck Quartermaster/Lua tests/run_tests.lua
 -- MoonSharp (the LuaCs interpreter) is close to Lua 5.2. Style: 4-space indents, double quotes.
 std = "lua52"
 -- 140, matching the sibling mod (Proper Cleanup), so log lines and test assertions stay readable.
@@ -27,26 +27,26 @@ local luacs_globals = {
 }
 
 -- core.lua is pure logic and must not touch any game globals.
-files["SellByQuality/Lua/core.lua"] = {
+files["Quartermaster/Lua/core.lua"] = {
     globals = {},
     read_globals = {},
 }
 
--- SellByQuality is the mod's one global table (STANDARDS.md: one global named after the mod).
-files["SellByQuality/Lua/store.lua"] = {
-    globals = { "SellByQuality" },
+-- Quartermaster is the mod's one global table (STANDARDS.md: one global named after the mod).
+files["Quartermaster/Lua/store.lua"] = {
+    globals = { "Quartermaster" },
     read_globals = luacs_globals,
 }
 
-files["SellByQuality/Lua/Autorun/init.lua"] = {
-    globals = { "SellByQuality" },
+files["Quartermaster/Lua/Autorun/init.lua"] = {
+    globals = { "Quartermaster" },
     read_globals = luacs_globals,
 }
 
 -- The test runner defines stubs for the same globals and swaps print to capture log lines.
 files["tests/run_tests.lua"] = {
     globals = {
-        "SellByQuality",
+        "Quartermaster",
         "Hook",
         "Game",
         "CLIENT",

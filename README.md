@@ -1,4 +1,4 @@
-# Sell by Quality
+# Quartermaster
 
 A client-side Barotrauma mod that lets you choose how many copies of each quality to sell at an outpost store, on both the **Sell** (character inventory) tab and the **Submarine** (sell from sub) tab.
 
@@ -35,10 +35,10 @@ A client-side Barotrauma mod that lets you choose how many copies of each qualit
 
 ## Development
 
-- `SellByQuality/` is the mod package: `filelist.xml`, `Lua/Autorun/init.lua` (client gate, startup and round-end hook), `Lua/core.lua` (pure logic, no game globals) and `Lua/store.lua` (LuaCs registrations, patches and store UI).
+- `Quartermaster/` is the mod package: `filelist.xml`, `Lua/Autorun/init.lua` (client gate, startup and round-end hook), `Lua/core.lua` (pure logic, no game globals) and `Lua/store.lua` (LuaCs registrations, patches and store UI).
 - Offline tests (Lua 5.2+): `lua tests/run_tests.lua`
 - Offline tests on MoonSharp (the interpreter LuaCs uses): `pwsh -NoProfile -File tools/run_moonsharp.ps1`
-- Lint: `luacheck SellByQuality/Lua tests/run_tests.lua` (config in `.luacheckrc`)
+- Lint: `luacheck Quartermaster/Lua tests/run_tests.lua` (config in `.luacheckrc`)
 - Coding standards: [STANDARDS.md](STANDARDS.md)
 - In-game boot-test checklist: [TESTING.md](TESTING.md)
 

@@ -2,7 +2,7 @@
 
 ## 0.1.0: Unreleased
 
-First version of Sell by Quality, for Barotrauma 1.15.38.1. Requires Lua For Barotrauma (LuaCs).
+First version of Quartermaster, for Barotrauma 1.15.38.1. Requires Lua For Barotrauma (LuaCs).
 
 - Added per-quality selector lines (`<quality> <available> [-] <chosen> [+]`) under multi-quality item rows on the store's **Sell** and **Submarine** tabs, including **Requested Goods** groups, using the game's localized quality names (`itemname.quality0..3`).
 - Wired `[+]` and `[-]` through the store's vanilla crate methods (`ModifySellQuantity` / `ModifySellFromSubQuantity`) and reconciled per-quality choices whenever the crate changes externally (increases take lowest free quality first; decreases drop highest quality first).
