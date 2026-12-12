@@ -1,11 +1,15 @@
 # Quartermaster
 
-A client-side Barotrauma mod that lets you choose how many copies of each quality to sell at an outpost store, on both the **Sell** (character inventory) tab and the **Submarine** (sell from sub) tab.
+A Barotrauma mod with two features in one package:
+
+- **Sell by quality:** choose how many copies of each quality to sell at an outpost store, on both the **Sell** (character inventory) tab and the **Submarine** (sell from sub) tab.
+- **Quartermaster Tablet:** a craftable handheld item that, while held, shows a searchable manifest of the ship's items by quality and by who or what holds them.
 
 ## Requirements
 
 - Barotrauma **1.15.38.1**.
-- **Lua For Barotrauma (LuaCs)**, Workshop id 2559634234, installed and enabled. Lua only; "Enable CSharp" can stay off.
+- **Lua For Barotrauma (LuaCs)**, Workshop id 2559634234, installed and enabled on every player's game. Lua only; "Enable CSharp" can stay off.
+- **The server and every player need Quartermaster enabled.** Since 0.2.0 the mod adds an item (the tablet), which makes it multiplayer-synced content: the game only lets players join a server whose synced mods they have. The server itself runs none of the mod's Lua.
 
 ## How it behaves
 
@@ -18,9 +22,20 @@ A client-side Barotrauma mod that lets you choose how many copies of each qualit
 - **Owned breakdown.** On sell tabs, whenever you own at least one copy above Normal quality, the row's owned text shows the quality split (for example, `Owned: 7 (5 Normal, 2 Masterwork)`), where Normal is the vanilla total minus the higher-quality copies. If the full split is too wide for the row it leaves Normal out (`Owned: 7 (2 Masterwork)`); if that is still too wide the row keeps the game's own text (`Owned: 7`). The split is never cut off, and the row tooltip always has the full breakdown. Shopping crate rows follow the same rule.
 - **Fail-safe fallback.** If any patch or game member fails to register on a future game version, the mod rolls back all patches, logs one clear line to the console, and leaves the store pure vanilla.
 
+## Quartermaster Tablet
+
+- **Crafting.** Made at the ordinary fabricator from 1 FPGA circuit and 1 plastic (mechanical 20, electrical 20), with no recipe or talent needed. No store sells it. It needs no battery. Deconstructing it gives back 1 plastic. Its art is the handheld item finder's sprite, tinted brass.
+- **Opening it.** Hold the tablet in a hand and the Quartermaster window appears in the middle of the screen, in the game's item-window frame, like the Logbook's: drag it by its frame, and put the tablet away to close it. The window also has a close button; after closing it, it stays closed until the tablet is put away and held again.
+- **The list.** One row per item type that can be picked up and is aboard your submarine (and the same-team subs and shuttles docked to it) or in a crew member's inventory: icon, name, total and, for items that can have quality, the split by quality with the game's quality names, highest first (`Revolver  7  3 Masterwork · 2 Good · 2 Normal`). Rows are sorted by name, and the search box filters by name.
+- **Who holds it.** Click a row to expand it: one line per holder, with its count and quality split. A holder is a crew member by name (player or bot, wherever they are), a container with the room it is in (`Armory cabinet (Armory)`), or `Loose in <room>`. Nested items (ammo in a gun in a locker) count under the outermost holder. A crewmate who died aboard keeps their line, marked `(dead)`, for what is still on the body.
+- **Genetic material** is split the same way, by taint instead of quality, using the game's word for tainted (`Genetic Material (Mudraptor)  3  2 Clean · 1 Tainted`). A gene combined into another is part of that gene, not a copy of its own: its host's split names the combination (`1 Tainted + Genetic Material (Mudraptor)`), so different combinations of one gene are told apart, and a host counts as tainted when either gene is, as the game's own item name shows. Genes are counted at any condition. The store does not split genes.
+- **Not listed:** attached items, connected wires, hidden or non-interactable items, items in containers the crew cannot use, items inside a container whose inventory the game never shows or opens (an SMG magazine's round, a circuit box's parts, an alien vat until it is broken; the same rule the store uses for selling), fixtures that cannot be picked up, and items carried by characters outside the crew, alive or dead. Loose items inside equipment (fuel rods in a reactor, tanks in a suit locker) are listed under that container.
+- **Staying current.** While the window is open it rescans the ship once a second and redraws only when something changed, keeping expanded rows, the search text and the scroll position. Nothing is scanned while no tablet window is open.
+- **Without LuaCs** the tablet can still be crafted and held, but its window stays empty.
+
 ## Multiplayer
 
-- Client-side only: on a dedicated server the mod does nothing.
+- The server and every player need the mod (see Requirements). The mod's Lua runs only on players' games; on a dedicated server it does nothing.
 - Works in single player and as a multiplayer client or host.
 - On both sell tabs in multiplayer, item IDs this client has just sent as sold are withheld from the sellable lists for 10 seconds (cleared on round end and `cl_reloadlua`), so vanilla's row counts, quality lines and sales always agree while waiting for the server, and a rejected sale becomes sellable again after 10 seconds; an open store rebuilds its sell lists when the 10 seconds end. The same ID is never placed into two `SoldItem` entries of one sale.
 - On the **Submarine** sell tab in multiplayer, the client assigns the chosen item IDs to the newly created `SoldItem` and `SoldEntity` entries before sending the campaign state to the server, falling back to vanilla (`ID = 0`) if no valid item can be chosen. Once such an entry has been sent, the client marks it as already handled, so a later campaign state (another sale, or a `[+]`/`[-]` on the Submarine crate before the server replies) never makes the server pay for it again.
@@ -31,11 +46,12 @@ A client-side Barotrauma mod that lets you choose how many copies of each qualit
 ## Limits
 
 - Sell prices ignore quality (vanilla pricing; higher prices for higher quality are out of scope).
-- No settings menu, no XML content, and no server-side component.
+- No settings menu and no server-side Lua; the only XML content is the tablet item and its English text.
+- Each feature loads on its own: if one fails to load, the other still works.
 
 ## Development
 
-- `Quartermaster/` is the mod package: `filelist.xml`, `Lua/Autorun/init.lua` (client gate, startup and round-end hook), `Lua/core.lua` (pure logic, no game globals) and `Lua/store.lua` (LuaCs registrations, patches and store UI).
+- `Quartermaster/` is the mod package: `filelist.xml`, `Items/quartermastertablet.xml` (the tablet), `Texts/English.xml` (its texts), `Lua/Autorun/init.lua` (client gate, startup of each feature, round-end hook), `Lua/core.lua` (pure store logic, no game globals), `Lua/shared.lua` (helpers both features use: item rules and quality names), `Lua/store.lua` (LuaCs registrations, patches and store UI), `Lua/manifest.lua` (the tablet's grouping and item scan) and `Lua/tablet.lua` (the tablet window).
 - Offline tests (Lua 5.2+): `lua tests/run_tests.lua`
 - Offline tests on MoonSharp (the interpreter LuaCs uses): `pwsh -NoProfile -File tools/run_moonsharp.ps1`
 - Lint: `luacheck Quartermaster/Lua tests/run_tests.lua` (config in `.luacheckrc`)

@@ -4,6 +4,7 @@
 
 local SBQ = Quartermaster
 local core = SBQ.core
+local shared = SBQ.shared
 
 local M = {}
 
@@ -26,8 +27,6 @@ local STORE_INFO_CLASS = "Barotrauma.Location+StoreInfo"
 local CAMPAIGN_UI_CLASS = "Barotrauma.CampaignUI"
 local CAMPAIGN_MODE_CLASS = "Barotrauma.CampaignMode"
 local CREW_MANAGER_CLASS = "Barotrauma.CrewManager"
-local HOLDABLE_CLASS = "Barotrauma.Items.Components.Holdable"
-local WIRE_CLASS = "Barotrauma.Items.Components.Wire"
 local CHARACTER_CLASS = "Barotrauma.Character"
 local LAYOUT_GROUP_CLASS = "Barotrauma.GUILayoutGroup"
 local GAME_CLIENT_CLASS = "Barotrauma.Networking.GameClient"
@@ -83,21 +82,7 @@ local function try(context, fn)
     return nil
 end
 
--- Iterates either a MoonSharp IEnumerable function/userdata iterator or a Lua array table
--- (MoonSharp converts CLR IList to a Lua table, while IEnumerable becomes a callable iterator).
-local function iter_clr(coll)
-    if coll == nil then
-        return function() return nil end
-    end
-    if type(coll) == "table" then
-        local i = 0
-        return function()
-            i = i + 1
-            return coll[i]
-        end
-    end
-    return coll
-end
+local iter_clr = shared.iter_clr
 
 -- Iterates a CLR Dictionary (Lua table in MoonSharp, or iterator of { Key, Value } in stubs).
 local function iter_dict(dict)
@@ -141,31 +126,8 @@ local function tab_to_key(tab)
     return nil
 end
 
-local function make_raw_lstring(s)
-    if RawLString ~= nil then
-        return RawLString(s)
-    end
-    return s
-end
-
-local function make_rich_string(s, is_rich)
-    if RichString ~= nil then
-        local loc = make_raw_lstring(s)
-        if is_rich then
-            return RichString.Rich(loc)
-        end
-        return RichString.Plain(loc)
-    end
-    return s
-end
-
-local function localized_value(loc)
-    if loc == nil then return "" end
-    if type(loc) == "string" then return loc end
-    local ok, val = pcall(function() return loc.Value end)
-    if ok and type(val) == "string" then return val end
-    return tostring(loc)
-end
+local make_raw_lstring = shared.make_raw_lstring
+local make_rich_string = shared.make_rich_string
 
 local function rich_sanitized_value(rs)
     if rs == nil then return "" end
@@ -177,46 +139,12 @@ end
 
 -- Quality labels from the game's localized text (itemname.quality0..3, B2) ------------------------
 
--- Returns the labels and whether every quality resolved from the game's text (no "Q<n>" fallback).
-local function load_quality_labels()
-    local rich_map = {}
-    local plain_map = {}
-    local complete = true
-    for q = 0, 3 do
-        local raw = try("TextManager.Get", function()
-            local tag = "itemname.quality" .. tostring(q)
-            local loc = TextManager.Get(tag)
-            local val = localized_value(loc)
-            if val == "" or val == tag then
-                local empty_loc = LocalizedString ~= nil and LocalizedString.EmptyString or make_raw_lstring("")
-                loc = TextManager.GetWithVariable(tag, "[itemname]", empty_loc)
-                val = localized_value(loc)
-            end
-            if val == tag then
-                return "" -- still unresolved: use the fallback label
-            end
-            return val
-        end) or ""
-        local parsed = core.parse_quality_label(raw, q)
-        if parsed.fallback then
-            complete = false
-        end
-        rich_map[q] = parsed.rich
-        plain_map[q] = parsed.plain
-    end
-    local short_map = core.shorten_quality_labels(plain_map)
-    return {
-        rich = rich_map,
-        plain = plain_map,
-        short = short_map,
-    }, complete
-end
-
 local function get_quality_labels()
     if quality_labels_cache ~= nil then
         return quality_labels_cache
     end
-    local labels, complete = load_quality_labels()
+    -- Returns the labels and whether every quality resolved from the game's text (no "Q<n>" fallback).
+    local labels, complete = shared.load_quality_labels(core, try)
     -- E3: a "Q<n>" fallback is never cached, so the next build tries the game's text again.
     if complete then
         quality_labels_cache = labels
@@ -335,49 +263,15 @@ end
 
 -- Owned items quality scan & owned-text split (B6) ------------------------------------------------
 
-local function is_item_and_containers_interactable(item)
-    local cur = item
-    while cur ~= nil do
-        if cur.IsPlayerTeamInteractable ~= true then
-            return false
-        end
-        cur = cur.Container
-    end
-    return true
-end
-
--- Wire.Connections is a Connection[] whose slots may be null. An array reaches Lua as a table through
--- MoonSharp's IList conversion, where a null first slot is a hole that ends an index walk, so every
--- slot is checked, as vanilla's Connections.All(c => c == null) does (Store.cs:2031).
-local function has_any_connection(conns)
-    if type(conns) == "table" then
-        return next(conns) ~= nil
-    end
-    for conn in iter_clr(conns) do
-        if conn ~= nil then
-            return true
-        end
-    end
-    return false
-end
-
+-- Same filter as Store.UpdateOwnedItems (Store.cs:2026-2040): attached and wired items, items in
+-- containers the crew cannot use and character-carried items are not counted (T4).
 local function is_sub_owned_candidate(item)
     if item == nil or item.Removed == true then return false end
     if (item.Quality or 0) <= 0 then return false end
-    for comp in iter_clr(item.Components) do
-        if comp ~= nil then
-            if LuaUserData.IsTargetType(comp, HOLDABLE_CLASS) then
-                if comp.Attachable == true and comp.Attached == true then
-                    return false
-                end
-            elseif LuaUserData.IsTargetType(comp, WIRE_CLASS) then
-                if has_any_connection(comp.Connections) then
-                    return false
-                end
-            end
-        end
+    if shared.is_fitting(item) then
+        return false
     end
-    if not is_item_and_containers_interactable(item) then
+    if not shared.is_item_and_containers_interactable(item) then
         return false
     end
     local root_owner = item.GetRootInventoryOwner()
@@ -526,7 +420,7 @@ end
 -- just written by vanilla SetOwnedText; any other tooltip may still carry the line added last time (E4).
 local function update_row_tooltip(item_component, pid, breakdown, fresh)
     if item_component.ToolTip == nil then return end
-    local tip = localized_value(item_component.ToolTip.NestedStr or item_component.ToolTip)
+    local tip = shared.localized_value(item_component.ToolTip.NestedStr or item_component.ToolTip)
     if tip == "" then return end
     local base_tip = fresh and tip or strip_appended_breakdown(pid, tip)
     local new_tip = base_tip

@@ -5,7 +5,7 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 ## Setup
 
 1. Copy (or link) `Quartermaster` into `<Barotrauma install>\LocalMods\Quartermaster`.
-2. In **Settings → Mods**, enable **Lua For Barotrauma** and **Quartermaster**.
+2. In **Settings → Mods**, enable **Lua For Barotrauma** and **Quartermaster** (in multiplayer: on the server and on every player's game).
 3. Open a campaign at an outpost with a merchant. Run `enablecheats`, then prepare mixed-quality stacks on your character and on the submarine with `spawnitem [item] [cursor/inventory/cargo/random/name] [amount] [condition] [quality]`, where quality is `normal`, `good`, `excellent` or `masterwork`. For example:
    - `spawnitem divingknife inventory 2 100 normal` and `spawnitem divingknife inventory 2 92 masterwork` (your inventory)
    - `spawnitem divingknife cargo 2 100 good` and `spawnitem divingknife cargo 2 95 masterwork` (loose in the submarine's cargo area)
@@ -16,7 +16,7 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 
 ## Boot & safety
 
-- [ ] **Load:** Start a campaign round at an outpost. Console shows `[Quartermaster] loaded (v0.1.0).` with zero `[LUA ERROR]` or Harmony patch warnings.
+- [ ] **Load:** Start a campaign round at an outpost. Console shows `[Quartermaster] loaded (v0.2.0).` with zero `[LUA ERROR]` or Harmony patch warnings.
 - [ ] **Reload (`cl_reloadlua`):** Choose 1 Masterwork, then run `cl_reloadlua` while at an outpost (both with the store closed and with the store open). No errors and no stale or duplicate quality lines. The choice made before the reload is cleared (the crate copy shows under the lowest quality), and choices made after the reload are honoured when selling.
 - [ ] **Buy tab untouched:** Open the **Buy** tab (including Daily Specials and Buy Crate). No quality lines appear and owned text matches vanilla.
 - [ ] **Single-quality row:** Have multiple copies of an item with only one quality. 3 Normal `bandage` look identical to vanilla. 2 Masterwork `divingknife` with no other quality show one `Masterwork quality` line and the owned split (`Owned: 2 (2 Masterwork)`).
@@ -50,4 +50,24 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 - [ ] **Multiplayer back-to-back sub sales & rejection window:** On a multiplayer client with 2+ Masterwork copies on the sub (conditions in 90–100%), sell 1 Masterwork and immediately sell another Masterwork before the server reply (or test under latency). Both distinct copies are removed, no item is paid twice, and no Quartermaster error appears in the console. The server rejecting a sale (the copy hidden for 10 seconds, then sellable again) has no reliable in-game trigger, so it is covered by the offline tests only.
 - [ ] **Multiplayer sale then crate change (paid once):** On a multiplayer client, note the wallet, sell 1 Masterwork from the **Submarine** tab, then immediately click `[+]` (and `[-]`) on a Submarine quality line before the server replies. The wallet rises by exactly one knife's price and only one copy leaves the sub.
 - [ ] **Multiplayer window end with the store open:** On a multiplayer client, sell from the **Sell** tab and keep the store open on that tab for 10 seconds. The sell lists rebuild once with no console errors and no change to your choices. Close the store or switch to another campaign tab within the 10 seconds: nothing rebuilds and no error appears.
-- [ ] **Dedicated server:** Run a dedicated server with Quartermaster in the mod list. Server logs no errors from Quartermaster and changes nothing on the server.
+- [ ] **Dedicated server:** Run a dedicated server with Quartermaster in the mod list. Server logs no errors from Quartermaster and changes nothing on the server. A client without Quartermaster is asked to download it before joining (the tablet item makes the mod multiplayer-synced content).
+
+## Quartermaster Tablet
+
+Setup: `spawnitem quartermastertablet inventory`, then spread revolvers of mixed quality: `spawnitem revolver inventory 1 100 masterwork`, give a crewmate (bot or player) `1 masterwork` and `1 good`, and put `1 masterwork`, `1 good` and `2 normal` in a cabinet in another room (load one with `revolverround`). Drop a `divingknife` loose in a room, and put a `weldingtool` in a `toolbox` lying on the floor.
+
+- [ ] **Crafting:** At an ordinary fabricator, the tablet is listed with no recipe or talent needed, costs 1 FPGA circuit and 1 plastic, and asks for mechanical 20 and electrical 20. No store sells it. Its icon and held sprite are the item finder's, tinted.
+- [ ] **Open and close like the Logbook:** Holding the tablet in either hand shows the Quartermaster window centred in the game's item-window frame; it can be dragged by its frame. Moving the tablet to an inventory slot, or switching hands to another item, closes it. Holding it again opens it. Stunned, unconscious, with the HUD hidden or with the campaign map/store open, the window is hidden as other item windows are.
+- [ ] **Close button:** The window's close button hides it; it stays closed while the tablet is held, and opens again after putting the tablet away and holding it again.
+- [ ] **Rows and splits:** The window lists `Revolver  7  3 Masterwork · 2 Good · 2 Normal`, quality names in the game's language, rows sorted by name, each with its icon. Items without quality (revolver rounds) show only a total.
+- [ ] **Genetic material:** `spawnitem geneticmaterialmudraptor inventory` twice and `spawnitem geneticmaterialcrawler inventory` twice. Get a tainted mudraptor gene (combining genes at a research station can taint the result). Combine a mudraptor gene into one crawler gene. The mudraptor row shows only the uncombined copies, split `<n> Clean · <n> Tainted` with the game's word for tainted; the combined mudraptor is not counted on its own. The crawler row's split names the combination (`1 Clean + Genetic Material (Mudraptor)`) apart from the plain crawler gene, and shows `Tainted + ...` when the combined gene is tainted. A used-up gene (condition 0) still counts. As a multiplayer client, a gene the host tainted during the round shows the same state the host sees; put that tainted gene in a cabinet, have another player join mid-round, and their split matches the host's.
+- [ ] **Holders:** Expanding **Revolver** shows your name, the crewmate's name with `1 Masterwork, 1 Good`, and `<cabinet name> (<room>)` with `1 Masterwork, 1 Good, 2 Normal`. The rounds in the cabinet's revolver count under the cabinet; the knife shows `Loose in <room>`; the welding tool shows `Toolbox (<room>)`. A bot crewmate in another room or outside the sub still shows by name. Kill a bot crewmate aboard (`kill <name>`): its items stay listed under `<name> (dead)`; a dead outpost NPC's items are not listed.
+- [ ] **Not listed:** Wires connected in the sub, items attached to walls, hidden items, fixtures and items in containers the crew cannot open are not listed; a spare coil of wire in a cabinet is. With an `smg` and its magazine in inventory there is no `SMG Round` row; a detached `circuitbox` with components inside lists the circuit box but not its parts; revolver rounds in a revolver and the tank in a welding tool are still listed.
+- [ ] **Docked craft:** With a shuttle or drone docked, its loose and stored items are listed; an outpost you are docked to is not.
+- [ ] **Stays current:** With **Revolver** expanded, a search typed and the list scrolled, move a revolver from the cabinet into your inventory. Within about a second the counts and holder lines update, and the row stays expanded, the search text stays and the scroll position does not jump.
+- [ ] **Search:** Typing `rev` shows only Revolver and Revolver Round; clearing the search shows every row; a search with no match says `Nothing found.`.
+- [ ] **Reload:** Run `cl_reloadlua` while holding the tablet with the window open, and again with it closed by the close button. No `[LUA ERROR]`, exactly one window, and the window shows (fresh: rows collapsed, search empty).
+- [ ] **Store still works:** Repeat the **Load** and one **Singleplayer Sell** check above with the tablet in the mod: unchanged.
+- [ ] **Multiplayer client and host:** As a client and as the host, the tablet lists the other players' and bots' items under their names, and the cabinet contents, with the same counts the host sees. A player who joins mid-round sees the same counts.
+- [ ] **Performance:** With the window open on a large sub, the frame rate does not drop noticeably; with the window closed, nothing is scanned.
+

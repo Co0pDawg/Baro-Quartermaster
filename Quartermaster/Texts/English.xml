@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<infotexts language="English" nowhitespace="false" translatedname="English">
+  <entityname.quartermastertablet>Quartermaster Tablet</entityname.quartermastertablet>
+  <entitydescription.quartermastertablet>Hold it to see every item aboard and on the crew: how many, of which quality, and who or what holds them.</entitydescription.quartermastertablet>
+  <quartermaster.title>Quartermaster</quartermaster.title>
+  <quartermaster.loose>Loose in [room]</quartermaster.loose>
+  <quartermaster.outside>Outside</quartermaster.outside>
+  <quartermaster.unnamedroom>Unnamed room</quartermaster.unnamedroom>
+  <quartermaster.empty>Nothing found.</quartermaster.empty>
+  <quartermaster.dead>[name] (dead)</quartermaster.dead>
+  <quartermaster.clean>Clean</quartermaster.clean>
+  <quartermaster.genecombined>[state] + [gene]</quartermaster.genecombined>
+</infotexts>

@@ -38,6 +38,18 @@ files["Quartermaster/Lua/store.lua"] = {
     read_globals = luacs_globals,
 }
 
+-- shared.lua, manifest.lua and tablet.lua read the mod's table and the engine globals; only store.lua and
+-- init.lua write the Quartermaster table.
+local reader_globals = { "Quartermaster" }
+for _, name in ipairs(luacs_globals) do
+    reader_globals[#reader_globals + 1] = name
+end
+for _, path in ipairs({ "shared", "manifest", "tablet" }) do
+    files["Quartermaster/Lua/" .. path .. ".lua"] = {
+        read_globals = reader_globals,
+    }
+end
+
 files["Quartermaster/Lua/Autorun/init.lua"] = {
     globals = { "Quartermaster" },
     read_globals = luacs_globals,

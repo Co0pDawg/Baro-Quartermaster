@@ -1,11 +1,12 @@
 -- Quartermaster: lets the player choose how many copies of each quality to sell at an outpost
--- store (character inventory tab and sell-from-sub tab). Client-side only; does nothing on server.
+-- store (character inventory tab and sell-from-sub tab), and adds the Quartermaster Tablet, a held item
+-- that shows a manifest of the ship's items by quality and holder. Client-side only; does nothing on server.
 --
 -- Lua/Autorun (STANDARDS.md): runs only while the mod is enabled. Safe to re-run on cl_reloadlua.
 
 Quartermaster = {}
 Quartermaster.Path = ...
-Quartermaster.VERSION = "0.1.0"
+Quartermaster.VERSION = "0.2.0"
 
 function Quartermaster.log(message)
     print("[Quartermaster] " .. tostring(message))
@@ -19,17 +20,48 @@ if SERVER or not CLIENT then
 end
 
 SBQ.core = dofile(SBQ.Path .. "/Lua/core.lua")
-SBQ.store = dofile(SBQ.Path .. "/Lua/store.lua")
+SBQ.shared = dofile(SBQ.Path .. "/Lua/shared.lua")
 
-local ok = SBQ.store.install()
-if not ok then
-    -- store.install() already rolled back all patches and logged one clear reason (S4).
-    return
+-- Each feature loads on its own: an error in one leaves the other working.
+local function load_feature(name)
+    local ok, feature = pcall(dofile, SBQ.Path .. "/Lua/" .. name .. ".lua")
+    if not ok then
+        SBQ.log(name .. " disabled: " .. tostring(feature))
+        return nil
+    end
+    return feature
 end
 
--- B4: drop all per-quality choices between rounds.
-Hook.Add("roundEnd", "Quartermaster.roundEnd", function()
-    SBQ.store.reset_round()
-end)
+-- Store feature -------------------------------------------------------------------------------------
 
-SBQ.log("loaded (v" .. SBQ.VERSION .. ").")
+SBQ.store = load_feature("store")
+local store_ok = false
+if SBQ.store ~= nil then
+    local ok_call, ok = pcall(SBQ.store.install)
+    if not ok_call then
+        SBQ.log("store disabled: " .. tostring(ok))
+    end
+    -- store.install() rolls back all patches and logs one clear reason itself when it returns false (S4).
+    store_ok = ok_call and ok == true
+end
+
+if store_ok then
+    -- B4: drop all per-quality choices between rounds.
+    Hook.Add("roundEnd", "Quartermaster.roundEnd", function()
+        SBQ.store.reset_round()
+    end)
+end
+
+-- Quartermaster Tablet feature ------------------------------------------------------------------------
+
+SBQ.tablet = load_feature("tablet")
+if SBQ.tablet ~= nil then
+    local ok_call, err = pcall(SBQ.tablet.install)
+    if not ok_call then
+        SBQ.log("tablet disabled: " .. tostring(err))
+    end
+end
+
+if store_ok then
+    SBQ.log("loaded (v" .. SBQ.VERSION .. ").")
+end

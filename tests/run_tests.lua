@@ -460,6 +460,9 @@ local function new_env(opts)
     Hook = {
         HookMethodType = { Before = "Before", After = "After", },
         Add = function(event_name, hook_name, fn)
+            if opts.fail_hook ~= nil and event_name == opts.fail_hook then
+                error("simulated Hook.Add failure on " .. event_name)
+            end
             env.hooks[event_name] = env.hooks[event_name] or {}
             env.hooks[event_name][hook_name] = fn
         end,
@@ -554,9 +557,11 @@ local function new_env(opts)
             if env.missing_member == key then return false end
             return type_members[desc._type_name][member] == true
         end,
+        -- LuaUserDataService.IsTargetType is IsAssignableFrom: a stub lists its CLR base types in _clr_bases
+        -- (a Holdable or MeleeWeapon is also a Pickable).
         IsTargetType = function(obj, type_name)
             if type(obj) ~= "table" then return false end
-            return obj._clr_type == type_name
+            return obj._clr_type == type_name or (obj._clr_bases ~= nil and obj._clr_bases[type_name] == true)
         end,
     }
 
@@ -662,6 +667,14 @@ local function new_env(opts)
             end
         end
         function comp.Recalculate() end
+        -- GUIComponent.ClearChildren (RectTransform.ClearChildren): every child leaves the component.
+        function comp.ClearChildren()
+            for _, child in ipairs(comp._children) do
+                child.Parent = nil
+            end
+            comp._children = {}
+            comp.clear_calls = (comp.clear_calls or 0) + 1
+        end
         return setmetatable(comp, {
             __index = function(t, key)
                 if key == "Children" then
@@ -738,6 +751,38 @@ local function new_env(opts)
         end,
     }
 
+    -- Tablet window stubs. GUIListBox: Content, BarScroll, RecalculateChildren, UpdateScrollBarSize; the stub's
+    -- UpdateScrollBarSize resets BarScroll to 0, the worst case, so a test shows the window restores the scroll
+    -- itself. GUITextBox: Text and Deselect. GUIImage: the sprite. env.new_frame makes an item's GuiFrame.
+    GUI.ListBox = function(rt)
+        local lb = new_gui_component("Barotrauma.GUIListBox", rt)
+        lb.Content = new_gui_component("Barotrauma.GUIFrame", new_rect_transform({ X = 1, Y = 1, }, rt))
+        lb.BarScroll = 0
+        lb.recalc_calls = 0
+        function lb.RecalculateChildren() lb.recalc_calls = lb.recalc_calls + 1 end
+        function lb.UpdateScrollBarSize() lb.BarScroll = 0 end
+        return lb
+    end
+    GUI.TextBox = function(rt, text)
+        local tb = new_gui_component("Barotrauma.GUITextBox", rt)
+        tb.Text = text or ""
+        tb.deselects = 0
+        function tb.Deselect() tb.deselects = tb.deselects + 1 end
+        return tb
+    end
+    GUI.Image = function(rt, sprite, _scale_to_fit)
+        local img = new_gui_component("Barotrauma.GUIImage", rt)
+        img.Sprite = sprite
+        return img
+    end
+    -- ItemComponent.ReloadGuiFrame: the frame plus the drag handle the game adds to it (ItemComponent.cs:984).
+    function env.new_frame()
+        local frame = new_gui_component("Barotrauma.GUIFrame", new_rect_transform({ X = 600, Y = 500, }, nil))
+        local handle = new_gui_component("Barotrauma.GUIDragHandle", new_rect_transform({ X = 1, Y = 1, }, frame.RectTransform))
+        frame.drag_handle = handle
+        return frame
+    end
+
     -- Patch runner helper mirroring LuaPatcherService (with DynValue.IsVoid check!)
     function env.call_patched(class_name, method, instance, param_dict, orig_fn)
         local before_key = class_name .. "." .. method .. ".Before"
@@ -790,6 +835,14 @@ local function new_env(opts)
         return p
     end
 
+    function env.item_inventory(draw, accessible)
+        return {
+            _clr_type = "Barotrauma.ItemInventory",
+            Container = { _clr_type = "Barotrauma.Items.Components.ItemContainer", DrawInventory = draw,
+                IsAccessible = function() return accessible end, },
+        }
+    end
+
     function env.new_item(prefab, opts_item)
         opts_item = opts_item or {}
         env.next_id = env.next_id + 1
@@ -812,6 +865,16 @@ local function new_env(opts)
         return setmetatable(it, {
             __index = function(t, key)
                 if key == "Components" then return make_iter(t._components) end
+                -- Item.ContainedItems (Item.cs:1641): the items in the item's own inventories.
+                if key == "ContainedItems" then return make_iter(rawget(t, "_contained") or {}) end
+                -- Item.ParentInventory of an item inside another: the ItemInventory of the ItemContainer that
+                -- holds it (ItemInventory.Container). A container double sets _inventory; by default its
+                -- inventory is shown (DrawInventory) and open (ItemContainer.IsAccessible).
+                if key == "ParentInventory" then
+                    local holder = rawget(t, "Container")
+                    if holder == nil then return nil end
+                    return rawget(holder, "_inventory") or env.item_inventory(true, true)
+                end
                 return rawget(t, key)
             end,
         })
@@ -3331,6 +3394,761 @@ run_test("G1 a sellable copy above Normal shows its line even when the owned sca
     eq("G1b Good line without a completed scan", row.FindChild("sbq_quality_group", false) and line_text(row, 1, 1),
         "Good quality")
     eq("G1b owned text stays vanilla while the scan fails", row.FindChild("owned", true).Text.SanitizedValue, "Owned: 1")
+end)
+
+-- =================================================================================================
+-- Part 3: Quartermaster Tablet (manifest grouping, item scan, window)
+-- =================================================================================================
+
+local MANIFEST_PATH = mod_dir .. "/Lua/manifest.lua"
+local QM_COMP = "Barotrauma.Items.Components."
+
+-- Pure grouping: manifest.lua reads Quartermaster.shared only in its scan half, so a bare table is enough.
+local function load_manifest_pure()
+    Quartermaster = { shared = dofile(mod_dir .. "/Lua/shared.lua"), }
+    return dofile(MANIFEST_PATH)
+end
+
+run_test("QM1 manifest grouping: rows by name, holders crew then containers then loose, sums, search", function()
+    local manifest = load_manifest_pure()
+    local captain = { key = "c:1", kind = "crew", name = "Captain", }
+    local security = { key = "c:2", kind = "crew", name = "Security officer", }
+    local armory = { key = "i:50", kind = "container", name = "Armory cabinet", room = "Armory", }
+    local loose = { key = "h:7", kind = "loose", name = "", room = "Cargo bay", }
+    local function rec(pid, name, q, holder, has_q)
+        return { pid = pid, name = name, quality = q, has_quality = has_q ~= false, holder = holder, }
+    end
+    local records = {
+        rec("revolver", "Revolver", 0, armory), rec("revolver", "Revolver", 3, armory),
+        rec("revolver", "Revolver", 1, security), rec("revolver", "Revolver", 3, captain),
+        rec("revolver", "Revolver", 1, armory), rec("revolver", "Revolver", 3, security),
+        rec("revolver", "Revolver", 0, armory),
+        rec("revolverround", "Revolver Round", 0, armory, false), rec("revolverround", "Revolver Round", 0, loose, false),
+        rec("divingknife", "Diving Knife", 2, loose),
+        rec(nil, "no prefab", 0, loose),
+    }
+    local rows = manifest.build(records)
+    eq("QM1 three item types (a record without prefab is skipped)", #rows, 3)
+    eq("QM1 sorted by name 1", rows[1].name, "Diving Knife")
+    eq("QM1 sorted by name 2", rows[2].name, "Revolver")
+    eq("QM1 sorted by name 3", rows[3].name, "Revolver Round")
+    local rev = rows[2]
+    eq("QM1 revolver total", rev.total, 7)
+    local names = { [0] = "Normal", [1] = "Good", [2] = "Excellent", [3] = "Masterwork", }
+    eq("QM1 header split, highest first", manifest.format_split(rev.by_variant, names, manifest.HEADER_SEPARATOR),
+        "3 Masterwork · 2 Good · 2 Normal")
+    eq("QM1 holder order 1", rev.holders[1].name, "Captain")
+    eq("QM1 holder order 2", rev.holders[2].name, "Security officer")
+    eq("QM1 holder order 3", rev.holders[3].name, "Armory cabinet")
+    eq("QM1 captain line", manifest.format_split(rev.holders[1].by_variant, names, manifest.HOLDER_SEPARATOR),
+        "1 Masterwork")
+    eq("QM1 security line", manifest.format_split(rev.holders[2].by_variant, names, manifest.HOLDER_SEPARATOR),
+        "1 Masterwork, 1 Good")
+    eq("QM1 armory line", manifest.format_split(rev.holders[3].by_variant, names, manifest.HOLDER_SEPARATOR),
+        "1 Masterwork, 1 Good, 2 Normal")
+    for _, row in ipairs(rows) do
+        local line_sum, q_sum = 0, 0
+        for _, line in ipairs(row.holders) do line_sum = line_sum + line.total end
+        for _, n in pairs(row.by_variant) do q_sum = q_sum + n end
+        eq("QM1 " .. row.pid .. " total = sum of holder lines", line_sum, row.total)
+        eq("QM1 " .. row.pid .. " quality split sums to total", q_sum, row.total)
+    end
+    eq("QM1 no-quality row shows no split", rows[3].has_split, false)
+    eq("QM1 quality row shows its split", rows[2].has_split, true)
+    eq("QM1 quality above 3 uses quality 3's name", manifest.format_split({ [4] = 1, }, names), "1 Masterwork")
+    eq("QM1 missing name falls back to Q<n>", manifest.format_split({ [2] = 1, }, {}), "1 Q2")
+
+    local texts = { loose = "Loose in [room]", outside = "Outside", unnamed_room = "Unnamed room", }
+    eq("QM1 crew label", manifest.holder_label(captain, texts), "Captain")
+    eq("QM1 container label", manifest.holder_label(armory, texts), "Armory cabinet (Armory)")
+    eq("QM1 loose label", manifest.holder_label(loose, texts), "Loose in Cargo bay")
+    eq("QM1 loose outside", manifest.holder_label({ kind = "loose", room = nil, }, texts), "Loose in Outside")
+    eq("QM1 container in an unnamed room", manifest.holder_label({ kind = "container", name = "Crate", room = "", }, texts),
+        "Crate (Unnamed room)")
+    eq("QM1 room with % is literal", manifest.holder_label({ kind = "loose", room = "50% wet", }, texts), "Loose in 50% wet")
+
+    eq("QM1 search is case-insensitive", #manifest.filter(rows, "  REVOLVER "), 2)
+    eq("QM1 search is a plain substring", #manifest.filter(rows, "r.v"), 0)
+    eq("QM1 empty search keeps all", #manifest.filter(rows, ""), 3)
+    check("QM1 signature changes with a count", manifest.signature(rows)
+        ~= manifest.signature(manifest.build({ records[1], })))
+    eq("QM1 signature stable", manifest.signature(rows), manifest.signature(manifest.build(records)))
+end)
+
+local function localized_value_of(loc)
+    return type(loc) == "table" and loc.Value or tostring(loc)
+end
+
+local function with_quality(q, opts_q)
+    local o = {}
+    for k, v in pairs(opts_q or {}) do o[k] = v end
+    o.quality = q
+    return o
+end
+
+-- A ship with the owner's mockup data: 7 revolvers (3 Masterwork, 2 Good, 2 Normal) held by the captain, the
+-- security officer and the armory cabinet, plus nested ammo, a toolbox, wires and the exclusions of AC5.
+local function qm_world(env)
+    local function prefab(id, name)
+        local p = env.new_prefab(id, 100)
+        p.Name = RawLString(name)
+        p.InventoryIcon = { _clr_type = "Barotrauma.Sprite", id = id, }
+        return p
+    end
+    local P = {
+        revolver = prefab("revolver", "Revolver"),
+        round = prefab("revolverround", "Revolver Round"),
+        knife = prefab("divingknife", "Diving Knife"),
+        wire = prefab("wire", "Wire"),
+        welder = prefab("weldingtool", "Welding Tool"),
+        toolbox = prefab("toolbox", "Toolbox"),
+        cabinet = prefab("securecabinet", "Armory cabinet"),
+        tablet = prefab("quartermastertablet", "Quartermaster Tablet"),
+        andcomp = prefab("andcomponent", "AND Component"),
+        magazine = prefab("smgmagazine", "SMG Magazine"),
+        smground = prefab("smground", "SMG Round"),
+        circuitbox = prefab("circuitbox", "Circuit Box"),
+        vat = prefab("alienstoragevat", "Storage Vat"),
+    }
+    -- Components as the vanilla XML gives them (weapons.xml, tools.xml, signalitems.xml).
+    local function pickable() return { _clr_type = QM_COMP .. "Pickable", } end
+    local function holdable(attached)
+        return { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, },
+            Attachable = attached ~= nil, Attached = attached == true, }
+    end
+    local function melee()
+        return { _clr_type = QM_COMP .. "MeleeWeapon",
+            _clr_bases = { [QM_COMP .. "Holdable"] = true, [QM_COMP .. "Pickable"] = true, }, }
+    end
+    local function quality() return { _clr_type = QM_COMP .. "Quality", } end
+    local function container() return { _clr_type = QM_COMP .. "ItemContainer", } end
+    local function wire(connected)
+        return { _clr_type = QM_COMP .. "Wire", Connections = connected and { { _clr_type = "Connection", }, } or {}, }
+    end
+    local hulls = {
+        armory = { _clr_type = "Barotrauma.Hull", ID = 7001, DisplayName = RawLString("Armory"), },
+        cargo = { _clr_type = "Barotrauma.Hull", ID = 7002, DisplayName = RawLString("Cargo bay"), },
+        engine = { _clr_type = "Barotrauma.Hull", ID = 7003, DisplayName = RawLString("Engine room"), },
+    }
+    local W = { P = P, hulls = hulls, sub_items = {}, crew = {}, sub_scans = 0, }
+    local function item(p, comps, opts_i)
+        opts_i = opts_i or {}
+        local it = env.new_item(p, { quality = opts_i.quality or 0, components = comps, container = opts_i.container,
+            interactable = opts_i.interactable, removed = opts_i.removed, })
+        it.CurrentHull = opts_i.hull
+        it.IsHidden = opts_i.hidden == true
+        it.Name = localized_value_of(p.Name)
+        -- Item.GetRootInventoryOwner: the item itself when not in an inventory, else the character or the
+        -- outermost container (Item.cs:5223).
+        it._owner = opts_i.owner or it
+        W.sub_items[#W.sub_items + 1] = it
+        return it
+    end
+    W.item = item
+    local function revolver(q, opts_r)
+        return item(P.revolver, { holdable(), container(), quality(), }, with_quality(q, opts_r))
+    end
+    W.revolver = revolver
+
+    local function character(id, name, team)
+        local ch = { _clr_type = "Barotrauma.Character", ID = id, DisplayName = name, Name = name, _items = {}, _held = {},
+            IsDead = false, TeamID = team, }
+        ch.Inventory = { FindAllItems = function(_pred, _recursive) return make_iter(ch._items) end, }
+        return setmetatable(ch, {
+            __index = function(t, key)
+                if key == "HeldItems" then return make_iter(t._held) end
+                return nil
+            end,
+        })
+    end
+    local captain = character(1, "Captain", "Team1")
+    local security = character(2, "Security officer", "Team1")
+    local outsider = character(3, "Bandit", "FriendlyNPC")
+    W.captain, W.security, W.outsider = captain, security, outsider
+    W.crew = { captain, security, }
+    local function give(ch, it) ch._items[#ch._items + 1] = it; it._owner = ch end
+    W.give = give
+
+    -- The armory cabinet: a fixture (no Pickable), so it is a holder but never a row.
+    local cabinet = item(P.cabinet, { container(), }, { hull = hulls.armory, })
+    W.cabinet = cabinet
+    local function in_cabinet(it) it.Container = cabinet; it._owner = cabinet; it.CurrentHull = hulls.armory; return it end
+    W.in_cabinet = in_cabinet
+
+    -- Crew revolvers: captain 1 Masterwork (loaded), security 1 Masterwork + 1 Good.
+    local cap_rev = revolver(3)
+    give(captain, cap_rev)
+    local cap_round = item(P.round, { pickable(), }, { container = cap_rev, })
+    give(captain, cap_round)
+    give(security, revolver(3))
+    give(security, revolver(1))
+    -- Armory cabinet: 1 Masterwork, 1 Good, 2 Normal; the Masterwork one is loaded (ammo in a gun in a locker).
+    local arm_rev = in_cabinet(revolver(3))
+    in_cabinet(revolver(1))
+    in_cabinet(revolver(0))
+    in_cabinet(revolver(0))
+    local nested_round = item(P.round, { pickable(), }, { container = arm_rev, })
+    nested_round._owner = cabinet
+    nested_round.CurrentHull = hulls.armory
+    -- A loose toolbox in the engine room holding a Good welding tool.
+    local toolbox = item(P.toolbox, { holdable(), container(), }, { hull = hulls.engine, })
+    local welder = item(P.welder, { holdable(), container(), quality(), }, { quality = 1, container = toolbox, })
+    welder._owner = toolbox
+    -- A loose Excellent diving knife in the cargo bay, and a coil of wire with no connection in the cabinet.
+    item(P.knife, { melee(), quality(), }, { quality = 2, hull = hulls.cargo, })
+    in_cabinet(item(P.wire, { holdable(), wire(false), }))
+    -- A spare AND component in the cabinet (signal components are attachable Holdables, signalitems.xml).
+    in_cabinet(item(P.andcomp, { holdable(false), }))
+    -- Containers whose inventory the crew never sees (drawinventory="false"): an SMG magazine on the security
+    -- officer holds its round (weapons.xml:391); a loose circuit box holds its parts (signalitems.xml:64,68).
+    local function inside(holder, it)
+        it.Container, it._owner, it.CurrentHull = holder, holder._owner, holder.CurrentHull
+        -- Inventory.FindAllItems(recursive: true) also returns what a carried item holds.
+        local carrier = rawget(holder._owner, "_items")
+        if carrier ~= nil then carrier[#carrier + 1] = it end
+        return it
+    end
+    W.inside = inside
+    local magazine = item(P.magazine, { holdable(), container(), })
+    magazine._inventory = env.item_inventory(false, true)
+    give(security, magazine)
+    inside(magazine, item(P.smground, { pickable(), }))
+    local circuit = item(P.circuitbox, { holdable(false), container(), container(), }, { hull = hulls.engine, })
+    circuit._inventory = env.item_inventory(false, true)
+    inside(circuit, item(P.andcomp, { holdable(false), }))
+    inside(circuit, item(P.wire, { holdable(), wire(false), }))
+    -- The tablet in the captain's hand.
+    local frame = env.new_frame()
+    local tablet = item(P.tablet, { holdable(),
+        { _clr_type = QM_COMP .. "ItemComponent", DrawHudWhenEquipped = true, GuiFrame = frame, }, })
+    give(captain, tablet)
+    W.tablet, W.frame = tablet, frame
+
+    -- Exclusions (AC5): attached, wired, non-interactable, in a container the crew cannot use, hidden, removed,
+    -- carried by a non-crew character, and a fixture without Pickable.
+    item(P.andcomp, { holdable(true), }, { hull = hulls.engine, })
+    item(P.wire, { holdable(), wire(true), }, { hull = hulls.engine, })
+    item(P.knife, { melee(), quality(), }, { quality = 3, interactable = false, hull = hulls.cargo, })
+    local locked = item(P.toolbox, { holdable(), container(), }, { interactable = false, hull = hulls.cargo, })
+    local in_locked = item(P.knife, { melee(), quality(), }, { quality = 3, container = locked, })
+    in_locked._owner = locked
+    item(P.knife, { melee(), quality(), }, { quality = 3, hidden = true, hull = hulls.cargo, })
+    item(P.knife, { melee(), quality(), }, { quality = 3, removed = true, hull = hulls.cargo, })
+    local stolen = item(P.knife, { melee(), quality(), }, { quality = 3, })
+    stolen._owner = outsider
+    item(P.cabinet, { container(), }, { hull = hulls.cargo, })
+    -- A hidden toolbox whose own inventory is open: the knife in it is hidden with it (MapEntity.IsHidden).
+    local hidden_box = item(P.toolbox, { holdable(), container(), }, { hidden = true, hull = hulls.cargo, })
+    hidden_box._owner = hidden_box
+    inside(hidden_box, item(P.knife, { melee(), quality(), }, { quality = 3, }))
+    -- An alien storage vat opens only once broken (accessonlywhenbroken, alienitems.xml): its rounds are out.
+    local vat = item(P.vat, { container(), }, { hull = hulls.cargo, })
+    vat._inventory = env.item_inventory(true, false)
+    inside(vat, item(P.round, { pickable(), }))
+
+    -- Character.CharacterList: every character in the round, crew or not.
+    Character = { Controlled = captain, CharacterList = { captain, security, outsider, }, }
+    Game.GameSession = {
+        CrewManager = { _clr_type = "Barotrauma.CrewManager", GetCharacters = function() return make_iter(W.crew) end, },
+    }
+    Submarine = {
+        MainSub = {
+            TeamID = "Team1",
+            GetItems = function(_connected)
+                W.sub_scans = W.sub_scans + 1
+                if env.fail_sub_scan then error("simulated sub scan failure") end
+                return make_iter(W.sub_items)
+            end,
+        },
+    }
+    function W.hold(ch, it) ch._held = { it, } end
+    function W.put_away(ch) ch._held = {} end
+    W.hold(captain, tablet)
+    return W
+end
+
+local function qm_think(env)
+    env.hooks.think["Quartermaster.tablet"]()
+end
+
+-- Finds a GUI child by UserData anywhere under comp.
+local function qm_find(comp, user_data)
+    return comp.FindChild(user_data, true)
+end
+
+local function qm_find_type(comp, clr_type)
+    for _, c in ipairs(comp._children) do
+        if c._clr_type == clr_type then return c end
+        local found = qm_find_type(c, clr_type)
+        if found ~= nil then return found end
+    end
+    return nil
+end
+
+local function qm_roots(frame)
+    local n = 0
+    for _, c in ipairs(frame._children) do
+        if c.UserData == "qm_root" then n = n + 1 end
+    end
+    return n
+end
+
+local function qm_row_text(view, pid, field)
+    local row = qm_find(view.list.Content, "qm_row:" .. pid)
+    if row == nil then return nil end
+    local block = row.FindChild(field, true)
+    return block and block.Text and block.Text.SanitizedValue or nil
+end
+
+local function qm_holder_texts(view, pid)
+    local out = {}
+    for _, c in ipairs(view.list.Content._children) do
+        if type(c.UserData) == "string" and c.UserData:find("qm_holder:" .. pid .. ":", 1, true) == 1 then
+            out[#out + 1] = c.FindChild("qm_holder_name", false).Text.SanitizedValue .. " = "
+                .. c.FindChild("qm_holder_detail", false).Text.SanitizedValue
+        end
+    end
+    return out
+end
+
+local function qm_row_pids(view)
+    local out = {}
+    for _, c in ipairs(view.list.Content._children) do
+        if type(c.UserData) == "string" and c.UserData:find("qm_row:", 1, true) == 1 then
+            out[#out + 1] = c.UserData:sub(8)
+        end
+    end
+    return table.concat(out, ",")
+end
+
+run_test("QM2 scan: holders, nesting and exclusions on the mockup ship; window shows the totals and splits", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    eq("QM2 tablet active", Quartermaster.tablet.is_active(), true)
+    eq("QM2 tablet adds no patch", env.count_patches(), 10)
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    check("QM2 view built for the held tablet", view ~= nil)
+    eq("QM2 one root in the frame", qm_roots(W.frame), 1)
+    check("QM2 drag handle kept", W.frame.drag_handle.Parent == W.frame)
+    eq("QM2 rows sorted by name", qm_row_pids(view),
+        "andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,smgmagazine,toolbox,"
+        .. "weldingtool,wire")
+    eq("QM2 SMG magazine listed, its round not (hidden inventory)", qm_row_text(view, "smgmagazine", "qm_total"), "1")
+    eq("QM2 circuit box listed", qm_row_text(view, "circuitbox", "qm_total"), "1")
+    eq("QM2 knife in a hidden toolbox not listed", qm_row_text(view, "divingknife", "qm_split"), "1 Excellent")
+    eq("QM2 AND component: only the spare, not the one attached to a wall",
+        qm_row_text(view, "andcomponent", "qm_total"), "1")
+    eq("QM2 revolver total", qm_row_text(view, "revolver", "qm_total"), "7")
+    eq("QM2 revolver split", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 2 Good · 2 Normal")
+    eq("QM2 knife: only the loose Excellent copy", qm_row_text(view, "divingknife", "qm_total"), "1")
+    eq("QM2 knife split", qm_row_text(view, "divingknife", "qm_split"), "1 Excellent")
+    eq("QM2 rounds: no quality split", qm_row_text(view, "revolverround", "qm_split"), "")
+    eq("QM2 rounds: nested copies counted", qm_row_text(view, "revolverround", "qm_total"), "2")
+    eq("QM2 wire: only the free coil", qm_row_text(view, "wire", "qm_total"), "1")
+    eq("QM2 toolbox: only the usable one", qm_row_text(view, "toolbox", "qm_total"), "1")
+    local icon = qm_find_type(qm_find(view.list.Content, "qm_row:revolver"), "Barotrauma.GUIImage")
+    check("QM2 icon from the prefab", icon ~= nil and icon.Sprite == W.P.revolver.InventoryIcon)
+
+    -- Expanding shows one line per holder, crew first.
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    local lines = qm_holder_texts(view, "revolver")
+    eq("QM2 three revolver holders", #lines, 3)
+    eq("QM2 captain line", lines[1], "Captain = 1 Masterwork")
+    eq("QM2 security line", lines[2], "Security officer = 1 Masterwork, 1 Good")
+    eq("QM2 armory line", lines[3], "Armory cabinet (Armory) = 1 Masterwork, 1 Good, 2 Normal")
+    qm_find(view.list.Content, "qm_row:revolverround").OnClicked()
+    lines = qm_holder_texts(view, "revolverround")
+    eq("QM2 ammo in the captain's gun is the captain's", lines[1], "Captain = 1")
+    eq("QM2 ammo in a gun in the cabinet is the cabinet's", lines[2], "Armory cabinet (Armory) = 1")
+    qm_find(view.list.Content, "qm_row:weldingtool").OnClicked()
+    eq("QM2 welder in a loose toolbox", qm_holder_texts(view, "weldingtool")[1], "Toolbox (Engine room) = 1 Good")
+    qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
+    eq("QM2 loose knife", qm_holder_texts(view, "divingknife")[1], "Loose in Cargo bay = 1 Excellent")
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    eq("QM2 collapse hides the lines", #qm_holder_texts(view, "revolver"), 0)
+    eq("QM2 no error logged", #env.logs, 1)
+end)
+
+run_test("QM3 window: open while held, close button, closed until put away, back on the next hold", function()
+    local env = new_env({ multiplayer = true, })
+    env.load_mod()
+    local W = qm_world(env)
+    W.put_away(W.captain)
+    qm_think(env)
+    eq("QM3 nothing built while not held", next(Quartermaster.tablet.get_views()), nil)
+    eq("QM3 no scan while not held", W.sub_scans, 0)
+    W.hold(W.captain, W.tablet)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    check("QM3 built on hold", view ~= nil)
+    eq("QM3 frame visible", W.frame.Visible, true)
+    eq("QM3 one scan", W.sub_scans, 1)
+    local close = qm_find(view.root, "qm_close")
+    eq("QM3 close button style", close.Style, "GUICancelButton")
+    check("QM3 search box present", qm_find(view.root, "qm_search") ~= nil)
+    eq("QM3 close returns true", close.OnClicked(), true)
+    eq("QM3 frame hidden by close", W.frame.Visible, false)
+    eq("QM3 close deselects the search box", view.search.deselects, 1)
+    env.advance(env.now + 5)
+    qm_think(env)
+    eq("QM3 stays closed while held", W.frame.Visible, false)
+    eq("QM3 no scan while closed", W.sub_scans, 1)
+    W.put_away(W.captain)
+    qm_think(env)
+    eq("QM3 visible again once put away", W.frame.Visible, true)
+    W.hold(W.captain, W.tablet)
+    qm_think(env)
+    eq("QM3 same view reused", Quartermaster.tablet.get_views()[W.tablet.ID], view)
+    eq("QM3 still one root", qm_roots(W.frame), 1)
+    eq("QM3 rescanned after the interval", W.sub_scans, 2)
+    -- A tablet in another character's hand does not open this client's window.
+    Character.Controlled = W.security
+    env.advance(env.now + 5)
+    qm_think(env)
+    eq("QM3 no rescan for someone else's tablet", W.sub_scans, 2)
+end)
+
+run_test("QM4 refresh: counts follow the ship, expanded rows, search and scroll kept; no rescan or redraw in between", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    view.search.Text = "REV"
+    qm_think(env)
+    eq("QM4 search filters by name", qm_row_pids(view), "revolver,revolverround")
+    view.list.BarScroll = 0.6
+    local clears = view.list.Content.clear_calls
+    qm_think(env)
+    qm_think(env)
+    eq("QM4 no rescan inside the interval", W.sub_scans, 1)
+    eq("QM4 no redraw when nothing changed", view.list.Content.clear_calls, clears)
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM4 rescan after the interval", W.sub_scans, 2)
+    eq("QM4 unchanged scan redraws nothing", view.list.Content.clear_calls, clears)
+
+    -- The captain picks up a Normal revolver from the cabinet; a new Good one is crafted in the cargo bay.
+    local moved = nil
+    for _, it in ipairs(W.sub_items) do
+        if it.Prefab == W.P.revolver and it.Quality == 0 and it.Container == W.cabinet then moved = it break end
+    end
+    moved.Container = nil
+    W.give(W.captain, moved)
+    W.revolver(1, { hull = W.hulls.cargo, })
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM4 total follows the ship", qm_row_text(view, "revolver", "qm_total"), "8")
+    eq("QM4 split follows the ship", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 3 Good · 2 Normal")
+    local lines = qm_holder_texts(view, "revolver")
+    eq("QM4 still expanded", #lines, 4)
+    eq("QM4 captain line updated", lines[1], "Captain = 1 Masterwork, 1 Normal")
+    eq("QM4 cabinet line updated", lines[3], "Armory cabinet (Armory) = 1 Masterwork, 1 Good, 1 Normal")
+    eq("QM4 new loose copy", lines[4], "Loose in Cargo bay = 1 Good")
+    eq("QM4 search text kept", view.search.Text, "REV")
+    eq("QM4 still filtered", qm_row_pids(view), "revolver,revolverround")
+    eq("QM4 scroll position kept", view.list.BarScroll, 0.6)
+
+    -- A failed scan keeps the last complete manifest and logs once.
+    env.fail_sub_scan = true
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM4 failed scan keeps the rows", qm_row_text(view, "revolver", "qm_total"), "8")
+    local errors = 0
+    for _, line in ipairs(env.logs) do
+        if line:find("tablet error", 1, true) then errors = errors + 1 end
+    end
+    eq("QM4 scan failure logged once", errors, 1)
+    view.search.Text = "no such item"
+    qm_think(env)
+    check("QM4 empty result says so", qm_find(view.list.Content, "qm_empty") ~= nil)
+end)
+
+run_test("QM5 cl_reloadlua: one hook, one window, the old load's content replaced, no patch added", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local old_view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    qm_find(old_view.root, "qm_close").OnClicked()
+    eq("QM5 closed before reload", W.frame.Visible, false)
+    env.load_mod()
+    local hooks = 0
+    for _ in pairs(env.hooks.think) do hooks = hooks + 1 end
+    eq("QM5 one think hook after reload", hooks, 1)
+    eq("QM5 still 10 patches", env.count_patches(), 10)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    check("QM5 new view", view ~= nil and view ~= old_view)
+    eq("QM5 one root in the frame", qm_roots(W.frame), 1)
+    check("QM5 the old root is gone", old_view.root.Parent == nil)
+    check("QM5 drag handle kept", W.frame.drag_handle.Parent == W.frame)
+    eq("QM5 the window shows again", W.frame.Visible, true)
+    eq("QM5 rows rebuilt", qm_row_text(view, "revolver", "qm_total"), "7")
+end)
+
+run_test("QM6 each feature loads without the other", function()
+    local env = new_env({ missing_member = "Barotrauma.SoldItem.SetItemId", })
+    env.load_mod()
+    eq("QM6 store off", Quartermaster.store.is_active(), false)
+    eq("QM6 tablet on without the store", Quartermaster.tablet.is_active(), true)
+    check("QM6 think hook registered", env.hooks.think ~= nil and env.hooks.think["Quartermaster.tablet"] ~= nil)
+    local W = qm_world(env)
+    qm_think(env)
+    eq("QM6 tablet works without the store",
+        qm_row_text(Quartermaster.tablet.get_views()[W.tablet.ID], "revolver", "qm_total"), "7")
+
+    local env2 = new_env({ fail_hook = "think", })
+    env2.load_mod()
+    eq("QM6 store on without the tablet", Quartermaster.store.is_active(), true)
+    eq("QM6 store patches all there", env2.count_patches(), 10)
+    check("QM6 roundEnd hook registered", env2.hooks.roundEnd ~= nil)
+    check("QM6 tablet failure logged", env2.logs[1] ~= nil and env2.logs[1]:find("tablet disabled", 1, true) ~= nil)
+    eq("QM6 tablet inactive", Quartermaster.tablet.is_active(), false)
+end)
+
+run_test("QM7 a first scan that fails is retried once per interval, not every frame", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    env.fail_sub_scan = true
+    qm_think(env)
+    qm_think(env)
+    qm_think(env)
+    eq("QM7 one scan in the same interval", W.sub_scans, 1)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    check("QM7 window says nothing found", qm_find(view.list.Content, "qm_empty") ~= nil)
+    env.fail_sub_scan = false
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM7 retried after the interval", W.sub_scans, 2)
+    eq("QM7 rows once the scan works", qm_row_text(view, "revolver", "qm_total"), "7")
+end)
+
+-- Genetic material (genetic.xml): Holdable (slots Any) + ItemContainer (capacity 1, the combined gene) +
+-- GeneticMaterial, whose Tainted is the bool the split uses. No Quality component.
+local function qm_genes(env, W)
+    local function prefab(id, name)
+        local p = env.new_prefab(id, 100)
+        p.Name = RawLString(name)
+        return p
+    end
+    local G = {
+        mud = prefab("geneticmaterialmudraptor", "Genetic Material (Mudraptor)"),
+        crawler = prefab("geneticmaterialcrawler", "Genetic Material (Crawler)"),
+        husk = prefab("geneticmaterialhusk", "Genetic Material (Husk)"),
+    }
+    local function gene(p, tainted, opts_g)
+        opts_g = opts_g or {}
+        local it = W.item(p, {
+            { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, }, },
+            { _clr_type = QM_COMP .. "ItemContainer", },
+            { _clr_type = QM_COMP .. "GeneticMaterial", Tainted = tainted == true, },
+        }, opts_g)
+        it._contained = {}
+        -- The nest is allowaccess="false" (genetic.xml:166), so ItemContainer.IsAccessible is false.
+        it._inventory = env.item_inventory(true, false)
+        if opts_g.condition ~= nil then it.Condition, it.ConditionPercentage = opts_g.condition, opts_g.condition end
+        return it
+    end
+    -- host + nested: the nested gene sits in the host's own inventory, so its Container is the host.
+    local function combine(host, nested)
+        nested.Container = host
+        nested._owner = host._owner
+        nested.CurrentHull = host.CurrentHull
+        host._contained[#host._contained + 1] = nested
+        return host
+    end
+    W.G, W.gene, W.combine = G, gene, combine
+    -- The security officer: a clean and a tainted mudraptor gene (the tainted one used up: condition 0).
+    W.give(W.security, gene(G.mud, false))
+    W.give(W.security, gene(G.mud, true, { condition = 0, }))
+    -- The armory cabinet: a clean mudraptor gene, and three crawler genes combined with others: clean with a
+    -- clean mudraptor, clean with a tainted mudraptor (so tainted), clean with a clean husk.
+    W.in_cabinet(gene(G.mud, false))
+    combine(W.in_cabinet(gene(G.crawler, false)), gene(G.mud, false))
+    combine(W.in_cabinet(gene(G.crawler, false)), gene(G.mud, true))
+    combine(W.in_cabinet(gene(G.crawler, false)), gene(G.husk, false))
+end
+
+run_test("QM8 genetic material: split clean and tainted, a combined gene listed with its host only", function()
+    local env = new_env({ multiplayer = false, })
+    env.localized_table["entityname.taintedgeneticmaterial"] = "Tainted [geneticmaterialname]"
+    env.load_mod()
+    local W = qm_world(env)
+    qm_genes(env, W)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM8 rows: gene hosts listed, a gene only ever combined is not", qm_row_pids(view),
+        "andcomponent,circuitbox,divingknife,geneticmaterialcrawler,geneticmaterialmudraptor,quartermastertablet,"
+        .. "revolver,revolverround,smgmagazine,toolbox,weldingtool,wire")
+    eq("QM8 mudraptor total: combined copies are part of their host", qm_row_text(view, "geneticmaterialmudraptor",
+        "qm_total"), "3")
+    eq("QM8 mudraptor split, any condition", qm_row_text(view, "geneticmaterialmudraptor", "qm_split"),
+        "2 Clean · 1 Tainted")
+    eq("QM8 crawler total", qm_row_text(view, "geneticmaterialcrawler", "qm_total"), "3")
+    eq("QM8 crawler split tells combinations apart; a tainted combined gene taints its host",
+        qm_row_text(view, "geneticmaterialcrawler", "qm_split"),
+        "1 Clean + Genetic Material (Husk) · 1 Clean + Genetic Material (Mudraptor) · "
+        .. "1 Tainted + Genetic Material (Mudraptor)")
+    qm_find(view.list.Content, "qm_row:geneticmaterialmudraptor").OnClicked()
+    local lines = qm_holder_texts(view, "geneticmaterialmudraptor")
+    eq("QM8 mudraptor holders", #lines, 2)
+    eq("QM8 security line", lines[1], "Security officer = 1 Clean, 1 Tainted")
+    eq("QM8 cabinet line", lines[2], "Armory cabinet (Armory) = 1 Clean")
+    qm_find(view.list.Content, "qm_row:geneticmaterialcrawler").OnClicked()
+    lines = qm_holder_texts(view, "geneticmaterialcrawler")
+    eq("QM8 crawler line", lines[1], "Armory cabinet (Armory) = 1 Clean + Genetic Material (Husk), "
+        .. "1 Clean + Genetic Material (Mudraptor), 1 Tainted + Genetic Material (Mudraptor)")
+    eq("QM8 other rows unchanged", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 2 Good · 2 Normal")
+
+    -- Tainting a gene moves it between the variants on the next scan; the window follows.
+    for _, it in ipairs(W.sub_items) do
+        if it.Prefab == W.G.mud and it.Container == W.cabinet then
+            for comp in it.Components do
+                if comp._clr_type == QM_COMP .. "GeneticMaterial" then comp.Tainted = true end
+            end
+        end
+    end
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM8 taint follows the ship", qm_row_text(view, "geneticmaterialmudraptor", "qm_split"), "1 Clean · 2 Tainted")
+
+    -- A modded gene whose nest is open: the combined gene is still part of its host, not a copy of its own.
+    for _, it in ipairs(W.sub_items) do
+        if it.Prefab == W.G.crawler then it._inventory = nil end
+    end
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM8 combined gene left out even with an open nest", qm_row_text(view, "geneticmaterialmudraptor", "qm_total"),
+        "3")
+    check("QM8 no husk row with an open nest", qm_find(view.list.Content, "qm_row:geneticmaterialhusk") == nil)
+    eq("QM8 no error logged", #env.logs, 1)
+end)
+
+run_test("QM11 a gene that cannot be read does not blank the list", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_genes(env, W)
+    for _, it in ipairs(W.sub_items) do
+        if it.Prefab == W.G.mud and it.Container == W.cabinet then
+            for comp in it.Components do
+                if comp._clr_type == QM_COMP .. "GeneticMaterial" then
+                    comp.Tainted = nil
+                    setmetatable(comp, { __index = function(_, k)
+                        if k == "Tainted" then error("no access to Tainted") end
+                    end, })
+                end
+            end
+        end
+    end
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM11 other rows still listed", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 2 Good · 2 Normal")
+    eq("QM11 the gene is still counted", qm_row_text(view, "geneticmaterialmudraptor", "qm_total"), "3")
+    eq("QM11 unread gene shows as unknown", qm_row_text(view, "geneticmaterialmudraptor", "qm_split"),
+        "1 ? · 1 Clean · 1 Tainted")
+    eq("QM11 error logged once", #env.logs, 2)
+end)
+
+run_test("QM9 gene words from the game's text, and fallbacks", function()
+    local shared = dofile(mod_dir .. "/Lua/shared.lua")
+    local function try(_ctx, fn) local ok, v = pcall(fn) if ok then return v end return nil end
+    local function text(_tag, fallback) return fallback end
+    local env = new_env({ multiplayer = false, })
+    env.localized_table["entityname.taintedgeneticmaterial"] = "Tainted [geneticmaterialname]"
+    local words = shared.load_gene_words(try, text)
+    eq("QM9 tainted from entityname.taintedgeneticmaterial", words.tainted, "Tainted")
+    eq("QM9 clean", words.clean, "Clean")
+    env.localized_table["entityname.taintedgeneticmaterial"] = "[geneticmaterialname] (contaminado)"
+    eq("QM9 a name after the word, in brackets", shared.load_gene_words(try, text).tainted, "contaminado")
+    env.localized_table["entityname.taintedgeneticmaterial"] = nil
+    eq("QM9 missing text falls back", shared.load_gene_words(try, text).tainted, "Tainted")
+    eq("QM9 quality item has no gene label", shared.gene_variant_label(nil, words), nil)
+    eq("QM9 combined label, % literal", shared.gene_variant_label({ tainted = false,
+        nested = { Prefab = { Identifier = "x", Name = RawLString("50% Husk"), }, }, }, words), "Clean + 50% Husk")
+end)
+
+run_test("QM10 later scans make no type checks per item (component types cached per prefab)", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_genes(env, W)
+    qm_think(env)
+    local real = LuaUserData.IsTargetType
+    local calls = 0
+    LuaUserData.IsTargetType = function(...) calls = calls + 1 return real(...) end
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    LuaUserData.IsTargetType = real
+    eq("QM10 rescanned", W.sub_scans, 2)
+    -- Only a combined gene's nested gene is checked (GeneticMaterial.NestedMaterial), 3 components each.
+    eq("QM10 type checks on the second scan: the 3 combined genes only", calls, 9)
+end)
+
+run_test("QM12 a dead crewmate's items aboard stay listed under their name, marked dead; NPCs stay out", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    -- The security officer dies aboard and leaves CrewManager's list; the bandit (an NPC) dies too.
+    W.security.IsDead = true
+    W.crew = { W.captain, }
+    W.outsider.IsDead = true
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM12 revolver total unchanged", qm_row_text(view, "revolver", "qm_total"), "7")
+    eq("QM12 magazine on the body still listed", qm_row_text(view, "smgmagazine", "qm_total"), "1")
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    local lines = qm_holder_texts(view, "revolver")
+    eq("QM12 captain line", lines[1], "Captain = 1 Masterwork")
+    eq("QM12 body line, marked dead", lines[2], "Security officer (dead) = 1 Masterwork, 1 Good")
+    eq("QM12 the dead NPC's knife stays out", qm_row_text(view, "divingknife", "qm_total"), "1")
+
+    -- Still on CrewManager's list while dead: the same line, marked dead.
+    W.crew = { W.captain, W.security, }
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM12 dead and still in the crew list", qm_holder_texts(view, "revolver")[2],
+        "Security officer (dead) = 1 Masterwork, 1 Good")
+    -- A dead character of another team is not crew.
+    W.crew = { W.captain, }
+    W.security.TeamID = "Team2"
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM12 another team's body is not listed", qm_row_text(view, "revolver", "qm_total"), "5")
+    eq("QM12 no error logged", #env.logs, 1)
+end)
+
+run_test("QM13 an item that throws is skipped and logged once; the rest are listed", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    for _ = 1, 2 do
+        local bad = W.item(W.P.toolbox, { { _clr_type = QM_COMP .. "Holdable",
+            _clr_bases = { [QM_COMP .. "Pickable"] = true, }, }, { _clr_type = QM_COMP .. "ItemContainer", }, },
+            { hull = W.hulls.cargo, })
+        bad.GetRootInventoryOwner = function() error("simulated item failure") end
+    end
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM13 other rows listed", qm_row_text(view, "revolver", "qm_total"), "7")
+    eq("QM13 the throwing items are skipped", qm_row_text(view, "toolbox", "qm_total"), "1")
+    -- The scan still completes: a change elsewhere shows on the next refresh.
+    W.revolver(1, { hull = W.hulls.cargo, })
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM13 scan still completes", qm_row_text(view, "revolver", "qm_total"), "8")
+    local errors = 0
+    for _, line in ipairs(env.logs) do
+        if line:find("Manifest.item", 1, true) then errors = errors + 1 end
+    end
+    eq("QM13 logged once", errors, 1)
 end)
 
 -- Summary -----------------------------------------------------------------------------------------
