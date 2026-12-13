@@ -622,10 +622,14 @@ local function new_env(opts)
     Vector2 = function(x, y) return { X = x, Y = y, } end
     Color = { White = { R = 255, G = 255, B = 255, A = 255, }, }
 
+    -- 8 px a character, as the game's fonts measure characters: under reference Lua a string is UTF-8 bytes (a
+    -- character is a byte not in \128-\191), under MoonSharp UTF-16 characters, so "·" is one character in both.
+    local utf8_strings = #"·" == 2
     local stub_font = {
         MeasureString = function(loc)
             local s = type(loc) == "table" and loc.Value or tostring(loc or "")
-            return { X = #s * 8, Y = 16, }
+            local chars = utf8_strings and select(2, s:gsub("[^\128-\191]", "")) or #s
+            return { X = chars * 8, Y = 16, }
         end,
     }
 
@@ -907,7 +911,8 @@ local function new_env(opts)
             CanBeSold = true,
             AllowSellingWhenBroken = allow_broken == true,
             -- ItemPrefab.Category, a [Flags] MapEntityCategory that reaches Lua as its number (MoonSharp's
-            -- ClrToScriptConversions.ObjectToDynValue; LuaCs registers no enum): Misc (0x8000), the game's
+            -- ClrToScriptConversions.ObjectToDynValue; LuaCs registers no top-level game enum (DefaultLuaRegistrar
+            -- skips enums), and MapEntityCategory is not nested in a registered type): Misc (0x8000), the game's
             -- default for an item that names none (ItemPrefab.cs:1028-1029).
             Category = 0x8000,
             _price = sell_price or 100,
@@ -4229,19 +4234,28 @@ local function qm_roots(frame)
     return n
 end
 
-local function qm_row_text(view, pid, field)
+-- A text block's text as shown; with whole, the whole text even when it is cut to its column (then in the
+-- block's tooltip).
+local function qm_block_text(block, whole)
+    if whole and block.CanBeFocused and block.ToolTip ~= nil and block.ToolTip.SanitizedValue ~= "" then
+        return block.ToolTip.SanitizedValue
+    end
+    return block.Text.SanitizedValue
+end
+
+local function qm_row_text(view, pid, field, whole)
     local row = qm_find(view.list.Content, "qm_row:" .. pid)
     if row == nil then return nil end
     local block = row.FindChild(field, true)
-    return block and block.Text and block.Text.SanitizedValue or nil
+    return block and block.Text and qm_block_text(block, whole) or nil
 end
 
-local function qm_holder_texts(view, pid)
+local function qm_holder_texts(view, pid, whole)
     local out = {}
     for _, c in ipairs(view.list.Content._children) do
         if type(c.UserData) == "string" and c.UserData:find("qm_holder:" .. pid .. ":", 1, true) == 1 then
-            out[#out + 1] = c.FindChild("qm_holder_name", false).Text.SanitizedValue .. " = "
-                .. c.FindChild("qm_holder_detail", false).Text.SanitizedValue
+            out[#out + 1] = qm_block_text(c.FindChild("qm_holder_name", false), whole) .. " = "
+                .. qm_block_text(c.FindChild("qm_holder_detail", false), whole)
         end
     end
     return out
@@ -4538,8 +4552,8 @@ run_test("QM8 genetic material: split clean and tainted, a combined gene listed 
     eq("QM8 mudraptor split, any condition", qm_row_text(view, "geneticmaterialmudraptor", "qm_split"),
         "2 Clean · 1 Tainted")
     eq("QM8 crawler total", qm_row_text(view, "geneticmaterialcrawler", "qm_total"), "3")
-    eq("QM8 crawler split tells combinations apart; a tainted combined gene taints its host",
-        qm_row_text(view, "geneticmaterialcrawler", "qm_split"),
+    eq("QM8 crawler split tells combinations apart; a tainted combined gene taints its host (whole, as its tooltip)",
+        qm_row_text(view, "geneticmaterialcrawler", "qm_split", true),
         "1 Clean + Genetic Material (Husk) · 1 Clean + Genetic Material (Mudraptor) · "
         .. "1 Tainted + Genetic Material (Mudraptor)")
     qm_find(view.list.Content, "qm_row:geneticmaterialmudraptor").OnClicked()
@@ -4548,8 +4562,8 @@ run_test("QM8 genetic material: split clean and tainted, a combined gene listed 
     eq("QM8 security line", lines[1], "Security officer = 1 Clean, 1 Tainted")
     eq("QM8 cabinet line", lines[2], "Armory cabinet (Armory) = 1 Clean")
     qm_find(view.list.Content, "qm_row:geneticmaterialcrawler").OnClicked()
-    lines = qm_holder_texts(view, "geneticmaterialcrawler")
-    eq("QM8 crawler line", lines[1], "Armory cabinet (Armory) = 1 Clean + Genetic Material (Husk), "
+    lines = qm_holder_texts(view, "geneticmaterialcrawler", true)
+    eq("QM8 crawler line (whole)", lines[1], "Armory cabinet (Armory) = 1 Clean + Genetic Material (Husk), "
         .. "1 Clean + Genetic Material (Mudraptor), 1 Tainted + Genetic Material (Mudraptor)")
     eq("QM8 other rows unchanged", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 2 Good · 2 Normal")
 
@@ -5232,17 +5246,14 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     eq("QM20 one settings file", #configs, 1)
     eq("QM20 the settings file", configs[1], "Config/Settings.xml")
     local settings = strip_comments(read(mod_dir .. "/" .. configs[1]))
-    local declared, values = {}, {}
+    local declared = {}
     for name, kind, value in settings:gmatch('<Setting Name="([^"]+)" Type="([^"]+)" Value="([^"]*)"') do
         declared[#declared + 1] = name .. ":" .. kind .. "=" .. value
-        values[name] = value
     end
-    eq("QM20 the hotkey settings: off by default, key F5", table.concat(declared, ","),
-        "HotkeyEnabled:bool=false,Hotkey:control=F5")
     -- LuaCs reads the Value attribute with XMLExtensions.GetAttributeKeyOrMouse, which takes a Keys name
     -- (Enum.TryParse<Keys>, ignoring case): "F5" is Keys.F5.
-    eq("QM20 the hotkey's default key, read from Config/Settings.xml", values.Hotkey, "F5")
-    eq("QM20 the hotkey is off by default, read from Config/Settings.xml", values.HotkeyEnabled, "false")
+    eq("QM20 the hotkey settings: off by default, key F5", table.concat(declared, ","),
+        "HotkeyEnabled:bool=false,Hotkey:control=F5")
     local english = read(mod_dir .. "/Texts/English.xml")
     for _, name in ipairs({ "HotkeyEnabled", "Hotkey", }) do
         for _, field in ipairs({ "DisplayName", "Description", "Tooltip", "DisplayCategory", }) do
@@ -6153,7 +6164,8 @@ run_test("QM44 an empty category's button is disabled, kept current; the selecte
     eq("QM44 every row again", qm_row_pids(view), QM_ALL_ROWS)
 end)
 
-run_test("QM45 a category change scrolls to the top and keeps expanded rows; the same one again does not scroll", function()
+run_test("QM45 a change of category (a category, or All by clicking the selected one again) scrolls to the top and keeps "
+    .. "expanded rows; All clicked while All shows does not scroll", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local W = qm_world(env)
@@ -6281,6 +6293,385 @@ run_test("QM47 all eleven category buttons fit the window at 1280x720, 1920x1080
     qm_frame(env)
     local size = qm_cat(view, "Misc").RectTransform.NonScaledSize
     eq("QM47 a new size: buttons sized again to fit the column", size.X .. "x" .. size.Y, "16x16")
+    -- Only the column's height changes (the list keeps its width), with nothing to redraw: sized again too.
+    view.category_column.Rect = { Width = 40, Height = 400, }
+    qm_frame(env)
+    size = qm_cat(view, "Misc").RectTransform.NonScaledSize
+    eq("QM47 a new column height alone: buttons sized again", size.X .. "x" .. size.Y, "34x34")
+end)
+
+-- Condition states and cut text --------------------------------------------------------------------
+
+-- The items of a prefab on the mockup ship, in the order they were made.
+local function qm_items_of(W, prefab)
+    local out = {}
+    for _, it in ipairs(W.sub_items) do
+        if it.Prefab == prefab then out[#out + 1] = it end
+    end
+    return out
+end
+
+local function qm_set_condition(it, pct)
+    it.ConditionPercentage, it.Condition = pct, pct
+end
+
+local function qm_refresh(env)
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+end
+
+local QM_QNAMES = { [0] = "Normal", [1] = "Good", [2] = "Excellent", [3] = "Masterwork", }
+
+run_test("QM48 condition states: empty at 0, low up to 25, partial below full (99.5 and up is full); genes get none; "
+    .. "a condition that cannot be read is logged once and the copy counts as full", function()
+    local manifest = load_manifest_pure()
+    local cases = { { 0, "empty", }, { -1, "empty", }, { 0.01, "low", }, { 25, "low", }, { 25.01, "partial", },
+        { 50, "partial", }, { 99.49, "partial", }, { 99.5, nil, }, { 100, nil, }, }
+    for _, c in ipairs(cases) do
+        eq("QM48 " .. tostring(c[1]) .. "%", manifest.condition_state(c[1]), c[2])
+    end
+    eq("QM48 not a number: full", manifest.condition_state("50"), nil)
+    eq("QM48 nil: full", manifest.condition_state(nil), nil)
+    eq("QM48 NaN: full", manifest.condition_state(0 / 0), nil)
+
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_genes(env, W) -- the security officer's tainted mudraptor gene is used up (condition 0)
+    local gene = qm_items_of(W, W.G.mud)[1]
+    qm_set_condition(gene, 10)
+    local rounds = qm_items_of(W, W.P.round)
+    qm_set_condition(rounds[1], 0) -- the captain's
+    -- The loose knife's condition cannot be read.
+    local knife = qm_items_of(W, W.P.knife)[1]
+    rawset(knife, "ConditionPercentage", nil)
+    local mt = getmetatable(knife)
+    local index = mt.__index
+    mt.__index = function(t, key)
+        if key == "ConditionPercentage" then error("simulated condition failure") end
+        return index(t, key)
+    end
+    qm_think(env)
+    qm_refresh(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM48 genetic material: no condition state", qm_row_text(view, "geneticmaterialmudraptor", "qm_split"),
+        "2 Clean · 1 Tainted")
+    eq("QM48 an empty round is marked", qm_row_text(view, "revolverround", "qm_split"), "1 empty")
+    eq("QM48 the knife whose condition throws is listed as full", qm_row_text(view, "divingknife", "qm_split"),
+        "1 Excellent")
+    local errors = {}
+    for _, line in ipairs(env.logs) do
+        if line:find("tablet error", 1, true) then errors[#errors + 1] = line end
+    end
+    eq("QM48 logged once over two counts", #errors, 1)
+    check("QM48 with its context", (errors[1] or ""):find("Manifest.condition", 1, true) ~= nil, errors[1])
+end)
+
+run_test("QM49 the header splits each quality by condition state (full, empty, low, partial); without quality only "
+    .. "the states show; the total counts every copy", function()
+    local env = new_env({ multiplayer = false, })
+    env.localized_table["quartermaster.condlow"] = "low (from the game)"
+    env.load_mod()
+    local W = qm_world(env)
+    -- Revolvers in the order made: captain M, security M and G, cabinet M, G, N, N.
+    local revs = qm_items_of(W, W.P.revolver)
+    qm_set_condition(revs[4], 0)
+    qm_set_condition(revs[1], 60)
+    qm_set_condition(revs[6], 20)
+    qm_set_condition(revs[2], 99.6)
+    local rounds = qm_items_of(W, W.P.round) -- the captain's, the cabinet's, the vat's (not listed)
+    qm_set_condition(rounds[1], 0)
+    qm_set_condition(rounds[2], 10)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM49 quality and state", qm_row_text(view, "revolver", "qm_split", true),
+        "1 Masterwork · 1 Masterwork (empty) · 1 Masterwork (partial) · 2 Good · 1 Normal · 1 Normal (low (from the game))")
+    eq("QM49 the total counts every copy", qm_row_text(view, "revolver", "qm_total"), "7")
+    eq("QM49 without quality: only the states", qm_row_text(view, "revolverround", "qm_split"),
+        "1 empty · 1 low (from the game)")
+    eq("QM49 without quality: the total", qm_row_text(view, "revolverround", "qm_total"), "2")
+    eq("QM49 a full quality item: as before", qm_row_text(view, "divingknife", "qm_split"), "1 Excellent")
+    eq("QM49 a full item without quality: blank", qm_row_text(view, "toolbox", "qm_split"), "")
+    -- Refilled: the marks go.
+    qm_set_condition(revs[4], 100)
+    qm_set_condition(rounds[1], 100)
+    qm_set_condition(rounds[2], 100)
+    qm_refresh(env)
+    eq("QM49 refilled: quality", qm_row_text(view, "revolver", "qm_split", true),
+        "2 Masterwork · 1 Masterwork (partial) · 2 Good · 1 Normal · 1 Normal (low (from the game))")
+    eq("QM49 refilled: no states, blank", qm_row_text(view, "revolverround", "qm_split"), "")
+    -- The words ship in the mod's English text, the same as the fallbacks.
+    local tf = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
+    local english = tf:read("*a")
+    tf:close()
+    for _, state in ipairs({ "empty", "low", "partial", }) do
+        eq("QM49 the text for " .. state, english:match("<quartermaster%.cond" .. state .. ">([^<]+)</"), state)
+    end
+end)
+
+run_test("QM50 holder lines split by condition state; a change of state redraws, a shot fired within a state does not",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local revs = qm_items_of(W, W.P.revolver)
+    qm_set_condition(revs[4], 0)
+    qm_set_condition(revs[1], 60)
+    qm_set_condition(revs[6], 20)
+    local rounds = qm_items_of(W, W.P.round)
+    qm_set_condition(rounds[2], 10)
+    -- Three more rounds in the cabinet, one of them empty: four there, as in "4 (1 empty, 1 low)".
+    local extra = {}
+    for i = 1, 3 do
+        local r = W.in_cabinet(W.item(W.P.round, { { _clr_type = QM_COMP .. "Pickable", }, }))
+        if i == 1 then qm_set_condition(r, 0) end
+        extra[i] = r
+    end
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    eq("QM50 revolver holders", table.concat(qm_holder_texts(view, "revolver", true), " | "),
+        "Captain = 1 Masterwork (partial) | Security officer = 1 Masterwork, 1 Good"
+        .. " | Armory cabinet (Armory) = 1 Masterwork (empty), 1 Good, 1 Normal, 1 Normal (low)")
+    qm_find(view.list.Content, "qm_row:revolverround").OnClicked()
+    eq("QM50 round holders: the count, then the states", table.concat(qm_holder_texts(view, "revolverround"), " | "),
+        "Captain = 1 | Armory cabinet (Armory) = 4 (1 empty, 1 low)")
+    eq("QM50 the round header", qm_row_text(view, "revolverround", "qm_split"), "1 empty · 1 low")
+
+    -- Shots fired within a state: nothing written, nothing built.
+    local clears, created, before = view.list.Content.clear_calls, env.gui_created, qm_list_texts(view)
+    qm_set_condition(revs[1], 55)
+    qm_set_condition(rounds[2], 5)
+    qm_set_condition(rounds[1], 99.7)
+    qm_refresh(env)
+    eq("QM50 within a state: the list is not rebuilt", view.list.Content.clear_calls, clears)
+    eq("QM50 within a state: nothing built", env.gui_created, created)
+    local after = qm_list_texts(view)
+    local same = 0
+    for i, t in ipairs(after) do
+        if t == before[i] then same = same + 1 end
+    end
+    eq("QM50 within a state: no text written", same, #before)
+    -- The captain's round runs out: its line and the header change.
+    qm_set_condition(rounds[1], 0)
+    qm_refresh(env)
+    eq("QM50 a state change shows", table.concat(qm_holder_texts(view, "revolverround"), " | "),
+        "Captain = 1 (1 empty) | Armory cabinet (Armory) = 4 (1 empty, 1 low)")
+    eq("QM50 and the header", qm_row_text(view, "revolverround", "qm_split"), "2 empty · 1 low")
+    -- Two holders swap states: the header stays, the expanded lines change.
+    qm_set_condition(rounds[1], 10)
+    qm_set_condition(rounds[2], 0)
+    qm_refresh(env)
+    eq("QM50 swapped states: the header is the same", qm_row_text(view, "revolverround", "qm_split"), "2 empty · 1 low")
+    eq("QM50 swapped states: the lines follow", table.concat(qm_holder_texts(view, "revolverround"), " | "),
+        "Captain = 1 (1 low) | Armory cabinet (Armory) = 4 (2 empty)")
+    -- Partly used copies in an expanded line: each one more shows on the line.
+    qm_set_condition(extra[2], 50)
+    qm_refresh(env)
+    eq("QM50 a partly used copy shows on its line", table.concat(qm_holder_texts(view, "revolverround"), " | "),
+        "Captain = 1 (1 low) | Armory cabinet (Armory) = 4 (2 empty, 1 partial)")
+    qm_set_condition(extra[3], 50)
+    qm_refresh(env)
+    eq("QM50 a second partly used copy shows on its line", table.concat(qm_holder_texts(view, "revolverround"), " | "),
+        "Captain = 1 (1 low) | Armory cabinet (Armory) = 4 (2 empty, 2 partial)")
+    eq("QM50 and on the header", qm_row_text(view, "revolverround", "qm_split"), "2 empty · 1 low · 2 partial")
+
+    -- The signatures (pure): the same states, the same signature; another state, another one.
+    local manifest = load_manifest_pure()
+    local loose = { key = "h:1", kind = "loose", name = "", room = "Cargo bay", }
+    local function recs(a, b)
+        return { { pid = "ammo", name = "Ammo", quality = 0, condition = a, holder = loose, },
+            { pid = "ammo", name = "Ammo", quality = 0, condition = b, holder = loose, }, }
+    end
+    local function finish(records, old)
+        local job = manifest.new_finish(records, QM_QNAMES, old)
+        while not job.done do manifest.finish_step(job, math.huge) end
+        return job
+    end
+    local shown = finish(recs("empty", nil)).rows
+    eq("QM50 the same states: unchanged", finish(recs("empty", nil), shown).changed, false)
+    eq("QM50 another state: changed", finish(recs("low", nil), shown).changed, true)
+    eq("QM50 one more marked copy: changed", finish(recs("empty", "empty"), shown).changed, true)
+    check("QM50 a holder line's signature covers the states",
+        finish(recs("empty", nil)).rows[1].holders_sig ~= finish(recs("low", nil)).rows[1].holders_sig)
+    check("QM50 a holder line's signature covers the partial count",
+        finish(recs("partial", nil)).rows[1].holders_sig ~= finish(recs("partial", "partial")).rows[1].holders_sig)
+end)
+
+-- The available width of a text block, and the width of a text in it, as the window measures them.
+local function qm_block_width(block)
+    local pad = block.Padding
+    return block.Rect.Width - pad.X - pad.Z
+end
+
+local function qm_text_width(block, s)
+    return block.Font.MeasureString(RawLString(s)).X * block.TextScale
+end
+
+-- A cut text: ends in "...", starts like the full text, fits, and the next character that could be kept would
+-- not (trailing spaces and bytes above 127 are dropped before the "...", so a cut never splits a character).
+local function qm_check_cut(label, block, full)
+    local text = block.Text.SanitizedValue
+    local avail = qm_block_width(block)
+    check(label .. ": ends in ...", text:sub(-3) == "...", text)
+    local kept = text:sub(1, -4)
+    check(label .. ": the start of the full text", full:sub(1, #kept) == kept, text)
+    check(label .. ": fits its column", qm_text_width(block, text) <= avail, text .. " in " .. avail)
+    local next_kept = full:find("[^%s\128-\255]", #kept + 1)
+    check(label .. ": nothing more fits", next_kept ~= nil
+        and qm_text_width(block, full:sub(1, next_kept) .. "...") > avail, text)
+    eq(label .. ": the full text in its tooltip", block.ToolTip ~= nil and block.ToolTip.SanitizedValue or nil, full)
+    eq(label .. ": hovering shows the tooltip", block.CanBeFocused, true)
+    check(label .. ": no shrinking", block.AutoScaleHorizontal ~= true)
+end
+
+local function qm_check_whole(label, block, full)
+    eq(label .. ": unchanged", block.Text.SanitizedValue, full)
+    local tip = block.ToolTip ~= nil and block.ToolTip.SanitizedValue or ""
+    eq(label .. ": no tooltip", tip, "")
+    eq(label .. ": not focusable", block.CanBeFocused, false)
+    check(label .. ": no shrinking", block.AutoScaleHorizontal ~= true)
+end
+
+local QM_BOX_NAME = "High-Explosive Swarm Torpedo Ammunition Box"
+
+-- Quality Ammo Boxes H&H's swarm torpedo box (Workshop 3852992252): a Holdable with a Quality component.
+local function qm_box(W, cabinet, quality, condition)
+    W.P.box = W.P.box or W.prefab("swarmtorpedoammobox_explosive", QM_BOX_NAME, QM_CAT.Weapon)
+    local it = W.item(W.P.box, { { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, }, },
+        { _clr_type = QM_COMP .. "Quality", }, }, { quality = quality, hull = W.hulls.armory, })
+    it.Container, it._owner = cabinet, cabinet
+    if condition ~= nil then qm_set_condition(it, condition) end
+    return it
+end
+
+run_test("QM51 a text too long for its column is cut to the column's width with ..., the full text in a tooltip; "
+    .. "a text that fits is unchanged; search and sort use the full name", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local locker = W.item(W.prefab("longlocker", "Secure Steel Ammunition Locker Of Some Length"),
+        { { _clr_type = QM_COMP .. "ItemContainer", }, }, { hull = W.hulls.armory, })
+    local boxes = { qm_box(W, locker, 3), qm_box(W, locker, 3), qm_box(W, locker, 3, 0), qm_box(W, locker, 2),
+        qm_box(W, locker, 1, 20), qm_box(W, locker, 0, 50), }
+    local measures = 0
+    local font = GUI.Style.Font
+    local measure = font.MeasureString
+    font.MeasureString = function(...)
+        measures = measures + 1
+        return measure(...)
+    end
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    local row = qm_find(view.list.Content, "qm_row:swarmtorpedoammobox_explosive")
+    local name_block = row.FindChild("qm_name", true)
+    eq("QM51 the name, cut at 191 px (28 characters of 6.8 px)", name_block.Text.SanitizedValue,
+        "High-Explosive Swarm Torp...")
+    qm_check_cut("QM51 name", name_block, QM_BOX_NAME)
+    local split = "2 Masterwork · 1 Masterwork (empty) · 1 Excellent · 1 Good (low) · 1 Normal (partial)"
+    qm_check_cut("QM51 split", row.FindChild("qm_split", true), split)
+    eq("QM51 the total is whole", qm_row_text(view, "swarmtorpedoammobox_explosive", "qm_total"), "6")
+    local short = qm_find(view.list.Content, "qm_row:revolver")
+    qm_check_whole("QM51 a short name", short.FindChild("qm_name", true), "Revolver")
+    qm_check_whole("QM51 a short split", short.FindChild("qm_split", true), "3 Masterwork · 2 Good · 2 Normal")
+    eq("QM51 sorted by the full name", qm_row_pids(view),
+        "andcomponent,circuitbox,divingknife,swarmtorpedoammobox_explosive,quartermastertablet,revolver,revolverround,"
+        .. "smgmagazine,toolbox,weldingtool,wire")
+    view.search.Text = "ammunition box"
+    qm_frame(env)
+    eq("QM51 searched by the full name", qm_row_pids(view), "swarmtorpedoammobox_explosive")
+    view.search.Text = ""
+    qm_frame(env)
+
+    -- Holder lines: the label and the detail are cut the same way.
+    row.OnClicked()
+    local line = qm_find(view.list.Content, "qm_holder:swarmtorpedoammobox_explosive:i:" .. tostring(locker.ID))
+    qm_check_cut("QM51 holder label", line.FindChild("qm_holder_name", false),
+        "Secure Steel Ammunition Locker Of Some Length (Armory)")
+    qm_check_cut("QM51 holder detail", line.FindChild("qm_holder_detail", false),
+        "2 Masterwork, 1 Masterwork (empty), 1 Excellent, 1 Good (low), 1 Normal (partial)")
+    local captain_line = qm_find(view.list.Content, "qm_holder:revolver:c:1")
+    eq("QM51 (a collapsed row's lines are not built)", captain_line, nil)
+    short.OnClicked()
+    captain_line = qm_find(view.list.Content, "qm_holder:revolver:c:1")
+    qm_check_whole("QM51 a short holder label", captain_line.FindChild("qm_holder_name", false), "Captain")
+    qm_check_whole("QM51 a short holder detail", captain_line.FindChild("qm_holder_detail", false), "1 Masterwork")
+
+    -- Measured only when a row or line is built or its text changes: a count with no change, a search typed and
+    -- cleared, measure nothing.
+    measures = 0
+    qm_refresh(env)
+    view.search.Text = "a"
+    qm_frame(env)
+    view.search.Text = ""
+    qm_frame(env)
+    eq("QM51 nothing changed: nothing measured", measures, 0)
+
+    -- The split now fits: shown whole, its tooltip gone.
+    for i, box in ipairs(boxes) do box.Removed = i >= 3 end
+    qm_refresh(env)
+    qm_check_whole("QM51 a split that fits again", row.FindChild("qm_split", true), "2 Masterwork")
+    check("QM51 measured once the text changed", measures > 0)
+    -- And too long again: cut, with the tooltip back.
+    qm_box(W, locker, 3, 0)
+    qm_box(W, locker, 1, 20)
+    qm_box(W, locker, 0, 50)
+    qm_refresh(env)
+    qm_check_cut("QM51 too long again", row.FindChild("qm_split", true),
+        "2 Masterwork · 1 Masterwork (empty) · 1 Good (low) · 1 Normal (partial)")
+end)
+
+run_test("QM52 the cut uses the column's real width: padding is left out and the text's scale counts", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local text_block = GUI.TextBlock
+    GUI.TextBlock = function(...)
+        local tb = text_block(...)
+        tb.Padding = { X = 10, Y = 2, Z = 10, W = 2, }
+        tb.TextScale = 1.0
+        return tb
+    end
+    local W = qm_world(env)
+    local locker = W.item(W.prefab("plainlocker", "Locker"), { { _clr_type = QM_COMP .. "ItemContainer", }, },
+        { hull = W.hulls.armory, })
+    qm_box(W, locker, 3)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    local name_block = qm_find(view.list.Content, "qm_row:swarmtorpedoammobox_explosive").FindChild("qm_name", true)
+    eq("QM52 191 px less 20 of padding, 8 px a character: 21 characters", name_block.Text.SanitizedValue,
+        "High-Explosive Swa...")
+    qm_check_cut("QM52 name", name_block, QM_BOX_NAME)
+end)
+
+run_test("QM53 the cut is the longest start that fits whatever the characters' widths (the first guess too short "
+    .. "or too long)", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    -- Capitals 20 px, anything else 4 px: the average width misleads the first guess.
+    GUI.Style.Font.MeasureString = function(loc)
+        local s = type(loc) == "table" and loc.Value or tostring(loc)
+        local w = 0
+        for i = 1, #s do
+            w = w + (s:sub(i, i):match("%u") and 20 or 4)
+        end
+        return { X = w, Y = 16, }
+    end
+    local W = qm_world(env)
+    local names = {
+        narrowfirst = string.rep("i", 30) .. string.rep("W", 16),
+        widefirst = string.rep("W", 10) .. string.rep("i", 40),
+        allwide = string.rep("W", 60),
+    }
+    for id, name in pairs(names) do
+        W.item(W.prefab(id, name), { { _clr_type = QM_COMP .. "Pickable", }, }, { hull = W.hulls.cargo, })
+    end
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    for _, id in ipairs({ "narrowfirst", "widefirst", "allwide", }) do
+        local block = qm_find(view.list.Content, "qm_row:" .. id).FindChild("qm_name", true)
+        qm_check_cut("QM53 " .. id, block, names[id])
+    end
+    eq("QM53 191 px holds 10 capitals and the ...", qm_row_text(view, "allwide", "qm_name"), string.rep("W", 10) .. "...")
 end)
 
 -- Summary -----------------------------------------------------------------------------------------

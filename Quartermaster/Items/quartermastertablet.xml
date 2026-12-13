@@ -5,7 +5,9 @@
     Crafted at the ordinary fabricator with no recipe or talent; no Price element, so no store sells it.
     Holdable copies the Logbook (handheldterminal). The window is a plain ItemComponent with drawhudwhenequipped
     and its own GuiFrame in the ItemUI style, which the game shows while the item is in a hand slot, as it does
-    for the Logbook's Terminal. No battery. Art: the handheld item finder's sprite, tinted.
+    for the Logbook's Terminal. No battery. Art, both tinted: the handheld item finder's sprite in the hand, and
+    the Logistics Systems talent's icon (hands holding a crate) in inventory slots, so it is not taken for the
+    item finder or a reactor display.
   -->
   <Item name="" identifier="quartermastertablet" category="Equipment" Tags="smallitem" cargocontaineridentifier="metalcrate" scale="0.5" impactsoundtag="impact_metal_light" spritecolor="214,178,96,255" inventoryiconcolor="214,178,96,255">
     <PreferredContainer primary="storagecab" />
@@ -18,6 +20,7 @@
       <RequiredItem identifier="fpgacircuit" />
       <RequiredItem identifier="plastic" />
     </Fabricate>
+    <InventoryIcon texture="Content/UI/TalentsIcons1.png" sourcerect="0,512,128,128" origin="0.5,0.5" />
     <Sprite texture="Content/Items/JobGear/TalentGear.png" sourcerect="445,228,34,28" depth="0.55" origin="0.5,0.5" />
     <Body width="34" height="28" density="15" />
     <Holdable slots="Any,RightHand,LeftHand" holdangle="30" handle1="-10,0" msg="ItemMsgPickUpSelect" />

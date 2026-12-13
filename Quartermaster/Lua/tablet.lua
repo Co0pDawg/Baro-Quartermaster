@@ -111,6 +111,12 @@ local function get_texts()
             failed = text("quartermaster.failed", "Could not count the items. See the console (F3)."),
             partial = text("quartermaster.partial", "[count] items could not be read, so totals may be short."),
             dead = text("quartermaster.dead", "[name] (dead)"),
+            -- The condition states' words (manifest.CONDITION_STATES).
+            conditions = {
+                empty = text("quartermaster.condempty", "empty"),
+                low = text("quartermaster.condlow", "low"),
+                partial = text("quartermaster.condpartial", "partial"),
+            },
         }
     end
     return texts_cache
@@ -226,7 +232,7 @@ local function step_pass(now)
         if current.finish == nil then
             if not manifest.step(current, M.ITEMS_PER_FRAME) then return false end
             if not current.complete then return true end
-            current.finish = manifest.new_finish(current.records, get_quality_names(), rows)
+            current.finish = manifest.new_finish(current.records, get_quality_names(), rows, get_texts().conditions)
             return false
         end
         local _, done = manifest.finish_step(current.finish, M.FINISH_PER_FRAME)
@@ -311,19 +317,34 @@ local function pick_category(view, flag)
     update_category_buttons(view)
 end
 
--- The side of a category button: the column's width, or less so that every button fits its height.
-local function category_side(view)
-    local rect = view.category_column.Rect
+-- The side of a category button in a column of that rect: the column's width, or less so that every button fits
+-- its height.
+local function category_side(rect)
     local n = #manifest.CATEGORIES + 1
     local fit = math.floor((rect.Height - M.CATEGORY_SPACING * (n - 1)) / n)
     return math.max(1, math.min(rect.Width, fit))
+end
+
+-- Sizes the category buttons again when their column's width or height changed (the window's size or the
+-- resolution): one read of the column's size per open window per frame.
+local function fit_category_buttons(view)
+    local rect = view.category_column.Rect
+    if rect.Width == view.column_width and rect.Height == view.column_height then return end
+    view.column_width, view.column_height = rect.Width, rect.Height
+    local side = category_side(rect)
+    for _, cb in ipairs(view.category_buttons) do
+        cb.button.RectTransform.Resize(Point(side, side))
+    end
+    view.category_column.Recalculate()
 end
 
 -- The column of category buttons (styles CategoryButton.<name>, tooltips MapEntityCategory.<name>): All, then
 -- manifest.CATEGORIES.
 local function add_category_buttons(view)
     view.category_buttons = {}
-    local side = category_side(view)
+    local rect = view.category_column.Rect
+    view.column_width, view.column_height = rect.Width, rect.Height
+    local side = category_side(rect)
     local function add(flag, name)
         local button = GUI.Button(GUI.RectTransform(Point(side, side), view.category_column.RectTransform),
             make_raw_lstring(""), GUI.Alignment.Center, "CategoryButton." .. name)
@@ -352,10 +373,11 @@ end
 
 -- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, query, expanded = { [pid] },
 -- category (the selected category's flag, nil for All), category_column, category_buttons = { { flag, button } },
--- closed, is_hotkey, entries = { [pid] = cached row }, placeholders = { [tag] = block }, note (the partial-count
--- note's block), layout (what the list holds, in order), layout_full (the layout came from a finished walk and
--- shows rows), width, walk (the redraw in progress), dirty (a redraw is left to finish), rendered_version,
--- rendered_query, rendered_state, rendered_category (what the redraw in progress, or the last one, was for) }.
+-- column_width, column_height (the column's size the buttons were sized for), closed, is_hotkey, entries = { [pid] =
+-- cached row }, placeholders = { [tag] = block }, note (the partial-count note's block), layout (what the list
+-- holds, in order), layout_full (the layout came from a finished walk and shows rows), width, walk (the redraw in
+-- progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state, rendered_category
+-- (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
     local texts = get_texts()
@@ -443,15 +465,110 @@ local function set_text(entry, field, block, value)
     entry[field] = value
 end
 
+-- Cut text ---------------------------------------------------------------------------------------------
+-- A row's name and split, and a holder line's label and detail, are cut to their column with "..." at the end
+-- (store.lua measures its owned text the same way), the whole text in the block's tooltip.
+
+local ELLIPSIS = "..."
+
+-- What fitting a text into a block needs, read once the block's layout is recalculated: its usable width in
+-- pixels (its Rect less its padding), its font and its text scale (GUITextBlock draws Font.MeasureString's size
+-- times TextScale).
+local function fit_of(block)
+    local pad = block.Padding
+    local pad_x = (pad ~= nil and ((pad.X or 0) + (pad.Z or 0))) or 0
+    local scale = block.TextScale
+    if type(scale) ~= "number" or scale <= 0 then scale = 1 end
+    return { width = block.Rect.Width - pad_x, font = block.Font, scale = scale, }
+end
+
+-- value as it fits fit.width, and whether it was cut: whole when it fits (one measure), else the longest start
+-- that fits with "..." after it. The search starts at the length the text's average character width gives and
+-- widens in doubling steps until the cut is bracketed, then halves: two or three more measures when the guess is
+-- close, about twice log2 of the length at worst. Trailing spaces are dropped before the "...", and so are
+-- characters \128 to \255 (under reference Lua the bytes of a part character; under MoonSharp, whose strings are
+-- UTF-16, whole characters such as the separator "·"). A block with no width or font yet shows the whole text.
+local function cut_text(fit, value)
+    local font, width, scale = fit.font, fit.width, fit.scale
+    if value == "" or font == nil or width <= 0 then return value, false end
+    local function measure(s)
+        return font.MeasureString(make_raw_lstring(s)).X * scale
+    end
+    local whole = measure(value)
+    if whole <= width then return value, false end
+    local n = #value
+    -- Whether the first len characters and "..." fit ("..." alone is kept whatever its width).
+    local function fits(len)
+        return len == 0 or measure(value:sub(1, len) .. ELLIPSIS) <= width
+    end
+    -- lo: a length that fits; hi: the longest that may (every longer one does not).
+    local guess = math.max(0, math.min(n - 1, math.floor(n * width / whole) - #ELLIPSIS))
+    local lo, hi
+    local step = 1
+    if fits(guess) then
+        lo, hi = guess, n - 1
+        while lo + step <= hi do
+            if not fits(lo + step) then
+                hi = lo + step - 1
+                break
+            end
+            lo = lo + step
+            step = step * 2
+        end
+    else
+        lo, hi = 0, guess - 1
+        while guess - step > 0 do
+            if fits(guess - step) then
+                lo = guess - step
+                break
+            end
+            hi = guess - step - 1
+            step = step * 2
+        end
+    end
+    while lo < hi do
+        local mid = math.floor((lo + hi + 1) / 2)
+        if fits(mid) then lo = mid else hi = mid - 1 end
+    end
+    return (value:sub(1, lo):gsub("[%s\128-\255]+$", "")) .. ELLIPSIS, true
+end
+
+-- Shows value in block (cut_text), with the whole text as the block's tooltip when it was cut; was_cut: the block
+-- shows a cut text now. Returns whether value was cut. The game draws the tooltip of the component under the mouse
+-- (GUI.MouseOn), and only a component that CanBeFocused can be that, so a cut block is made focusable. In a row a
+-- click on it still reaches the row's button, since GUI.IsMouseOn counts the button's children; a holder line's
+-- layout stays unfocusable, so the list still never hovers or selects the line (GUIListBox tests the line itself).
+local function show_cut(block, fit, value, was_cut)
+    local shown, cut = cut_text(fit, value)
+    block.Text = make_rich_string(shown, false)
+    if cut then
+        block.ToolTip = make_rich_string(value, false)
+        block.CanBeFocused = true
+    elseif was_cut then
+        block.ToolTip = make_rich_string("", false)
+        block.CanBeFocused = false
+    end
+    return cut
+end
+
+-- show_cut only when the text changed (entry[field] holds the whole text last shown), so a text is measured only
+-- when its row is built or the text changes, never per frame.
+local function set_fit(entry, field, block, fit, value)
+    if entry[field] == value then return end
+    local cut_field = field .. "_cut"
+    entry[cut_field] = show_cut(block, fit, value, entry[cut_field] == true)
+    entry[field] = value
+end
+
 -- The row's header split: the one the finishing work wrote (manifest.new_finish with names), else made here.
-local function row_split(row, names)
+-- words: the condition states' words.
+local function row_split(row, names, words)
     if row.split_text ~= nil then return row.split_text end
-    if not row.has_split then return "" end
-    return manifest.format_split(row.by_variant, names, manifest.HEADER_SEPARATOR, row.variant_labels)
+    return manifest.row_split_text(row, names, words)
 end
 
 -- Builds a row's header (a button that expands it) and returns its cache entry.
-local function add_row(view, row, names, width)
+local function add_row(view, row, names, width, texts)
     local content = view.list.Content
     local entry = {}
     local button = GUI.Button(
@@ -488,8 +605,9 @@ local function add_row(view, row, names, width)
         end)
     end
 
+    -- The name and the split are written once the layout has sized them, cut to fit (set_fit).
     local name_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.37, 1.0), layout.RectTransform),
-        make_rich_string(row.name, false), nil, GUI.Style.Font, GUI.Alignment.CenterLeft)
+        make_rich_string("", false), nil, GUI.Style.Font, GUI.Alignment.CenterLeft)
     name_block.CanBeFocused = false
     name_block.UserData = "qm_name"
 
@@ -500,35 +618,33 @@ local function add_row(view, row, names, width)
     total_block.UserData = "qm_total"
     entry.total_block = total_block
 
-    entry.split_text = row_split(row, names)
     local split_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.44, 1.0), layout.RectTransform),
-        make_rich_string(entry.split_text, false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
+        make_rich_string("", false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
     split_block.CanBeFocused = false
-    split_block.AutoScaleHorizontal = true
     split_block.UserData = "qm_split"
     entry.split_block = split_block
     entry.row_sig = row.sig
     layout.Recalculate()
+    set_fit(entry, "name_text", name_block, fit_of(name_block), row.name)
+    entry.split_fit = fit_of(split_block)
+    set_fit(entry, "split_text", split_block, entry.split_fit, row_split(row, names, texts.conditions))
     return entry
 end
 
 -- Brings a built row's header up to date, writing only the texts that changed; a row whose signature
 -- (manifest.finish_step) is unchanged only has its marker checked.
-local function update_row(view, entry, row, names)
+local function update_row(view, entry, row, names, texts)
     set_text(entry, "marker_text", entry.marker, view.expanded[row.pid] and "-" or "+")
     if row.sig ~= nil and entry.row_sig == row.sig then return end
     set_text(entry, "total_text", entry.total_block, tostring(row.total))
-    set_text(entry, "split_text", entry.split_block, row_split(row, names))
+    set_fit(entry, "split_text", entry.split_block, entry.split_fit, row_split(row, names, texts.conditions))
     entry.row_sig = row.sig
 end
 
 local function add_holder_line(view, row, line, names, texts, width)
     local content = view.list.Content
     local label = manifest.holder_label(line, texts)
-    local detail = tostring(line.total)
-    if row.has_split then
-        detail = manifest.format_split(line.by_variant, names, manifest.HOLDER_SEPARATOR, row.variant_labels)
-    end
+    local detail = manifest.holder_detail_text(row, line, names, texts.conditions)
     local layout = GUI.LayoutGroup(GUI.RectTransform(Point(width, line_height()), content.RectTransform), true,
         GUI.Anchor.CenterLeft)
     -- Out of the list until the redraw places it (render): at once, as for a row.
@@ -538,16 +654,18 @@ local function add_holder_line(view, row, line, names, texts, width)
     layout.UserData = "qm_holder:" .. row.pid .. ":" .. tostring(line.key)
     local indent = GUI.TextBlock(GUI.RectTransform(Vector2(0.08, 1.0), layout.RectTransform), make_rich_string("", false))
     indent.CanBeFocused = false
+    -- Written once the layout has sized them, cut to fit; a line is built again when it changes (walk_row).
     local name_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.47, 1.0), layout.RectTransform),
-        make_rich_string(label, false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
+        make_rich_string("", false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
     name_block.CanBeFocused = false
     name_block.UserData = "qm_holder_name"
     local detail_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.45, 1.0), layout.RectTransform),
-        make_rich_string(detail, false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
+        make_rich_string("", false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
     detail_block.CanBeFocused = false
-    detail_block.AutoScaleHorizontal = true
     detail_block.UserData = "qm_holder_detail"
     layout.Recalculate()
+    show_cut(name_block, fit_of(name_block), label, false)
+    show_cut(detail_block, fit_of(detail_block), detail, false)
     return layout
 end
 
@@ -608,11 +726,11 @@ local function walk_row(view, walk, row, names, texts)
     local entry = view.entries[row.pid]
     if entry == nil then
         if walk.built >= M.ROWS_PER_FRAME then return false end
-        entry = add_row(view, row, names, width)
+        entry = add_row(view, row, names, width, texts)
         view.entries[row.pid] = entry
         walk.built = walk.built + 1
     else
-        update_row(view, entry, row, names)
+        update_row(view, entry, row, names, texts)
     end
     if not view.expanded[row.pid] then
         walk.placed[#walk.placed + 1] = entry.button
@@ -659,7 +777,7 @@ render = function(view)
         width = math.floor(view.frame.Rect.Width * 0.8)
     end
     if view.width ~= width then
-        -- Rows are sized in pixels: a new width builds them again.
+        -- Rows are sized (and their texts cut) in pixels: a new width builds them again.
         view.width = width
         view.entries = {}
         view.placeholders = {}
@@ -667,12 +785,6 @@ render = function(view)
         view.layout = nil
         view.layout_full = false
         view.walk = nil
-        -- So are the category buttons: sized again to fit the column.
-        local side = category_side(view)
-        for _, cb in ipairs(view.category_buttons) do
-            cb.button.RectTransform.Resize(Point(side, side))
-        end
-        view.category_column.Recalculate()
     end
     local walk = view.walk
     if walk == nil then
@@ -868,8 +980,9 @@ end
 
 -- Per-frame check ("think"): cheap unless a window is open. While one is, a pass reads at most ITEMS_PER_FRAME
 -- items per frame, then does at most FINISH_PER_FRAME units of finishing work per frame; a new pass starts
--- REFRESH_INTERVAL after the last one ended, and a window redraws only when the manifest, its search text or the
--- list's state changed, or a redraw is left to finish.
+-- REFRESH_INTERVAL after the last one ended, and a window redraws only when the manifest, its search text, its
+-- category or the list's state changed, or a redraw is left to finish. An open window's category buttons are sized
+-- again when their column's size changed.
 local function tick()
     if not active then return end
     local held = held_tablets()
@@ -977,12 +1090,13 @@ local function tick()
     local state = list_state()
     local drawing = false
     for _, view in ipairs(open) do
+        fit_category_buttons(view)
         local query = view.search.Text
         if type(query) ~= "string" then query = "" end
         if query ~= view.query and view.category ~= nil then
-            -- Typed in the search box: the search covers everything, as the store's does (Store.cs:714-718).
+            -- Typed in the search box: the search covers everything, as the store's does (Store.cs:714-718). The
+            -- redraw this starts highlights All.
             view.category = nil
-            update_category_buttons(view)
         end
         view.query = query
         if view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state

@@ -13,6 +13,9 @@
   <quartermaster.dead>[name] (dead)</quartermaster.dead>
   <quartermaster.clean>Clean</quartermaster.clean>
   <quartermaster.genecombined>[state] + [gene]</quartermaster.genecombined>
+  <quartermaster.condempty>empty</quartermaster.condempty>
+  <quartermaster.condlow>low</quartermaster.condlow>
+  <quartermaster.condpartial>partial</quartermaster.condpartial>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without the tablet.</Quartermaster.HotkeyEnabled.Description>
   <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window at any time during a round, without holding the tablet. The tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>

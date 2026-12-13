@@ -27,6 +27,30 @@ local function add_count(by_variant, v)
     by_variant[v] = (by_variant[v] or 0) + 1
 end
 
+-- Condition states, coarse on purpose so that a shot fired changes nothing shown unless the state changes: empty
+-- (0), low (up to 25), partial (below full). Full copies have no state. Shown in this order, after the full copies.
+M.CONDITION_STATES = { "empty", "low", "partial", }
+M.CONDITION_WORDS = { empty = "empty", low = "low", partial = "partial", }
+
+-- The state of a copy at pct (Item.ConditionPercentage): nil when full (99.5 and up) or not a number.
+function M.condition_state(pct)
+    if type(pct) ~= "number" then return nil end
+    if pct <= 0 then return "empty" end
+    if pct <= 25 then return "low" end
+    if pct < 99.5 then return "partial" end
+    return nil
+end
+
+-- by_condition = { [variant] = { [state] = n } }: the copies of each variant with a state.
+local function add_condition(by_condition, v, state)
+    local states = by_condition[v]
+    if states == nil then
+        states = {}
+        by_condition[v] = states
+    end
+    states[state] = (states[state] or 0) + 1
+end
+
 -- Variant keys are quality numbers, or strings for genetic material ("clean", "tainted|<combined gene>"):
 -- numbers first, highest first, then strings in order.
 local function variant_before(a, b)
@@ -76,6 +100,7 @@ local function group_record(g, rec)
             categories = rec.categories or {},
             total = 0,
             by_variant = {},
+            by_condition = {},
             variant_labels = {},
             has_split = false,
             holders = {},
@@ -111,6 +136,7 @@ local function group_record(g, rec)
             dead = holder.dead == true,
             total = 0,
             by_variant = {},
+            by_condition = {},
         }
         local order = g.holder_orders[key]
         if order == nil then
@@ -123,6 +149,11 @@ local function group_record(g, rec)
     end
     line.total = line.total + 1
     add_count(line.by_variant, v)
+    local state = rec.condition
+    if state ~= nil then
+        add_condition(row.by_condition, v, state)
+        add_condition(line.by_condition, v, state)
+    end
 end
 
 -- A bottom-up merge sort of list by before(a, b), ascending and stable, that runs a budget of work at a time:
@@ -169,6 +200,7 @@ end
 
 local label_for
 local counts_key
+local condition_key
 
 -- Finishing a pass: grouping its records, sorting, and signing the rows, as a job that does at most a budget
 -- of work per call (M.finish_step), so no single frame does it all. Work is counted in units of about the same
@@ -181,14 +213,15 @@ local SORT_NOW_COST = 2
 local SORT_NOW_MAX = 16 -- longest holder list sorted in one go; a longer one gets the merge sort
 
 -- Starts a finishing job over records (a pass's). names (optional): quality names by number; with them each row
--- gets split_text, its header split.
+-- gets split_text, its header split (M.row_split_text), with words (optional): the condition states' words.
 -- old_rows (optional): the rows shown now; job.changed tells whether the new rows show anything different.
 -- job.category_rows: { [category flag] = rows with that category }, filled as the records are grouped.
-function M.new_finish(records, names, old_rows)
+function M.new_finish(records, names, old_rows, words)
     local category_rows = {}
     return {
         records = records or {},
         names = names,
+        words = words,
         old_rows = old_rows,
         stage = "group",
         next = 1,
@@ -205,15 +238,14 @@ local holder_line_sig
 
 -- A row's signature, once its holder lines' are in parts: a string that changes whenever anything the window
 -- shows for the row changes.
-local function sign_row(row, parts, names)
+local function sign_row(row, parts, names, words)
     row.holders_sig = table.concat(parts, "\n  ")
     if names ~= nil then
-        row.split_text = row.has_split
-            and M.format_split(row.by_variant, names, M.HEADER_SEPARATOR, row.variant_labels) or ""
+        row.split_text = M.row_split_text(row, names, words)
     end
     row.sig = tostring(row.pid) .. "|" .. tostring(row.name) .. "|"
-        .. counts_key(row.by_variant, row.variant_labels) .. "|" .. tostring(row.has_split) .. "|"
-        .. tostring(row.split_text) .. "\n  " .. row.holders_sig
+        .. counts_key(row.by_variant, row.variant_labels) .. condition_key(row.by_condition) .. "|"
+        .. tostring(row.has_split) .. "|" .. tostring(row.split_text) .. "\n  " .. row.holders_sig
 end
 
 -- Does at most budget units of the job's work (a budget below GROUP_COST or SIGN_COST still does one step).
@@ -284,7 +316,7 @@ function M.finish_step(job, budget)
                 if line ~= nil then
                     parts[#parts + 1] = holder_line_sig(line)
                 else
-                    sign_row(row, parts, job.names)
+                    sign_row(row, parts, job.names, job.words)
                     job.parts = nil
                     if not job.changed then
                         local old = job.old_rows[job.next]
@@ -299,11 +331,12 @@ function M.finish_step(job, budget)
     return used, job.done
 end
 
--- Groups records { id, pid, name, icon, categories, variant, variant_label, has_quality, holder = { key, kind,
--- name, room } } (variant: shared.item_variant's key; a record without one uses its quality number;
--- categories: M.category_set's set, none when absent) into one row per item type: { pid, name, icon,
--- categories, total, by_variant = { [variant] = n }, variant_labels = { [variant] = label }, has_split,
--- holders = { line, ... } }, where each holder line is { key, kind, name, room, total, by_variant }.
+-- Groups records { id, pid, name, icon, categories, variant, variant_label, has_quality, condition, holder = { key,
+-- kind, name, room } } (variant: shared.item_variant's key; a record without one uses its quality number;
+-- categories: M.category_set's set, none when absent; condition: M.condition_state's, nil when full) into one row
+-- per item type: { pid, name, icon, categories, total, by_variant = { [variant] = n }, by_condition = { [variant] =
+-- { [state] = n } }, variant_labels = { [variant] = label }, has_split, holders = { line, ... } }, where each holder
+-- line is { key, kind, name, room, total, by_variant, by_condition }. by_variant counts every copy.
 -- has_split: the row shows its split (the item has quality, or is genetic material). Rows are sorted by
 -- name; holders put crew first, then containers, then loose items, each by name. A row's total is the sum
 -- of its holder lines. All in one call: the tablet runs the same work a budget at a time (M.new_finish).
@@ -326,21 +359,82 @@ label_for = function(labels, q, variant_labels)
     return "Q" .. tostring(q)
 end
 
--- "3 Masterwork · 2 Good · 2 Normal": every variant with a copy, highest quality first, then gene variants.
--- labels: quality names by number; variant_labels (optional): a row's labels for its gene variants.
-function M.format_split(by_variant, labels, separator, variant_labels)
-    local variants = {}
+local function condition_word(words, state)
+    return (words ~= nil and words[state]) or M.CONDITION_WORDS[state]
+end
+
+-- "3 Masterwork · 1 Masterwork (empty) · 2 Good · 2 Normal": every variant with a copy, highest quality first, then
+-- gene variants; within a variant its full copies, then each condition state with a copy.
+-- labels: quality names by number; variant_labels (optional): a row's labels for its gene variants;
+-- by_condition (optional): the copies with a condition state (see M.build); words (optional): the states' words.
+function M.format_split(by_variant, labels, separator, variant_labels, by_condition, words)
+    local variants, nv = {}, 0
     for v, count in pairs(by_variant or {}) do
         if type(count) == "number" and count > 0 then
-            variants[#variants + 1] = v
+            nv = nv + 1
+            variants[nv] = v
         end
     end
     table.sort(variants, variant_before)
-    local parts = {}
+    local parts, n = {}, 0
     for _, v in ipairs(variants) do
-        parts[#parts + 1] = tostring(by_variant[v]) .. " " .. label_for(labels, v, variant_labels)
+        local label = label_for(labels, v, variant_labels)
+        local states = by_condition ~= nil and by_condition[v] or nil
+        local full = by_variant[v]
+        if states ~= nil then
+            for _, state in ipairs(M.CONDITION_STATES) do full = full - (states[state] or 0) end
+        end
+        if full > 0 then
+            n = n + 1
+            parts[n] = tostring(full) .. " " .. label
+        end
+        if states ~= nil then
+            for _, state in ipairs(M.CONDITION_STATES) do
+                local count = states[state]
+                if count ~= nil and count > 0 then
+                    n = n + 1
+                    parts[n] = tostring(count) .. " " .. label .. " (" .. condition_word(words, state) .. ")"
+                end
+            end
+        end
     end
     return table.concat(parts, separator or M.HEADER_SEPARATOR)
+end
+
+-- "2 empty · 1 low": the copies in each condition state, every variant together; "" when every copy is full.
+function M.format_conditions(by_condition, words, separator)
+    if by_condition == nil or next(by_condition) == nil then return "" end
+    local parts, n = {}, 0
+    for _, state in ipairs(M.CONDITION_STATES) do
+        local count = 0
+        for _, states in pairs(by_condition) do count = count + (states[state] or 0) end
+        if count > 0 then
+            n = n + 1
+            parts[n] = tostring(count) .. " " .. condition_word(words, state)
+        end
+    end
+    return table.concat(parts, separator or M.HEADER_SEPARATOR)
+end
+
+-- A row's header split: by quality (or gene variant) and condition state when the row has a split
+-- ("2 Masterwork · 1 Masterwork (empty) · 3 Good"), else only the states ("2 empty · 1 low", "" when all are full).
+-- names: quality names by number; words (optional): the states' words.
+function M.row_split_text(row, names, words)
+    if row.has_split then
+        return M.format_split(row.by_variant, names, M.HEADER_SEPARATOR, row.variant_labels, row.by_condition, words)
+    end
+    return M.format_conditions(row.by_condition, words, M.HEADER_SEPARATOR)
+end
+
+-- A holder line's detail: the same split as its row's header ("1 Masterwork (empty), 1 Good"), else the count and
+-- then its states ("4 (1 empty, 1 low)"; the count alone when all are full).
+function M.holder_detail_text(row, line, names, words)
+    if row.has_split then
+        return M.format_split(line.by_variant, names, M.HOLDER_SEPARATOR, row.variant_labels, line.by_condition, words)
+    end
+    local states = M.format_conditions(line.by_condition, words, M.HOLDER_SEPARATOR)
+    if states == "" then return tostring(line.total) end
+    return tostring(line.total) .. " (" .. states .. ")"
 end
 
 local function room_label(room, texts)
@@ -395,9 +489,10 @@ M.CATEGORIES = {
 }
 
 -- The set { [flag] = true } of M.CATEGORIES flags in an item prefab's Category, a [Flags] MapEntityCategory.
--- It reaches Lua as a number (MoonSharp turns an enum that is not registered as userdata into its number, and
--- LuaCs registers no enum), and Lua 5.2 has no bitwise operators, so each flag is tested by division. Anything
--- but a number raises.
+-- It reaches Lua as a number (MoonSharp turns an enum that is not registered as userdata into its number; LuaCs
+-- registers no top-level game enum (DefaultLuaRegistrar skips enums), and MapEntityCategory is not nested in a
+-- registered type), and Lua 5.2 has no bitwise operators, so each flag is tested by division. Anything but a
+-- number raises.
 function M.category_set(category)
     if type(category) ~= "number" then
         error("item category is a " .. type(category) .. ", not a number", 0)
@@ -411,7 +506,7 @@ end
 
 -- A row is listed under a category (a flag; nil: All) when its item type has that category.
 function M.matches_category(row, flag)
-    return flag == nil or (row.categories ~= nil and row.categories[flag] == true)
+    return flag == nil or row.categories[flag] == true
 end
 
 function M.filter(rows, query)
@@ -443,9 +538,36 @@ counts_key = function(by_variant, variant_labels)
     return table.concat(parts, ",")
 end
 
+-- One variant's condition states as a key part: "<variant>:<empty>/<low>/<partial>".
+local function states_key(v, states)
+    return tostring(v) .. ":" .. tostring(states.empty or 0) .. "/" .. tostring(states.low or 0) .. "/"
+        .. tostring(states.partial or 0)
+end
+
+-- The condition states' counts as a key ("" when every copy is full, as for most lines).
+condition_key = function(by_condition)
+    if by_condition == nil then return "" end
+    local only = next(by_condition)
+    if only == nil then return "" end
+    if next(by_condition, only) == nil then
+        -- One variant with marked copies (most lines): nothing to sort.
+        return "#" .. states_key(only, by_condition[only])
+    end
+    local vs, nv = {}, 0
+    for v in pairs(by_condition) do
+        nv = nv + 1
+        vs[nv] = v
+    end
+    table.sort(vs, variant_before)
+    for i, v in ipairs(vs) do
+        vs[i] = states_key(v, by_condition[v])
+    end
+    return "#" .. table.concat(vs, ",")
+end
+
 holder_line_sig = function(line)
     return tostring(line.key) .. "|" .. tostring(line.name) .. "|" .. tostring(line.room) .. "|"
-        .. tostring(line.dead) .. "|" .. counts_key(line.by_variant)
+        .. tostring(line.dead) .. "|" .. counts_key(line.by_variant) .. condition_key(line.by_condition)
 end
 
 -- A row's holder lines as one string: it changes whenever an expanded row's lines would.
@@ -470,9 +592,10 @@ local iter_clr = shared.iter_clr
 
 -- LuaUserData.IsTargetType resolves the type by name on every call (LuaUserDataService.GetType, no cache), so
 -- the component types are looked up once per prefab, on its first item, and reused: every item of a prefab has
--- the same components in the same order. pid -> { pickable, has_quality, kinds, fittable, gene_slot, categories }
--- (kinds: shared.is_fitting; fittable: some component can make the item a fitting; gene_slot: shared.gene_slot;
--- categories: M.category_set's, read by make_record on the type's first listed item).
+-- the same components in the same order. pid -> { pickable, door, has_quality, kinds, fittable, gene_slot,
+-- categories } (door: a Door component, so part of the sub; kinds: shared.is_fitting; fittable: some component can
+-- make the item a fitting; gene_slot: shared.gene_slot; categories: M.category_set's, read by make_record on the
+-- type's first listed item).
 local prefab_cache = {}
 
 local function prefab_flags(item, pid)
@@ -585,6 +708,10 @@ local function prefab_display(pass, item, pid)
     return shown
 end
 
+local function read_condition(item)
+    return M.condition_state(item.ConditionPercentage)
+end
+
 local function make_record(pass, item, id, pid, info, holder)
     local shown = prefab_display(pass, item, pid)
     if info.categories == nil then
@@ -601,6 +728,17 @@ local function make_record(pass, item, id, pid, info, holder)
         return { key, gene, }
     end) or { SBQ.core.UNKNOWN_VARIANT, }
     local variant, gene = read[1], read[2]
+    -- The copy's condition state (Item.ConditionPercentage: an ammo box's or a tank's contents, else its wear).
+    -- Genetic material has none: it is split by taint. One that cannot be read counts as full, logged once.
+    local condition = nil
+    if not info.gene_slot then
+        local ok, state = pcall(read_condition, item)
+        if ok then
+            condition = state
+        else
+            pass.try("Manifest.condition", function() error(state, 0) end)
+        end
+    end
     return {
         id = id,
         pid = pid,
@@ -610,6 +748,7 @@ local function make_record(pass, item, id, pid, info, holder)
         variant = variant,
         variant_label = shared.gene_variant_label(gene, pass.gene_words),
         has_quality = info.has_quality,
+        condition = condition,
         holder = holder,
     }
 end
