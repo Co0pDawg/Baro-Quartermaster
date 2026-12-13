@@ -1,5 +1,5 @@
--- luacheck config for Sell by Quality. Run from the repo root:
---   luacheck SellByQuality/Lua tests/run_tests.lua
+-- luacheck config for Quartermaster. Run from the repo root:
+--   luacheck Quartermaster/Lua tests/run_tests.lua
 -- MoonSharp (the LuaCs interpreter) is close to Lua 5.2. Style: 4-space indents, double quotes.
 std = "lua52"
 -- 140, matching the sibling mod (Proper Cleanup), so log lines and test assertions stay readable.
@@ -24,29 +24,47 @@ local luacs_globals = {
     "Character",
     "Submarine",
     "Timer",
+    -- LuaCs mod settings: ConfigService.TryGetConfig and the setting types' statics (the tablet's hotkey).
+    "ConfigService",
+    "SettingBase",
+    "SettingControl",
 }
 
 -- core.lua is pure logic and must not touch any game globals.
-files["SellByQuality/Lua/core.lua"] = {
+files["Quartermaster/Lua/core.lua"] = {
     globals = {},
     read_globals = {},
 }
 
--- SellByQuality is the mod's one global table (STANDARDS.md: one global named after the mod).
-files["SellByQuality/Lua/store.lua"] = {
-    globals = { "SellByQuality" },
+-- Quartermaster is the mod's one global table (STANDARDS.md: one global named after the mod).
+files["Quartermaster/Lua/store.lua"] = {
+    globals = { "Quartermaster" },
     read_globals = luacs_globals,
 }
 
-files["SellByQuality/Lua/Autorun/init.lua"] = {
-    globals = { "SellByQuality" },
+-- shared.lua, manifest.lua and tablet.lua read the mod's table and the engine globals; only store.lua and
+-- init.lua write the Quartermaster table.
+local reader_globals = { "Quartermaster" }
+for _, name in ipairs(luacs_globals) do
+    reader_globals[#reader_globals + 1] = name
+end
+for _, path in ipairs({ "shared", "manifest", "tablet" }) do
+    files["Quartermaster/Lua/" .. path .. ".lua"] = {
+        read_globals = reader_globals,
+    }
+end
+
+files["Quartermaster/Lua/Autorun/init.lua"] = {
+    globals = { "Quartermaster" },
     read_globals = luacs_globals,
 }
 
--- The test runner defines stubs for the same globals and swaps print to capture log lines.
+-- The test runner defines stubs for the same globals, swaps print to capture log lines, and swaps dofile to
+-- make a feature's file fail to load (init.lua loads each feature with dofile).
 files["tests/run_tests.lua"] = {
     globals = {
-        "SellByQuality",
+        "dofile",
+        "Quartermaster",
         "Hook",
         "Game",
         "CLIENT",
@@ -64,6 +82,9 @@ files["tests/run_tests.lua"] = {
         "Character",
         "Submarine",
         "Timer",
+        "ConfigService",
+        "SettingBase",
+        "SettingControl",
         "print",
     },
 }

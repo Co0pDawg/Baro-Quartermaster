@@ -1,9 +1,10 @@
--- Sell by Quality store glue: LuaCs type/member registration, Harmony patches, store UI quality
+-- Quartermaster store glue: LuaCs type/member registration, Harmony patches, store UI quality
 -- lines, owned-text split display, and sale steering (SP, MP inventory, MP submarine).
--- Loaded by Lua/Autorun/init.lua via dofile; attaches to the SellByQuality table.
+-- Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster table.
 
-local SBQ = SellByQuality
+local SBQ = Quartermaster
 local core = SBQ.core
+local shared = SBQ.shared
 
 local M = {}
 
@@ -26,8 +27,6 @@ local STORE_INFO_CLASS = "Barotrauma.Location+StoreInfo"
 local CAMPAIGN_UI_CLASS = "Barotrauma.CampaignUI"
 local CAMPAIGN_MODE_CLASS = "Barotrauma.CampaignMode"
 local CREW_MANAGER_CLASS = "Barotrauma.CrewManager"
-local HOLDABLE_CLASS = "Barotrauma.Items.Components.Holdable"
-local WIRE_CLASS = "Barotrauma.Items.Components.Wire"
 local CHARACTER_CLASS = "Barotrauma.Character"
 local LAYOUT_GROUP_CLASS = "Barotrauma.GUILayoutGroup"
 local GAME_CLIENT_CLASS = "Barotrauma.Networking.GameClient"
@@ -45,8 +44,11 @@ local registered_patches = {} -- array of { id, class_name, method, param_types,
 local logged_errors = {}
 local active_sale = nil -- set only for the duration of CargoManager.SellItems
 local owned_totals = {} -- prefab_id -> vanilla OwnedItems[prefab].Total
-local owned_high = {} -- prefab_id -> { [q] = count } for q >= 1
+local owned_high = {} -- prefab_id -> { [variant] = count } for every variant but the base (Normal, Clean)
+local owned_labels = {} -- prefab_id -> { [variant] = label } for genetic material's variants
 local owned_scan_valid = false -- true once owned_high matches owned_totals (F9)
+local gene_slots = {} -- prefab_id -> shared.gene_slot (false for an item that is not genetic material)
+local gene_words_cache = nil -- shared.load_gene_words
 local base_owned_text = {} -- prefab_id -> vanilla owned label string (idempotent re-fit)
 local appended_breakdowns = {} -- prefab_id -> { [breakdown] = true } lines this mod added to tooltips
 local quality_labels_cache = nil -- { rich = { [q] = str }, plain = { [q] = str }, short = { [q] = str } }
@@ -59,15 +61,7 @@ local InteractionType = nil
 
 -- Helpers -----------------------------------------------------------------------------------------
 
-local function get_time()
-    if Timer ~= nil and Timer.GetTime ~= nil then
-        local ok, t = pcall(function() return Timer.GetTime() end)
-        if ok and type(t) == "number" then
-            return t
-        end
-    end
-    return os.clock()
-end
+local get_time = shared.get_time
 
 local function log_error_once(context, err)
     local msg = context .. ": " .. (tostring(err):match("^[^\r\n]*") or "")
@@ -83,21 +77,7 @@ local function try(context, fn)
     return nil
 end
 
--- Iterates either a MoonSharp IEnumerable function/userdata iterator or a Lua array table
--- (MoonSharp converts CLR IList to a Lua table, while IEnumerable becomes a callable iterator).
-local function iter_clr(coll)
-    if coll == nil then
-        return function() return nil end
-    end
-    if type(coll) == "table" then
-        local i = 0
-        return function()
-            i = i + 1
-            return coll[i]
-        end
-    end
-    return coll
-end
+local iter_clr = shared.iter_clr
 
 -- Iterates a CLR Dictionary (Lua table in MoonSharp, or iterator of { Key, Value } in stubs).
 local function iter_dict(dict)
@@ -141,31 +121,8 @@ local function tab_to_key(tab)
     return nil
 end
 
-local function make_raw_lstring(s)
-    if RawLString ~= nil then
-        return RawLString(s)
-    end
-    return s
-end
-
-local function make_rich_string(s, is_rich)
-    if RichString ~= nil then
-        local loc = make_raw_lstring(s)
-        if is_rich then
-            return RichString.Rich(loc)
-        end
-        return RichString.Plain(loc)
-    end
-    return s
-end
-
-local function localized_value(loc)
-    if loc == nil then return "" end
-    if type(loc) == "string" then return loc end
-    local ok, val = pcall(function() return loc.Value end)
-    if ok and type(val) == "string" then return val end
-    return tostring(loc)
-end
+local make_raw_lstring = shared.make_raw_lstring
+local make_rich_string = shared.make_rich_string
 
 local function rich_sanitized_value(rs)
     if rs == nil then return "" end
@@ -177,46 +134,12 @@ end
 
 -- Quality labels from the game's localized text (itemname.quality0..3, B2) ------------------------
 
--- Returns the labels and whether every quality resolved from the game's text (no "Q<n>" fallback).
-local function load_quality_labels()
-    local rich_map = {}
-    local plain_map = {}
-    local complete = true
-    for q = 0, 3 do
-        local raw = try("TextManager.Get", function()
-            local tag = "itemname.quality" .. tostring(q)
-            local loc = TextManager.Get(tag)
-            local val = localized_value(loc)
-            if val == "" or val == tag then
-                local empty_loc = LocalizedString ~= nil and LocalizedString.EmptyString or make_raw_lstring("")
-                loc = TextManager.GetWithVariable(tag, "[itemname]", empty_loc)
-                val = localized_value(loc)
-            end
-            if val == tag then
-                return "" -- still unresolved: use the fallback label
-            end
-            return val
-        end) or ""
-        local parsed = core.parse_quality_label(raw, q)
-        if parsed.fallback then
-            complete = false
-        end
-        rich_map[q] = parsed.rich
-        plain_map[q] = parsed.plain
-    end
-    local short_map = core.shorten_quality_labels(plain_map)
-    return {
-        rich = rich_map,
-        plain = plain_map,
-        short = short_map,
-    }, complete
-end
-
 local function get_quality_labels()
     if quality_labels_cache ~= nil then
         return quality_labels_cache
     end
-    local labels, complete = load_quality_labels()
+    -- Returns the labels and whether every quality resolved from the game's text (no "Q<n>" fallback).
+    local labels, complete = shared.load_quality_labels(core, try)
     -- E3: a "Q<n>" fallback is never cached, so the next build tries the game's text again.
     if complete then
         quality_labels_cache = labels
@@ -236,6 +159,51 @@ local function get_quality_label(q)
     return "Q" .. tostring(q)
 end
 
+-- Genetic material's variants (the tablet manifest's: shared.item_variant, shared.gene_variant_label) ----
+
+local function text(tag, fallback)
+    return shared.text(try, tag, fallback)
+end
+
+local function get_gene_words()
+    if gene_words_cache == nil then
+        gene_words_cache = shared.load_gene_words(try, text)
+    end
+    return gene_words_cache
+end
+
+-- shared.gene_slot, looked up once per prefab: LuaUserData.IsTargetType resolves the type on every call, and
+-- every item of a prefab has the same components in the same order. False when the type check fails (logged
+-- once, not cached, so the next item tries again): the item is then split by quality like any other item, so a
+-- broken check never turns every item of the store into "?".
+local function gene_slot_of(item, pid)
+    local slot = gene_slots[pid]
+    if slot ~= nil then return slot end
+    slot = try("Store.gene_slot", function() return shared.gene_slot(item) end)
+    if slot == nil then return false end
+    gene_slots[pid] = slot
+    return slot
+end
+
+-- The item's variant and, for genetic material, its label. A gene whose variant cannot be read is "?"
+-- (core.UNKNOWN_VARIANT), as on the tablet, rather than dropped or failing the store. An item whose gene type
+-- check failed (gene_slot_of) is not known to be a gene, so it is split by quality.
+local function read_variant(item, pid)
+    local slot = pid ~= nil and gene_slot_of(item, pid) or false
+    if not slot then
+        local q = item.Quality
+        return type(q) == "number" and q or 0, nil
+    end
+    local read = try("Store.variant", function()
+        local key, gene = shared.item_variant(item, slot)
+        return { key, shared.gene_variant_label(gene, get_gene_words()), }
+    end)
+    if read == nil then
+        return core.UNKNOWN_VARIANT, core.UNKNOWN_VARIANT
+    end
+    return read[1], read[2]
+end
+
 -- Item extraction helpers -------------------------------------------------------------------------
 
 local function extract_item_records(coll, keep_all)
@@ -252,11 +220,14 @@ local function extract_item_records(coll, keep_all)
                 if type(cond_pct) ~= "number" then cond_pct = 100 end
                 local cond = item.Condition
                 if type(cond) ~= "number" then cond = cond_pct end
+                local variant, variant_label = read_variant(item, pid)
                 return {
                     item = item,
                     id = item.ID or 0,
                     prefab_id = pid,
                     quality = q,
+                    variant = variant,
+                    variant_label = variant_label,
                     condition_pct = cond_pct,
                     condition = cond,
                     removed = item.Removed == true,
@@ -335,49 +306,14 @@ end
 
 -- Owned items quality scan & owned-text split (B6) ------------------------------------------------
 
-local function is_item_and_containers_interactable(item)
-    local cur = item
-    while cur ~= nil do
-        if cur.IsPlayerTeamInteractable ~= true then
-            return false
-        end
-        cur = cur.Container
-    end
-    return true
-end
-
--- Wire.Connections is a Connection[] whose slots may be null. An array reaches Lua as a table through
--- MoonSharp's IList conversion, where a null first slot is a hole that ends an index walk, so every
--- slot is checked, as vanilla's Connections.All(c => c == null) does (Store.cs:2031).
-local function has_any_connection(conns)
-    if type(conns) == "table" then
-        return next(conns) ~= nil
-    end
-    for conn in iter_clr(conns) do
-        if conn ~= nil then
-            return true
-        end
-    end
-    return false
-end
-
+-- Same filter as Store.UpdateOwnedItems (Store.cs:2026-2040): attached and wired items, items in
+-- containers the crew cannot use and character-carried items are not counted (T4).
 local function is_sub_owned_candidate(item)
     if item == nil or item.Removed == true then return false end
-    if (item.Quality or 0) <= 0 then return false end
-    for comp in iter_clr(item.Components) do
-        if comp ~= nil then
-            if LuaUserData.IsTargetType(comp, HOLDABLE_CLASS) then
-                if comp.Attachable == true and comp.Attached == true then
-                    return false
-                end
-            elseif LuaUserData.IsTargetType(comp, WIRE_CLASS) then
-                if has_any_connection(comp.Connections) then
-                    return false
-                end
-            end
-        end
+    if shared.is_fitting(item) then
+        return false
     end
-    if not is_item_and_containers_interactable(item) then
+    if not shared.is_item_and_containers_interactable(item) then
         return false
     end
     local root_owner = item.GetRootInventoryOwner()
@@ -415,6 +351,7 @@ local function refresh_owned_quality_counts(store, force)
     if active_store == nil then
         owned_totals = {}
         owned_high = {}
+        owned_labels = {}
         owned_scan_valid = false
         return
     end
@@ -426,6 +363,7 @@ local function refresh_owned_quality_counts(store, force)
 
     owned_totals = new_totals
     owned_high = {}
+    owned_labels = {}
     owned_scan_valid = false
 
     if next(owned_totals) == nil then
@@ -434,11 +372,21 @@ local function refresh_owned_quality_counts(store, force)
     end
 
     local new_high = {}
-    local seen_ids = {}
-    local function count_high_item(item)
-        if item == nil or item.Removed == true then return end
+    local new_labels = {}
+    -- The item's variant when it is not the base one (above Normal; a tainted or combined gene), else nil.
+    -- A gene combined into another is counted as a copy of its own type, as vanilla's total counts it.
+    local function non_base_variant(item)
+        if item == nil or item.Removed == true then return nil end
         local q = item.Quality or 0
-        if q <= 0 then return end
+        if q > 0 then return q, nil end
+        local pid = prefab_id_of(item.Prefab)
+        if pid == nil or owned_totals[pid] == nil or not gene_slot_of(item, pid) then return nil end
+        local v, label = read_variant(item, pid)
+        if not core.is_above_base(v) then return nil end
+        return v, label
+    end
+    local seen_ids = {}
+    local function count_high_item(item, q, label)
         local id = item.ID
         if id ~= nil and id ~= 0 then
             if seen_ids[id] then return end
@@ -454,6 +402,11 @@ local function refresh_owned_quality_counts(store, force)
             new_high[pid] = by_q
         end
         by_q[q] = (by_q[q] or 0) + 1
+        if label ~= nil then
+            local labels = new_labels[pid] or {}
+            labels[q] = label
+            new_labels[pid] = labels
+        end
     end
 
     -- Submarine items (same filter as Store.UpdateOwnedItems, Store.cs:2026-2040).
@@ -461,8 +414,9 @@ local function refresh_owned_quality_counts(store, force)
         local main_sub = Submarine ~= nil and Submarine.MainSub or nil
         if main_sub == nil then return true end
         for item in iter_clr(main_sub.GetItems(true)) do
-            if is_sub_owned_candidate(item) then
-                count_high_item(item)
+            local q, label = non_base_variant(item)
+            if q ~= nil and is_sub_owned_candidate(item) then
+                count_high_item(item, q, label)
             end
         end
         return true
@@ -482,7 +436,10 @@ local function refresh_owned_quality_counts(store, force)
         for character in iter_clr(crew_manager.GetCharacters()) do
             if character ~= nil and character.Inventory ~= nil then
                 for item in iter_clr(character.Inventory.FindAllItems(nil, true)) do
-                    count_high_item(item)
+                    local q, label = non_base_variant(item)
+                    if q ~= nil then
+                        count_high_item(item, q, label)
+                    end
                 end
             end
         end
@@ -492,6 +449,7 @@ local function refresh_owned_quality_counts(store, force)
     -- E1: the split is valid only when both scans finished; until then rows show vanilla's text.
     if sub_ok and crew_ok then
         owned_high = new_high
+        owned_labels = new_labels
         owned_scan_valid = true
     end
 end
@@ -526,7 +484,7 @@ end
 -- just written by vanilla SetOwnedText; any other tooltip may still carry the line added last time (E4).
 local function update_row_tooltip(item_component, pid, breakdown, fresh)
     if item_component.ToolTip == nil then return end
-    local tip = localized_value(item_component.ToolTip.NestedStr or item_component.ToolTip)
+    local tip = shared.localized_value(item_component.ToolTip.NestedStr or item_component.ToolTip)
     if tip == "" then return end
     local base_tip = fresh and tip or strip_appended_breakdown(pid, tip)
     local new_tip = base_tip
@@ -599,8 +557,15 @@ local function apply_owned_split_to_row(store, item_component, owned_label, fres
         end
     end
 
-    local labels = get_quality_labels()
-    local formatted = core.format_owned_split(base_text, total, high, labels.short, fits_fn)
+    local short_labels = get_quality_labels().short
+    local gene_labels = owned_labels[pid]
+    if gene_labels ~= nil then
+        short_labels = { clean = get_gene_words().clean, }
+        for v, label in pairs(gene_labels) do
+            short_labels[v] = label
+        end
+    end
+    local formatted = core.format_owned_split(base_text, total, high, short_labels, fits_fn)
     if formatted == nil then return end
 
     -- G2: full split, else compact split, else the game's own text (formatted.display), never cut.
@@ -697,16 +662,20 @@ local function handle_quality_step(store, tab_key, store_id, prefab, pid, pi, qu
     return true
 end
 
--- Builds one line per quality inside the already tagged line group.
+-- Builds one line per variant inside the already tagged line group. variant_labels: genetic material's
+-- labels by variant; a quality line uses the game's quality name.
 local function build_quality_lines(store, tab_key, store_id, group_layout, top_w, line_h, pi, pid, qualities,
-    count_by_q, chosen, has_perms)
+    count_by_q, chosen, has_perms, variant_labels)
     local font = GUI.Style.SmallFont or GUI.Style.Font
     local prefab = pi.ItemPrefab
 
     for _, q in ipairs(qualities) do
         local avail_q = count_by_q[q] or 0
         local chosen_q = (chosen and chosen[q]) or 0
-        local rich_label = get_quality_label(q)
+        local rich_label = variant_labels and variant_labels[q]
+        if rich_label == nil then
+            rich_label = type(q) == "number" and get_quality_label(q) or tostring(q)
+        end
 
         local row_rt = GUI.RectTransform(Point(top_w, line_h), group_layout.RectTransform, GUI.Anchor.TopLeft)
         row_rt.IsFixedSize = true
@@ -779,7 +748,8 @@ local function build_quality_lines(store, tab_key, store_id, group_layout, top_w
     end
 end
 
-local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid, count_by_q, chosen, has_perms, base_h)
+local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid, count_by_q, chosen, has_perms, base_h,
+    variant_labels)
     local qualities = core.sorted_qualities(count_by_q)
     local row_base_h = (base_h ~= nil and base_h > 0) and base_h or base_row_height()
     local line_h = quality_line_height()
@@ -802,7 +772,7 @@ local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid
         group_layout.AbsoluteSpacing = spacing
         group_layout.CanBeFocused = false
         build_quality_lines(store, tab_key, store_id, group_layout, top_w, line_h, pi, pid, qualities, count_by_q,
-            chosen, has_perms)
+            chosen, has_perms, variant_labels)
         group_layout.Recalculate()
 
         -- E2: the row grows only once its line group is complete and tagged.
@@ -831,15 +801,16 @@ local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid
     return false
 end
 
--- G1: true when a sellable copy is above Normal, or the completed owned scan found one (E1).
+-- G1: true when a sellable copy is above Normal (or a tainted or combined gene), or the completed owned scan
+-- found one (E1).
 local function owns_above_normal(pid, count_by_q)
     for q, count in pairs(count_by_q) do
-        if q > 0 and count > 0 then return true end
+        if core.is_above_base(q) and count > 0 then return true end
     end
     local high = owned_scan_valid and owned_high[pid] or nil
     if high ~= nil then
         for q, count in pairs(high) do
-            if q > 0 and count > 0 then return true end
+            if core.is_above_base(q) and count > 0 then return true end
         end
     end
     return false
@@ -871,7 +842,7 @@ local function update_row_container(store, tab_key, store_id, container, grouped
                     -- Built, or restored to vanilla size after a failed build: the row changed either way.
                     build_quality_group(
                         store, tab_key, store_id, child, pi, pid,
-                        group.count_by_q, reconciled, has_perms, row_base_h
+                        group.count_by_q, reconciled, has_perms, row_base_h, group.variant_labels
                     )
                     changed = true
                 else
@@ -1014,8 +985,8 @@ end
 local function schedule_window_refresh()
     local epoch = round_epoch
     Timer.Wait(function()
-        -- Nothing after a round end or a Lua reload (init.lua replaces the SellByQuality table).
-        if not active or epoch ~= round_epoch or SellByQuality ~= SBQ or SBQ.store ~= M then return end
+        -- Nothing after a round end or a Lua reload (init.lua replaces the Quartermaster table).
+        if not active or epoch ~= round_epoch or Quartermaster ~= SBQ or SBQ.store ~= M then return end
         try("WindowRefresh", function()
             request_store_refresh(find_campaign_store())
         end)
@@ -1425,7 +1396,7 @@ local function expose_methods(desc, type_name, methods)
 end
 
 local function add_patch(name, class_name, method, param_types, callback, hook_type)
-    local id = "SellByQuality." .. name
+    local id = "Quartermaster." .. name
     local ok, err = pcall(function()
         if param_types ~= nil then
             Hook.Patch(id, class_name, method, param_types, callback, hook_type)
@@ -1452,10 +1423,13 @@ function M.reset_round()
     active_sale = nil
     owned_totals = {}
     owned_high = {}
+    owned_labels = {}
     owned_scan_valid = false
     base_owned_text = {}
     appended_breakdowns = {}
     quality_labels_cache = nil
+    gene_words_cache = nil
+    gene_slots = {}
     pending_removed = {}
     seen_stores = {}
     round_epoch = round_epoch + 1

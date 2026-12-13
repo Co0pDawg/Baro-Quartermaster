@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<infotexts language="English" nowhitespace="false" translatedname="English">
+  <entityname.quartermastertablet>Quartermaster Tablet</entityname.quartermastertablet>
+  <entitydescription.quartermastertablet>Hold it to see every item aboard and on the crew: how many, of which quality, and who or what holds them.</entitydescription.quartermastertablet>
+  <quartermaster.title>Quartermaster</quartermaster.title>
+  <quartermaster.loose>Loose in [room]</quartermaster.loose>
+  <quartermaster.outside>Outside</quartermaster.outside>
+  <quartermaster.unnamedroom>Unnamed room</quartermaster.unnamedroom>
+  <quartermaster.empty>Nothing found.</quartermaster.empty>
+  <quartermaster.scanning>Counting...</quartermaster.scanning>
+  <quartermaster.failed>Could not count the items. See the console (F3).</quartermaster.failed>
+  <quartermaster.partial>[count] items could not be read, so totals may be short.</quartermaster.partial>
+  <quartermaster.dead>[name] (dead)</quartermaster.dead>
+  <quartermaster.clean>Clean</quartermaster.clean>
+  <quartermaster.genecombined>[state] + [gene]</quartermaster.genecombined>
+  <quartermaster.condempty>empty</quartermaster.condempty>
+  <quartermaster.condlow>low</quartermaster.condlow>
+  <quartermaster.condpartial>partial</quartermaster.condpartial>
+  <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
+  <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without the tablet.</Quartermaster.HotkeyEnabled.Description>
+  <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window at any time during a round, without holding the tablet. The tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>
+  <Quartermaster.HotkeyEnabled.DisplayCategory>Quartermaster</Quartermaster.HotkeyEnabled.DisplayCategory>
+  <Quartermaster.Hotkey.DisplayName>Manifest hotkey</Quartermaster.Hotkey.DisplayName>
+  <Quartermaster.Hotkey.Description>The key that opens and closes the Quartermaster window.</Quartermaster.Hotkey.Description>
+  <Quartermaster.Hotkey.Tooltip>Opens and closes the Quartermaster window when the hotkey setting is on. It does nothing while you type in the chat, the console or a text box.</Quartermaster.Hotkey.Tooltip>
+  <Quartermaster.Hotkey.DisplayCategory>Quartermaster</Quartermaster.Hotkey.DisplayCategory>
+</infotexts>

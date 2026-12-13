@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quartermaster's mod settings, loaded by Lua For Barotrauma through ModConfig.xml. Names and texts:
+     Texts/English.xml (Quartermaster.<Name>.DisplayName, .Description, .Tooltip, .DisplayCategory). -->
+<Configuration>
+  <Settings>
+    <Setting Name="HotkeyEnabled" Type="bool" Value="false" />
+    <Setting Name="Hotkey" Type="control" Value="F5" />
+  </Settings>
+</Configuration>
