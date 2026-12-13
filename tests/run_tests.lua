@@ -906,6 +906,10 @@ local function new_env(opts)
             Name = id,
             CanBeSold = true,
             AllowSellingWhenBroken = allow_broken == true,
+            -- ItemPrefab.Category, a [Flags] MapEntityCategory that reaches Lua as its number (MoonSharp's
+            -- ClrToScriptConversions.ObjectToDynValue; LuaCs registers no enum): Misc (0x8000), the game's
+            -- default for an item that names none (ItemPrefab.cs:1028-1029).
+            Category = 0x8000,
             _price = sell_price or 100,
         }
         function p.GetPriceInfo(_store_info)
@@ -3964,27 +3968,32 @@ end
 
 -- A ship with the owner's mockup data: 7 revolvers (3 Masterwork, 2 Good, 2 Normal) held by the captain, the
 -- security officer and the armory cabinet, plus nested ammo, a toolbox, wires and the exclusions of AC5.
+local QM_CAT = { Machine = 0x4, Medical = 0x8, Weapon = 0x10, Diving = 0x20, Equipment = 0x40, Fuel = 0x80,
+    Electrical = 0x100, Material = 0x400, Alien = 0x800, Wrecked = 0x1000, Misc = 0x8000, }
+
 local function qm_world(env)
-    local function prefab(id, name)
+    local function prefab(id, name, category)
         local p = env.new_prefab(id, 100)
         p.Name = RawLString(name)
         p.InventoryIcon = { _clr_type = "Barotrauma.Sprite", id = id, }
+        if category ~= nil then p.Category = category end
         return p
     end
+    -- Categories as the vanilla XML gives them (weapons.xml, tools.xml, signalitems.xml, alienitems.xml).
     local P = {
-        revolver = prefab("revolver", "Revolver"),
-        round = prefab("revolverround", "Revolver Round"),
-        knife = prefab("divingknife", "Diving Knife"),
-        wire = prefab("wire", "Wire"),
-        welder = prefab("weldingtool", "Welding Tool"),
-        toolbox = prefab("toolbox", "Toolbox"),
+        revolver = prefab("revolver", "Revolver", QM_CAT.Weapon),
+        round = prefab("revolverround", "Revolver Round", QM_CAT.Weapon),
+        knife = prefab("divingknife", "Diving Knife", QM_CAT.Weapon),
+        wire = prefab("wire", "Wire", QM_CAT.Electrical),
+        welder = prefab("weldingtool", "Welding Tool", QM_CAT.Equipment),
+        toolbox = prefab("toolbox", "Toolbox", QM_CAT.Equipment),
         cabinet = prefab("securecabinet", "Armory cabinet"),
-        tablet = prefab("quartermastertablet", "Quartermaster Tablet"),
-        andcomp = prefab("andcomponent", "AND Component"),
-        magazine = prefab("smgmagazine", "SMG Magazine"),
-        smground = prefab("smground", "SMG Round"),
-        circuitbox = prefab("circuitbox", "Circuit Box"),
-        vat = prefab("alienstoragevat", "Storage Vat"),
+        tablet = prefab("quartermastertablet", "Quartermaster Tablet", QM_CAT.Equipment),
+        andcomp = prefab("andcomponent", "AND Component", QM_CAT.Electrical),
+        magazine = prefab("smgmagazine", "SMG Magazine", QM_CAT.Weapon),
+        smground = prefab("smground", "SMG Round", QM_CAT.Weapon),
+        circuitbox = prefab("circuitbox", "Circuit Box", QM_CAT.Electrical),
+        vat = prefab("alienstoragevat", "Storage Vat", QM_CAT.Alien),
     }
     -- Components as the vanilla XML gives them (weapons.xml, tools.xml, signalitems.xml).
     local function pickable() return { _clr_type = QM_COMP .. "Pickable", } end
@@ -4006,7 +4015,7 @@ local function qm_world(env)
         cargo = { _clr_type = "Barotrauma.Hull", ID = 7002, DisplayName = RawLString("Cargo bay"), },
         engine = { _clr_type = "Barotrauma.Hull", ID = 7003, DisplayName = RawLString("Engine room"), },
     }
-    local W = { P = P, hulls = hulls, sub_items = {}, crew = {}, sub_scans = 0, }
+    local W = { P = P, hulls = hulls, sub_items = {}, crew = {}, sub_scans = 0, prefab = prefab, }
     local function item(p, comps, opts_i)
         opts_i = opts_i or {}
         local it = env.new_item(p, { quality = opts_i.quality or 0, components = comps, container = opts_i.container,
@@ -5044,7 +5053,7 @@ run_test("QM17 hotkey: off by default; when on it opens and closes the window wi
     qm_think(env)
     eq("QM17 on, not pressed: no window", (Quartermaster.tablet.get_hotkey_view()), nil)
     eq("QM17 on, not pressed: no scan", W.sub_scans, 0)
-    -- Typing in the chat, the console or a text box: the key is a letter, not the hotkey.
+    -- Typing in the chat, the console or a text box: the press belongs to the typing, not the hotkey.
     GUI.KeyboardDispatcher.Subscriber = { _clr_type = "Barotrauma.GUITextBox", }
     qm_press(env)
     eq("QM17 typing: no window", (Quartermaster.tablet.get_hotkey_view()), nil)
@@ -5066,7 +5075,7 @@ run_test("QM17 hotkey: off by default; when on it opens and closes the window wi
     check("QM17 drawn while open", qm_shown(env, view.frame))
     eq("QM17 rows", qm_row_text(view, "revolver", "qm_total"), "7")
     eq("QM17 one scan", W.sub_scans, 1)
-    -- Typing the hotkey's letter in its own search box types it.
+    -- A press while its own search box takes typing leaves the window open.
     GUI.KeyboardDispatcher.Subscriber = view.search
     qm_press(env)
     eq("QM17 typing in the search box keeps it open", qm_hotkey_open(), true)
@@ -5223,12 +5232,17 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     eq("QM20 one settings file", #configs, 1)
     eq("QM20 the settings file", configs[1], "Config/Settings.xml")
     local settings = strip_comments(read(mod_dir .. "/" .. configs[1]))
-    local declared = {}
+    local declared, values = {}, {}
     for name, kind, value in settings:gmatch('<Setting Name="([^"]+)" Type="([^"]+)" Value="([^"]*)"') do
         declared[#declared + 1] = name .. ":" .. kind .. "=" .. value
+        values[name] = value
     end
-    eq("QM20 the hotkey settings: off by default, key J", table.concat(declared, ","),
-        "HotkeyEnabled:bool=false,Hotkey:control=J")
+    eq("QM20 the hotkey settings: off by default, key F5", table.concat(declared, ","),
+        "HotkeyEnabled:bool=false,Hotkey:control=F5")
+    -- LuaCs reads the Value attribute with XMLExtensions.GetAttributeKeyOrMouse, which takes a Keys name
+    -- (Enum.TryParse<Keys>, ignoring case): "F5" is Keys.F5.
+    eq("QM20 the hotkey's default key, read from Config/Settings.xml", values.Hotkey, "F5")
+    eq("QM20 the hotkey is off by default, read from Config/Settings.xml", values.HotkeyEnabled, "false")
     local english = read(mod_dir .. "/Texts/English.xml")
     for _, name in ipairs({ "HotkeyEnabled", "Hotkey", }) do
         for _, field in ipairs({ "DisplayName", "Description", "Tooltip", "DisplayCategory", }) do
@@ -5921,6 +5935,352 @@ run_test("QM40 doors, hatches and duct blocks are part of the sub, not stock (Do
     qm_think(env)
     local view = Quartermaster.tablet.get_views()[W.tablet.ID]
     eq("QM40 only the stock is listed", qm_row_pids(view), QM_ALL_ROWS)
+end)
+
+-- Category buttons ---------------------------------------------------------------------------------
+
+local QM_CAT_ORDER = { "All", "Machine", "Medical", "Weapon", "Diving", "Equipment", "Fuel", "Electrical", "Material",
+    "Alien", "Misc", }
+
+local function qm_cat(view, name)
+    return qm_find(view.category_column, "qm_cat:" .. name)
+end
+
+-- The names of the category buttons that are enabled, and of the selected one(s), in the column's order.
+local function qm_cat_states(view)
+    local enabled, selected = {}, {}
+    for _, name in ipairs(QM_CAT_ORDER) do
+        local button = qm_cat(view, name)
+        if button.Enabled then enabled[#enabled + 1] = name end
+        if button.Selected then selected[#selected + 1] = name end
+    end
+    return table.concat(enabled, ","), table.concat(selected, ",")
+end
+
+-- Clicks a category button and runs one frame (the redraw follows in the think hook).
+local function qm_click_cat(env, view, name)
+    eq("QM category click returns true (" .. name .. ")", qm_cat(view, name).OnClicked(), true)
+    qm_frame(env)
+end
+
+local QM_WEAPON_ROWS = "divingknife,revolver,revolverround,smgmagazine"
+local QM_EQUIPMENT_ROWS = "quartermastertablet,toolbox,weldingtool"
+
+run_test("QM41 categories: a prefab's flags read as numbers, two flags both count, none or Wrecked only under All", function()
+    local manifest = load_manifest_pure()
+    local function names(set)
+        local out = {}
+        for _, c in ipairs(manifest.CATEGORIES) do
+            if set[c.flag] then out[#out + 1] = c.name end
+        end
+        return table.concat(out, ",")
+    end
+    local order = {}
+    for _, c in ipairs(manifest.CATEGORIES) do order[#order + 1] = c.name end
+    eq("QM41 the store's order after All", "All," .. table.concat(order, ","), table.concat(QM_CAT_ORDER, ","))
+    for _, c in ipairs(manifest.CATEGORIES) do
+        eq("QM41 flag of " .. c.name .. " (MapEntityCategory.cs)", c.flag, QM_CAT[c.name])
+    end
+    -- Real combinations from the vanilla XML: a diving mask is Diving,Equipment; Equipment,Medical,Weapon.
+    eq("QM41 Diving|Equipment", names(manifest.category_set(QM_CAT.Diving + QM_CAT.Equipment)), "Diving,Equipment")
+    eq("QM41 Equipment|Weapon", names(manifest.category_set(80)), "Weapon,Equipment")
+    eq("QM41 Equipment|Medical|Weapon", names(manifest.category_set(0x8 + 0x10 + 0x40)), "Medical,Weapon,Equipment")
+    eq("QM41 Misc, the highest flag", names(manifest.category_set(QM_CAT.Misc)), "Misc")
+    eq("QM41 None", names(manifest.category_set(0)), "")
+    eq("QM41 Wrecked only: no button", names(manifest.category_set(QM_CAT.Wrecked)), "")
+    eq("QM41 Wrecked|Alien", names(manifest.category_set(QM_CAT.Wrecked + QM_CAT.Alien)), "Alien")
+    local ok = pcall(manifest.category_set, "Weapon")
+    eq("QM41 a category that is not a number raises", ok, false)
+
+    local loose = { key = "h:1", kind = "loose", name = "", room = "Cargo bay", }
+    local function rec(pid, cats)
+        return { pid = pid, name = pid, quality = 0, categories = manifest.category_set(cats), holder = loose, }
+    end
+    local job = manifest.new_finish({ rec("divingmask", QM_CAT.Diving + QM_CAT.Equipment), rec("divingmask", 96),
+        rec("revolver", QM_CAT.Weapon), rec("thing", 0), { pid = "old", name = "old", holder = loose, }, })
+    while not job.done do manifest.finish_step(job, math.huge) end
+    eq("QM41 rows (one per type)", #job.rows, 4)
+    eq("QM41 rows per category: a type with two counts under both, once each", job.category_rows[QM_CAT.Diving], 1)
+    eq("QM41 rows per category: Equipment", job.category_rows[QM_CAT.Equipment], 1)
+    eq("QM41 rows per category: Weapon", job.category_rows[QM_CAT.Weapon], 1)
+    eq("QM41 rows per category: nothing else", job.category_rows[QM_CAT.Misc], nil)
+    local by_pid = {}
+    for _, row in ipairs(job.rows) do by_pid[row.pid] = row end
+    eq("QM41 a type with two categories under the first", manifest.matches_category(by_pid.divingmask, QM_CAT.Diving), true)
+    eq("QM41 and under the second", manifest.matches_category(by_pid.divingmask, QM_CAT.Equipment), true)
+    eq("QM41 not under another", manifest.matches_category(by_pid.divingmask, QM_CAT.Weapon), false)
+    eq("QM41 a type with none: not under a category", manifest.matches_category(by_pid.thing, QM_CAT.Misc), false)
+    eq("QM41 a record without categories: not under a category", manifest.matches_category(by_pid.old, QM_CAT.Misc), false)
+    eq("QM41 every row under All", manifest.matches_category(by_pid.thing, nil), true)
+end)
+
+run_test("QM42 category buttons: the store's styles, order and tooltips; a category lists its types; again or All shows all",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.localized_table["MapEntityCategory.Weapon"] = "Weapons (from the game)"
+    env.load_mod()
+    local W = qm_world(env)
+    -- A diving mask is Diving and Equipment; a thing with no category and a wrecked one show only under All.
+    W.item(W.prefab("divingmask", "Diving Mask", QM_CAT.Diving + QM_CAT.Equipment), { { _clr_type = QM_COMP .. "Wearable",
+        _clr_bases = { [QM_COMP .. "Pickable"] = true, }, }, }, { hull = W.hulls.cargo, })
+    W.item(W.prefab("oddity", "Oddity", 0), { { _clr_type = QM_COMP .. "Pickable", }, }, { hull = W.hulls.cargo, })
+    W.item(W.prefab("wreckeditem", "Wrecked Thing", QM_CAT.Wrecked), { { _clr_type = QM_COMP .. "Pickable", }, },
+        { hull = W.hulls.cargo, })
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    local column = view.category_column
+    local got, styles = {}, {}
+    for _, c in ipairs(column._children) do
+        got[#got + 1] = c.UserData
+        styles[#styles + 1] = c.Style
+    end
+    local want, want_styles = {}, {}
+    for _, name in ipairs(QM_CAT_ORDER) do
+        want[#want + 1] = "qm_cat:" .. name
+        want_styles[#want_styles + 1] = "CategoryButton." .. name
+    end
+    eq("QM42 eleven buttons in the store's order", table.concat(got, ","), table.concat(want, ","))
+    eq("QM42 the store's button styles", table.concat(styles, ","), table.concat(want_styles, ","))
+    eq("QM42 a tooltip from the game's text", qm_cat(view, "Weapon").ToolTip.SanitizedValue, "Weapons (from the game)")
+    eq("QM42 a tooltip whose text is missing falls back to the name", qm_cat(view, "Machine").ToolTip.SanitizedValue,
+        "Machine")
+    local list = view.list
+    check("QM42 the column is left of the list, in one row with it",
+        column.Parent ~= nil and column.Parent == list.Parent and column.Parent._children[1] == column
+        and column.Parent.IsHorizontal == true)
+    local all_rows = "andcomponent,circuitbox,divingknife,divingmask,oddity,quartermastertablet,revolver,revolverround,"
+        .. "smgmagazine,toolbox,weldingtool,wire,wreckeditem"
+    eq("QM42 All at first", qm_row_pids(view), all_rows)
+    local _, selected = qm_cat_states(view)
+    eq("QM42 All highlighted at first", selected, "All")
+
+    qm_click_cat(env, view, "Weapon")
+    eq("QM42 Weapon lists the weapons", qm_row_pids(view), QM_WEAPON_ROWS)
+    _, selected = qm_cat_states(view)
+    eq("QM42 Weapon highlighted", selected, "Weapon")
+    qm_click_cat(env, view, "Equipment")
+    eq("QM42 Equipment: the diving mask is listed under both of its categories", qm_row_pids(view),
+        "divingmask,quartermastertablet,toolbox,weldingtool")
+    qm_click_cat(env, view, "Diving")
+    eq("QM42 Diving: the diving mask", qm_row_pids(view), "divingmask")
+    qm_click_cat(env, view, "Diving")
+    eq("QM42 the selected button again shows everything", qm_row_pids(view), all_rows)
+    _, selected = qm_cat_states(view)
+    eq("QM42 and highlights All", selected, "All")
+    qm_click_cat(env, view, "Electrical")
+    eq("QM42 Electrical", qm_row_pids(view), "andcomponent,circuitbox,wire")
+    qm_click_cat(env, view, "All")
+    eq("QM42 All shows everything", qm_row_pids(view), all_rows)
+    _, selected = qm_cat_states(view)
+    eq("QM42 All highlighted again", selected, "All")
+    eq("QM42 no error logged", #env.logs, 2)
+end)
+
+run_test("QM43 picking a category clears the search; typing clears the category; clearing the box from code keeps the pick",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    view.search.Text = "rev"
+    qm_frame(env)
+    eq("QM43 the search", qm_row_pids(view), "revolver,revolverround")
+    qm_click_cat(env, view, "Equipment")
+    eq("QM43 picking a category clears the search box", view.search.Text, "")
+    qm_frame(env)
+    qm_frame(env)
+    local _, selected = qm_cat_states(view)
+    eq("QM43 the cleared box does not undo the pick", selected, "Equipment")
+    eq("QM43 the category's rows", qm_row_pids(view), QM_EQUIPMENT_ROWS)
+    -- Typing searches everything: the knife is a weapon, not equipment.
+    view.search.Text = "kn"
+    qm_frame(env)
+    _, selected = qm_cat_states(view)
+    eq("QM43 typing clears the category", selected, "All")
+    eq("QM43 the search covers everything", qm_row_pids(view), "divingknife")
+    -- All does not clear the search (the store clears it only for a category).
+    qm_click_cat(env, view, "All")
+    eq("QM43 All keeps the search text", view.search.Text, "kn")
+    eq("QM43 All keeps the search", qm_row_pids(view), "divingknife")
+    -- Deleting the search text is typing too.
+    qm_click_cat(env, view, "Weapon")
+    view.search.Text = "x"
+    qm_frame(env)
+    view.search.Text = ""
+    qm_frame(env)
+    _, selected = qm_cat_states(view)
+    eq("QM43 typing then clearing leaves All", selected, "All")
+    eq("QM43 every row", qm_row_pids(view), QM_ALL_ROWS)
+end)
+
+run_test("QM44 an empty category's button is disabled, kept current; the selected one stays clickable and says nothing found",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local tablet = Quartermaster.tablet
+    qm_frame(env)
+    local view = tablet.get_views()[W.tablet.ID]
+    local enabled = qm_cat_states(view)
+    eq("QM44 while counting, nothing is listed: every category disabled", enabled, "All")
+    while tablet.is_scanning() do qm_frame(env) end
+    qm_frame(env)
+    enabled = qm_cat_states(view)
+    eq("QM44 the categories with rows", enabled, "All,Weapon,Equipment,Electrical")
+    -- A fuel rod is added to the sub: Fuel comes on with the next count.
+    local fuel = W.item(W.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel), { { _clr_type = QM_COMP .. "Pickable", }, },
+        { hull = W.hulls.engine, })
+    env.advance(env.now + tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    enabled = qm_cat_states(view)
+    eq("QM44 Fuel enabled once a fuel rod is listed", enabled, "All,Weapon,Equipment,Fuel,Electrical")
+    qm_click_cat(env, view, "Fuel")
+    eq("QM44 Fuel lists the rod", qm_row_pids(view), "fuelrod")
+    -- The rod is used up while Fuel is selected.
+    fuel.Removed = true
+    env.advance(env.now + tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    local selected
+    enabled, selected = qm_cat_states(view)
+    eq("QM44 the selected category stays clickable when it empties", enabled, "All,Weapon,Equipment,Fuel,Electrical")
+    eq("QM44 and stays selected", selected, "Fuel")
+    check("QM44 the list says nothing found", qm_find(view.list.Content, "qm_empty") ~= nil)
+    eq("QM44 no row", qm_row_pids(view), "")
+    qm_click_cat(env, view, "All")
+    enabled = qm_cat_states(view)
+    eq("QM44 once another is picked the empty one is disabled", enabled, "All,Weapon,Equipment,Electrical")
+    eq("QM44 every row again", qm_row_pids(view), QM_ALL_ROWS)
+end)
+
+run_test("QM45 a category change scrolls to the top and keeps expanded rows; the same one again does not scroll", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    view.list.BarScroll = 0.6
+    qm_click_cat(env, view, "Weapon")
+    eq("QM45 scrolled to the top", view.list.BarScroll, 0)
+    eq("QM45 the expanded row stays expanded", #qm_holder_texts(view, "revolver"), 3)
+    view.list.BarScroll = 0.4
+    qm_click_cat(env, view, "Weapon")
+    eq("QM45 back to All: a change, so to the top", view.list.BarScroll, 0)
+    eq("QM45 still expanded", #qm_holder_texts(view, "revolver"), 3)
+    view.list.BarScroll = 0.5
+    qm_click_cat(env, view, "All")
+    eq("QM45 All while All shows: no change, the scroll stays", view.list.BarScroll, 0.5)
+end)
+
+run_test("QM46 the category filter goes through the budgeted walk; a type's category is read once; one that throws is "
+    .. "logged once and listed under All", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = qm_world(env)
+    -- Reads of the revolver's Category, and a prefab whose Category getter throws.
+    local reads = 0
+    local revolver = W.P.revolver
+    local cat = rawget(revolver, "Category")
+    revolver.Category = nil
+    setmetatable(revolver, { __index = function(_, key)
+        if key == "Category" then reads = reads + 1 return cat end
+        return nil
+    end, })
+    local broken = W.prefab("brokenthing", "Broken Thing")
+    broken.Category = nil
+    setmetatable(broken, { __index = function(_, key)
+        if key == "Category" then error("simulated category failure") end
+        return nil
+    end, })
+    W.item(broken, { { _clr_type = QM_COMP .. "Pickable", }, }, { hull = W.hulls.cargo, })
+    W.item(broken, { { _clr_type = QM_COMP .. "Pickable", }, }, { hull = W.hulls.cargo, })
+    qm_think(env)
+    qm_frame(env)
+    env.advance(env.now + tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    qm_frame(env)
+    eq("QM46 two passes read the revolver's category once", reads, 1)
+    local view = tablet.get_views()[W.tablet.ID]
+    eq("QM46 the item whose category throws is still listed", qm_row_text(view, "brokenthing", "qm_total"), "2")
+    local errors = {}
+    for _, line in ipairs(env.logs) do
+        if line:find("tablet error", 1, true) then errors[#errors + 1] = line end
+    end
+    eq("QM46 logged once", #errors, 1)
+    check("QM46 with its context", (errors[1] or ""):find("Manifest.category", 1, true) ~= nil, errors[1])
+    qm_click_cat(env, view, "Misc")
+    eq("QM46 and not under a category", qm_row_pids(view), "")
+    qm_click_cat(env, view, "All")
+    check("QM46 but under All", qm_row_pids(view):find("brokenthing", 1, true) ~= nil)
+
+    -- A category change redraws through the walk: at most WALK_PER_FRAME rows tested a frame, none in the click.
+    tablet.WALK_PER_FRAME = 3
+    local real_cat = tablet.manifest.matches_category
+    local tested = 0
+    tablet.manifest.matches_category = function(...)
+        tested = tested + 1
+        return real_cat(...)
+    end
+    qm_cat(view, "Weapon").OnClicked()
+    eq("QM46 the click itself tests no row", tested, 0)
+    local frames, most = 0, 0
+    repeat
+        tested = 0
+        qm_frame(env)
+        frames = frames + 1
+        if tested > most then most = tested end
+    until not view.dirty or frames > 100
+    tablet.manifest.matches_category = real_cat
+    eq("QM46 no frame tests more rows than the walk budget", most, 3)
+    check("QM46 so the redraw spans frames", frames > 1, tostring(frames))
+    eq("QM46 the weapons", qm_row_pids(view), QM_WEAPON_ROWS)
+end)
+
+run_test("QM47 all eleven category buttons fit the window at 1280x720, 1920x1080 and 2560x1440, square", function()
+    for _, res in ipairs({ { 1280, 720, }, { 1920, 1080, }, { 2560, 1440, }, }) do
+        local label = "QM47 " .. res[1] .. "x" .. res[2]
+        local env = new_env({ multiplayer = false, })
+        env.canvas.NonScaledSize = { X = res[1], Y = res[2], }
+        env.load_mod()
+        local W = qm_world(env)
+        W.put_away(W.captain)
+        env.settings.HotkeyEnabled.Value = true
+        qm_press(env)
+        qm_think(env)
+        local view = Quartermaster.tablet.get_hotkey_view()
+        local frame, column = view.frame, view.category_column
+        eq(label .. " the window's height", frame.Rect.Height, math.floor(res[2] * 0.55))
+        local total, side = 0, nil
+        for i, c in ipairs(column._children) do
+            local size = c.RectTransform.NonScaledSize
+            eq(label .. " button " .. i .. " is square", size.X, size.Y)
+            side = side or size.X
+            eq(label .. " button " .. i .. " the same size", size.X, side)
+            total = total + size.Y
+        end
+        eq(label .. " eleven buttons", #column._children, 11)
+        total = total + Quartermaster.tablet.CATEGORY_SPACING * 10
+        check(label .. " they fit the column's height", total <= column.Rect.Height,
+            total .. " > " .. column.Rect.Height)
+        check(label .. " and its width", side <= column.Rect.Width, side .. " > " .. column.Rect.Width)
+        check(label .. " the column fits the window", column.Rect.Height <= frame.Rect.Height
+            and column.Rect.Width < frame.Rect.Width)
+        check(label .. " big enough to see the icon", side >= 20, tostring(side))
+    end
+    -- A new size (the list's width changes with the window) sizes the buttons again.
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    view.category_column.Rect = { Width = 40, Height = 200, }
+    view.list.Content.Rect = { Width = 300, Height = 200, }
+    view.search.Text = " " -- a redraw, which finds the new width
+    qm_frame(env)
+    local size = qm_cat(view, "Misc").RectTransform.NonScaledSize
+    eq("QM47 a new size: buttons sized again to fit the column", size.X .. "x" .. size.Y, "16x16")
 end)
 
 -- Summary -----------------------------------------------------------------------------------------

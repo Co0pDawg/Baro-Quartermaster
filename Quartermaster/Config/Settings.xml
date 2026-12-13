@@ -4,6 +4,6 @@
 <Configuration>
   <Settings>
     <Setting Name="HotkeyEnabled" Type="bool" Value="false" />
-    <Setting Name="Hotkey" Type="control" Value="J" />
+    <Setting Name="Hotkey" Type="control" Value="F5" />
   </Settings>
 </Configuration>

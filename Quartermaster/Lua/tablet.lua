@@ -38,6 +38,10 @@ M.WINDOW_PATCH_ID = "Quartermaster.tablet.window"
 M.HOTKEY_ENABLED_SETTING = "HotkeyEnabled"
 M.HOTKEY_SETTING = "Hotkey"
 M.WINDOW_SIZE = { 0.4, 0.55, } -- the tablet's own GuiFrame (relativesize in Items/quartermastertablet.xml)
+-- The category buttons' column, left of the list: its share of the width, and the pixels between buttons. The
+-- buttons are square, as wide as the column unless all of them would then not fit its height.
+M.CATEGORY_COLUMN_WIDTH = 0.06
+M.CATEGORY_SPACING = 2
 -- Wall clock for the frame times in the console line: MoonSharp's os.clock reads DateTime.UtcNow.
 M.clock = os.clock
 
@@ -57,6 +61,7 @@ local hotkey = nil -- { enabled = ISettingBase<bool>, key = ISettingControl } wh
 local window_patched = false
 local rows = nil -- last complete manifest (array of rows), nil before the first complete scan
 local rows_skipped = 0 -- items that threw and were left out of rows
+local row_categories = nil -- { [category flag] = rows with it } for rows (manifest.new_finish's category_rows)
 local rows_version = 0 -- bumped whenever rows (or rows_skipped, or count_failed) change
 local count_failed = false -- the last pass failed and there is no manifest yet
 local last_scan = nil -- when the last pass ended
@@ -204,6 +209,7 @@ local function end_pass(now)
     local job = done.finish
     if rows == nil or job.changed or done.skipped ~= rows_skipped then
         rows = job.rows
+        row_categories = job.category_rows
         rows_skipped = done.skipped
         count_failed = false
         rows_version = rows_version + 1
@@ -276,6 +282,66 @@ local function toggle_row(view, pid)
     render(view)
 end
 
+-- Highlights the selected category's button (All's when none is) and disables each category with no row
+-- listed, except the selected one, which stays clickable when its category empties. Eleven buttons, no rows read.
+local function update_category_buttons(view)
+    for _, cb in ipairs(view.category_buttons) do
+        local selected = cb.flag == view.category
+        cb.button.Selected = selected
+        if cb.flag ~= nil then
+            cb.button.Enabled = selected or (rows ~= nil and (row_categories[cb.flag] or 0) > 0)
+        end
+    end
+end
+
+-- A category button clicked, as the store's (Store.cs:853-866): the selected one again shows everything; a
+-- category clears the search box (and view.query with it, so tick does not take the cleared box for typing);
+-- a change scrolls to the top. The redraw follows in tick (view.rendered_category).
+local function pick_category(view, flag)
+    local category = flag
+    if flag == view.category then category = nil end
+    if category ~= nil then
+        view.search.Text = ""
+        view.query = ""
+    end
+    if category ~= view.category then
+        view.list.BarScroll = 0
+    end
+    view.category = category
+    update_category_buttons(view)
+end
+
+-- The side of a category button: the column's width, or less so that every button fits its height.
+local function category_side(view)
+    local rect = view.category_column.Rect
+    local n = #manifest.CATEGORIES + 1
+    local fit = math.floor((rect.Height - M.CATEGORY_SPACING * (n - 1)) / n)
+    return math.max(1, math.min(rect.Width, fit))
+end
+
+-- The column of category buttons (styles CategoryButton.<name>, tooltips MapEntityCategory.<name>): All, then
+-- manifest.CATEGORIES.
+local function add_category_buttons(view)
+    view.category_buttons = {}
+    local side = category_side(view)
+    local function add(flag, name)
+        local button = GUI.Button(GUI.RectTransform(Point(side, side), view.category_column.RectTransform),
+            make_raw_lstring(""), GUI.Alignment.Center, "CategoryButton." .. name)
+        button.UserData = "qm_cat:" .. name
+        button.ToolTip = make_rich_string(text("MapEntityCategory." .. name, name), false)
+        button.OnClicked = function()
+            try("category.OnClicked", function() pick_category(view, flag) end)
+            return true
+        end
+        view.category_buttons[#view.category_buttons + 1] = { flag = flag, button = button, }
+    end
+    add(nil, "All")
+    for _, c in ipairs(manifest.CATEGORIES) do
+        add(c.flag, c.name)
+    end
+    view.category_column.Recalculate()
+end
+
 local function make_search_box(rect)
     if GUI.CreateFilterBox ~= nil then
         local ok, box = pcall(function() return GUI.CreateFilterBox(rect) end)
@@ -285,10 +351,11 @@ local function make_search_box(rect)
 end
 
 -- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, query, expanded = { [pid] },
+-- category (the selected category's flag, nil for All), category_column, category_buttons = { { flag, button } },
 -- closed, is_hotkey, entries = { [pid] = cached row }, placeholders = { [tag] = block }, note (the partial-count
 -- note's block), layout (what the list holds, in order), layout_full (the layout came from a finished walk and
 -- shows rows), width, walk (the redraw in progress), dirty (a redraw is left to finish), rendered_version,
--- rendered_query, rendered_state (what the redraw in progress, or the last one, was for) }.
+-- rendered_query, rendered_state, rendered_category (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
     local texts = get_texts()
@@ -297,6 +364,7 @@ local function build_view(item, frame)
         frame = frame,
         query = "",
         expanded = {},
+        category = nil,
         closed = false,
         is_hotkey = false,
         entries = {},
@@ -310,6 +378,7 @@ local function build_view(item, frame)
         rendered_version = nil,
         rendered_query = nil,
         rendered_state = nil,
+        rendered_category = nil,
     }
 
     local root = GUI.LayoutGroup(GUI.RectTransform(Vector2(0.92, 0.9), frame.RectTransform, GUI.Anchor.Center), false)
@@ -345,11 +414,24 @@ local function build_view(item, frame)
     search.UserData = "qm_search"
     view.search = search
 
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.85), root.RectTransform))
+    -- The category buttons' column left of the list, as in the store.
+    local body = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.85), root.RectTransform), true)
+    body.RelativeSpacing = 0.015
+    body.Stretch = true
+    local column = GUI.LayoutGroup(GUI.RectTransform(Vector2(M.CATEGORY_COLUMN_WIDTH, 1.0), body.RectTransform), false,
+        GUI.Anchor.TopCenter)
+    column.AbsoluteSpacing = M.CATEGORY_SPACING
+    column.UserData = "qm_categories"
+    view.category_column = column
+
+    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0 - M.CATEGORY_COLUMN_WIDTH, 1.0), body.RectTransform))
     list.UserData = "qm_list"
     view.list = list
 
     root.Recalculate()
+    body.Recalculate()
+    -- Sized from the column once the layout has its height.
+    add_category_buttons(view)
     frame.Visible = true
     return view
 end
@@ -562,9 +644,9 @@ local function walk_row(view, walk, row, names, texts)
     return true
 end
 
--- Brings the list up to date with the current manifest, the search text and the expanded rows, keeping the
--- scroll position (the search box itself is never rebuilt). A redraw is a walk over the list that may span
--- frames: each frame walks at most WALK_PER_FRAME rows and builds at most ROWS_PER_FRAME rows or holder lines,
+-- Brings the list up to date with the current manifest, the search text, the category and the expanded rows,
+-- keeping the scroll position (the search box itself is never rebuilt). A redraw is a walk over the list that may
+-- span frames: each frame walks at most WALK_PER_FRAME rows and builds at most ROWS_PER_FRAME rows or holder lines,
 -- and view.dirty stays true until the walk is done (view.walk = nil starts it again). Rows are built once and kept
 -- per item type; a row whose signature changed gets only its changed texts. The list is cleared and refilled from
 -- the kept rows only once the walk is done and what it shows, or its order, changed (a row shown or hidden,
@@ -585,16 +667,24 @@ render = function(view)
         view.layout = nil
         view.layout_full = false
         view.walk = nil
+        -- So are the category buttons: sized again to fit the column.
+        local side = category_side(view)
+        for _, cb in ipairs(view.category_buttons) do
+            cb.button.RectTransform.Resize(Point(side, side))
+        end
+        view.category_column.Recalculate()
     end
     local walk = view.walk
     if walk == nil then
-        walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), }
+        walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), cat = view.category, }
         view.walk = walk
         -- Dirty until the walk is done, so a walk that throws part way goes on next frame.
         view.dirty = true
         view.rendered_version = rows_version
         view.rendered_query = view.query
         view.rendered_state = list_state()
+        view.rendered_category = view.category
+        update_category_buttons(view)
     end
     walk.built = 0
     local texts = get_texts()
@@ -605,7 +695,7 @@ render = function(view)
         if walked >= M.WALK_PER_FRAME then break end
         walked = walked + 1
         local row = list_rows[walk.next]
-        if manifest.matches_key(row, walk.q) then
+        if manifest.matches_key(row, walk.q) and manifest.matches_category(row, walk.cat) then
             if not walk_row(view, walk, row, names, texts) then break end
             walk.shown = walk.shown + 1
         end
@@ -676,9 +766,9 @@ local function find_hotkey()
     return { enabled = enabled, key = key, }
 end
 
--- Typing in the chat, the console or any text box (the search box included) holds the keyboard: the hotkey
--- is then a letter being typed (CharacterHealth, CrewManager and DebugConsole check the same). A menu that blocks
--- the game's input (GUI.InputBlockingMenuOpen: the pause or settings menu, the console, the tab menu, the campaign
+-- Typing in the chat, the console or any text box (the search box included) holds the keyboard: a press of the
+-- hotkey then belongs to the typing (CharacterHealth, CrewManager and DebugConsole check the same). A menu that
+-- blocks the game's input (GUI.InputBlockingMenuOpen: the pause or settings menu, the console, the tab menu, the campaign
 -- interface) takes it too.
 local function is_input_taken()
     local ok, taken = pcall(function()
@@ -889,8 +979,14 @@ local function tick()
     for _, view in ipairs(open) do
         local query = view.search.Text
         if type(query) ~= "string" then query = "" end
+        if query ~= view.query and view.category ~= nil then
+            -- Typed in the search box: the search covers everything, as the store's does (Store.cs:714-718).
+            view.category = nil
+            update_category_buttons(view)
+        end
         view.query = query
-        if view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state then
+        if view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state
+            or view.rendered_category ~= view.category then
             view.walk = nil
             render(view)
         elseif view.dirty then

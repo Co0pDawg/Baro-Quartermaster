@@ -58,8 +58,9 @@ local function holder_before(a, b)
     return x.key < y.key
 end
 
--- Adds one record to the grouping state g = { rows, by_pid, holder_index, holder_orders } (see M.build). A
--- holder's sort order is read once per holder (holder_orders, by holder key), not once per line.
+-- Adds one record to the grouping state g = { rows, by_pid, holder_index, holder_orders, category_rows } (see
+-- M.build). A holder's sort order is read once per holder (holder_orders, by holder key), not once per line.
+-- category_rows counts each new row under every category it has.
 local function group_record(g, rec)
     local pid = rec.pid
     if pid == nil then return end
@@ -72,6 +73,7 @@ local function group_record(g, rec)
             lower_name = lower(name),
             pid_key = tostring(pid),
             icon = rec.icon,
+            categories = rec.categories or {},
             total = 0,
             by_variant = {},
             variant_labels = {},
@@ -81,6 +83,9 @@ local function group_record(g, rec)
         g.by_pid[pid] = row
         g.holder_index[pid] = {}
         g.rows[#g.rows + 1] = row
+        for flag in pairs(row.categories) do
+            g.category_rows[flag] = (g.category_rows[flag] or 0) + 1
+        end
     end
     local v = rec.variant
     if v == nil then
@@ -178,14 +183,17 @@ local SORT_NOW_MAX = 16 -- longest holder list sorted in one go; a longer one ge
 -- Starts a finishing job over records (a pass's). names (optional): quality names by number; with them each row
 -- gets split_text, its header split.
 -- old_rows (optional): the rows shown now; job.changed tells whether the new rows show anything different.
+-- job.category_rows: { [category flag] = rows with that category }, filled as the records are grouped.
 function M.new_finish(records, names, old_rows)
+    local category_rows = {}
     return {
         records = records or {},
         names = names,
         old_rows = old_rows,
         stage = "group",
         next = 1,
-        g = { rows = {}, by_pid = {}, holder_index = {}, holder_orders = {}, },
+        g = { rows = {}, by_pid = {}, holder_index = {}, holder_orders = {}, category_rows = category_rows, },
+        category_rows = category_rows,
         rows = nil,
         sorter = nil,
         changed = false,
@@ -291,10 +299,11 @@ function M.finish_step(job, budget)
     return used, job.done
 end
 
--- Groups records { id, pid, name, icon, variant, variant_label, has_quality, holder = { key, kind, name, room } }
--- (variant: shared.item_variant's key; a record without one uses its quality number) into one row per item
--- type: { pid, name, icon, total, by_variant = { [variant] = n }, variant_labels = { [variant] = label },
--- has_split, holders = { line, ... } }, where each holder line is { key, kind, name, room, total, by_variant }.
+-- Groups records { id, pid, name, icon, categories, variant, variant_label, has_quality, holder = { key, kind,
+-- name, room } } (variant: shared.item_variant's key; a record without one uses its quality number;
+-- categories: M.category_set's set, none when absent) into one row per item type: { pid, name, icon,
+-- categories, total, by_variant = { [variant] = n }, variant_labels = { [variant] = label }, has_split,
+-- holders = { line, ... } }, where each holder line is { key, kind, name, room, total, by_variant }.
 -- has_split: the row shows its split (the item has quality, or is genetic material). Rows are sorted by
 -- name; holders put crew first, then containers, then loose items, each by name. A row's total is the sum
 -- of its holder lines. All in one call: the tablet runs the same work a budget at a time (M.new_finish).
@@ -370,6 +379,41 @@ function M.matches(row, query)
     return M.matches_key(row, M.query_key(query))
 end
 
+-- Categories: the store's category buttons after All, in its order (Store.cs:644-647, the MapEntityCategory
+-- values items use), each with its MapEntityCategory flag (MapEntityCategory.cs).
+M.CATEGORIES = {
+    { name = "Machine", flag = 0x4, },
+    { name = "Medical", flag = 0x8, },
+    { name = "Weapon", flag = 0x10, },
+    { name = "Diving", flag = 0x20, },
+    { name = "Equipment", flag = 0x40, },
+    { name = "Fuel", flag = 0x80, },
+    { name = "Electrical", flag = 0x100, },
+    { name = "Material", flag = 0x400, },
+    { name = "Alien", flag = 0x800, },
+    { name = "Misc", flag = 0x8000, },
+}
+
+-- The set { [flag] = true } of M.CATEGORIES flags in an item prefab's Category, a [Flags] MapEntityCategory.
+-- It reaches Lua as a number (MoonSharp turns an enum that is not registered as userdata into its number, and
+-- LuaCs registers no enum), and Lua 5.2 has no bitwise operators, so each flag is tested by division. Anything
+-- but a number raises.
+function M.category_set(category)
+    if type(category) ~= "number" then
+        error("item category is a " .. type(category) .. ", not a number", 0)
+    end
+    local set = {}
+    for _, c in ipairs(M.CATEGORIES) do
+        if math.floor(category / c.flag) % 2 == 1 then set[c.flag] = true end
+    end
+    return set
+end
+
+-- A row is listed under a category (a flag; nil: All) when its item type has that category.
+function M.matches_category(row, flag)
+    return flag == nil or (row.categories ~= nil and row.categories[flag] == true)
+end
+
 function M.filter(rows, query)
     local q = M.query_key(query)
     local out = {}
@@ -426,8 +470,9 @@ local iter_clr = shared.iter_clr
 
 -- LuaUserData.IsTargetType resolves the type by name on every call (LuaUserDataService.GetType, no cache), so
 -- the component types are looked up once per prefab, on its first item, and reused: every item of a prefab has
--- the same components in the same order. pid -> { pickable, has_quality, kinds, fittable, gene_slot } (kinds:
--- shared.is_fitting; fittable: some component can make the item a fitting; gene_slot: shared.gene_slot).
+-- the same components in the same order. pid -> { pickable, has_quality, kinds, fittable, gene_slot, categories }
+-- (kinds: shared.is_fitting; fittable: some component can make the item a fitting; gene_slot: shared.gene_slot;
+-- categories: M.category_set's, read by make_record on the type's first listed item).
 local prefab_cache = {}
 
 local function prefab_flags(item, pid)
@@ -542,6 +587,13 @@ end
 
 local function make_record(pass, item, id, pid, info, holder)
     local shown = prefab_display(pass, item, pid)
+    if info.categories == nil then
+        -- Read once per item type (kept in prefab_cache). One that cannot be read is logged once and listed
+        -- under All only, rather than failing the scan.
+        info.categories = pass.try("Manifest.category", function()
+            return M.category_set(item.Prefab.Category)
+        end) or {}
+    end
     -- An item whose variant cannot be read is still counted, as "?" (core.UNKNOWN_VARIANT), rather than failing
     -- the whole scan.
     local read = pass.try("Manifest.variant", function()
@@ -554,6 +606,7 @@ local function make_record(pass, item, id, pid, info, holder)
         pid = pid,
         name = shown.name,
         icon = shown.icon,
+        categories = info.categories,
         variant = variant,
         variant_label = shared.gene_variant_label(gene, pass.gene_words),
         has_quality = info.has_quality,
