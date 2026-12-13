@@ -44,8 +44,11 @@ local registered_patches = {} -- array of { id, class_name, method, param_types,
 local logged_errors = {}
 local active_sale = nil -- set only for the duration of CargoManager.SellItems
 local owned_totals = {} -- prefab_id -> vanilla OwnedItems[prefab].Total
-local owned_high = {} -- prefab_id -> { [q] = count } for q >= 1
+local owned_high = {} -- prefab_id -> { [variant] = count } for every variant but the base (Normal, Clean)
+local owned_labels = {} -- prefab_id -> { [variant] = label } for genetic material's variants
 local owned_scan_valid = false -- true once owned_high matches owned_totals (F9)
+local gene_slots = {} -- prefab_id -> shared.gene_slot (false for an item that is not genetic material)
+local gene_words_cache = nil -- shared.load_gene_words
 local base_owned_text = {} -- prefab_id -> vanilla owned label string (idempotent re-fit)
 local appended_breakdowns = {} -- prefab_id -> { [breakdown] = true } lines this mod added to tooltips
 local quality_labels_cache = nil -- { rich = { [q] = str }, plain = { [q] = str }, short = { [q] = str } }
@@ -164,6 +167,54 @@ local function get_quality_label(q)
     return "Q" .. tostring(q)
 end
 
+-- Genetic material's variants (the tablet manifest's: shared.item_variant, shared.gene_variant_label) ----
+
+local function text(tag, fallback)
+    local value = try("TextManager.Get", function()
+        return shared.localized_value(TextManager.Get(tag))
+    end)
+    if type(value) ~= "string" or value == "" or value == tag then
+        return fallback
+    end
+    return value
+end
+
+local function get_gene_words()
+    if gene_words_cache == nil then
+        gene_words_cache = shared.load_gene_words(try, text)
+    end
+    return gene_words_cache
+end
+
+-- shared.gene_slot, looked up once per prefab: LuaUserData.IsTargetType resolves the type on every call, and
+-- every item of a prefab has the same components in the same order. False when it cannot be read.
+local function gene_slot_of(item, pid)
+    local slot = gene_slots[pid]
+    if slot ~= nil then return slot end
+    slot = try("Store.gene_slot", function() return shared.gene_slot(item) end)
+    if slot == nil then return false end
+    gene_slots[pid] = slot
+    return slot
+end
+
+-- The item's variant and, for genetic material, its label. A gene whose variant cannot be read is "?"
+-- (core.UNKNOWN_VARIANT), as on the tablet, rather than dropped or failing the store.
+local function read_variant(item, pid)
+    local slot = pid ~= nil and gene_slot_of(item, pid) or false
+    if not slot then
+        local q = item.Quality
+        return type(q) == "number" and q or 0, nil
+    end
+    local read = try("Store.variant", function()
+        local key, gene = shared.item_variant(item, slot)
+        return { key, shared.gene_variant_label(gene, get_gene_words()), }
+    end)
+    if read == nil then
+        return core.UNKNOWN_VARIANT, core.UNKNOWN_VARIANT
+    end
+    return read[1], read[2]
+end
+
 -- Item extraction helpers -------------------------------------------------------------------------
 
 local function extract_item_records(coll, keep_all)
@@ -180,11 +231,14 @@ local function extract_item_records(coll, keep_all)
                 if type(cond_pct) ~= "number" then cond_pct = 100 end
                 local cond = item.Condition
                 if type(cond) ~= "number" then cond = cond_pct end
+                local variant, variant_label = read_variant(item, pid)
                 return {
                     item = item,
                     id = item.ID or 0,
                     prefab_id = pid,
                     quality = q,
+                    variant = variant,
+                    variant_label = variant_label,
                     condition_pct = cond_pct,
                     condition = cond,
                     removed = item.Removed == true,
@@ -267,7 +321,6 @@ end
 -- containers the crew cannot use and character-carried items are not counted (T4).
 local function is_sub_owned_candidate(item)
     if item == nil or item.Removed == true then return false end
-    if (item.Quality or 0) <= 0 then return false end
     if shared.is_fitting(item) then
         return false
     end
@@ -309,6 +362,7 @@ local function refresh_owned_quality_counts(store, force)
     if active_store == nil then
         owned_totals = {}
         owned_high = {}
+        owned_labels = {}
         owned_scan_valid = false
         return
     end
@@ -320,6 +374,7 @@ local function refresh_owned_quality_counts(store, force)
 
     owned_totals = new_totals
     owned_high = {}
+    owned_labels = {}
     owned_scan_valid = false
 
     if next(owned_totals) == nil then
@@ -328,11 +383,21 @@ local function refresh_owned_quality_counts(store, force)
     end
 
     local new_high = {}
-    local seen_ids = {}
-    local function count_high_item(item)
-        if item == nil or item.Removed == true then return end
+    local new_labels = {}
+    -- The item's variant when it is not the base one (above Normal; a tainted or combined gene), else nil.
+    -- A gene combined into another is counted as a copy of its own type, as vanilla's total counts it.
+    local function non_base_variant(item)
+        if item == nil or item.Removed == true then return nil end
         local q = item.Quality or 0
-        if q <= 0 then return end
+        if q > 0 then return q, nil end
+        local pid = prefab_id_of(item.Prefab)
+        if pid == nil or owned_totals[pid] == nil or not gene_slot_of(item, pid) then return nil end
+        local v, label = read_variant(item, pid)
+        if not core.is_above_base(v) then return nil end
+        return v, label
+    end
+    local seen_ids = {}
+    local function count_high_item(item, q, label)
         local id = item.ID
         if id ~= nil and id ~= 0 then
             if seen_ids[id] then return end
@@ -348,6 +413,11 @@ local function refresh_owned_quality_counts(store, force)
             new_high[pid] = by_q
         end
         by_q[q] = (by_q[q] or 0) + 1
+        if label ~= nil then
+            local labels = new_labels[pid] or {}
+            labels[q] = label
+            new_labels[pid] = labels
+        end
     end
 
     -- Submarine items (same filter as Store.UpdateOwnedItems, Store.cs:2026-2040).
@@ -355,8 +425,9 @@ local function refresh_owned_quality_counts(store, force)
         local main_sub = Submarine ~= nil and Submarine.MainSub or nil
         if main_sub == nil then return true end
         for item in iter_clr(main_sub.GetItems(true)) do
-            if is_sub_owned_candidate(item) then
-                count_high_item(item)
+            local q, label = non_base_variant(item)
+            if q ~= nil and is_sub_owned_candidate(item) then
+                count_high_item(item, q, label)
             end
         end
         return true
@@ -376,7 +447,10 @@ local function refresh_owned_quality_counts(store, force)
         for character in iter_clr(crew_manager.GetCharacters()) do
             if character ~= nil and character.Inventory ~= nil then
                 for item in iter_clr(character.Inventory.FindAllItems(nil, true)) do
-                    count_high_item(item)
+                    local q, label = non_base_variant(item)
+                    if q ~= nil then
+                        count_high_item(item, q, label)
+                    end
                 end
             end
         end
@@ -386,6 +460,7 @@ local function refresh_owned_quality_counts(store, force)
     -- E1: the split is valid only when both scans finished; until then rows show vanilla's text.
     if sub_ok and crew_ok then
         owned_high = new_high
+        owned_labels = new_labels
         owned_scan_valid = true
     end
 end
@@ -493,8 +568,15 @@ local function apply_owned_split_to_row(store, item_component, owned_label, fres
         end
     end
 
-    local labels = get_quality_labels()
-    local formatted = core.format_owned_split(base_text, total, high, labels.short, fits_fn)
+    local short_labels = get_quality_labels().short
+    local gene_labels = owned_labels[pid]
+    if gene_labels ~= nil then
+        short_labels = { clean = get_gene_words().clean, }
+        for v, label in pairs(gene_labels) do
+            short_labels[v] = label
+        end
+    end
+    local formatted = core.format_owned_split(base_text, total, high, short_labels, fits_fn)
     if formatted == nil then return end
 
     -- G2: full split, else compact split, else the game's own text (formatted.display), never cut.
@@ -591,16 +673,20 @@ local function handle_quality_step(store, tab_key, store_id, prefab, pid, pi, qu
     return true
 end
 
--- Builds one line per quality inside the already tagged line group.
+-- Builds one line per variant inside the already tagged line group. variant_labels: genetic material's
+-- labels by variant; a quality line uses the game's quality name.
 local function build_quality_lines(store, tab_key, store_id, group_layout, top_w, line_h, pi, pid, qualities,
-    count_by_q, chosen, has_perms)
+    count_by_q, chosen, has_perms, variant_labels)
     local font = GUI.Style.SmallFont or GUI.Style.Font
     local prefab = pi.ItemPrefab
 
     for _, q in ipairs(qualities) do
         local avail_q = count_by_q[q] or 0
         local chosen_q = (chosen and chosen[q]) or 0
-        local rich_label = get_quality_label(q)
+        local rich_label = variant_labels and variant_labels[q]
+        if rich_label == nil then
+            rich_label = type(q) == "number" and get_quality_label(q) or tostring(q)
+        end
 
         local row_rt = GUI.RectTransform(Point(top_w, line_h), group_layout.RectTransform, GUI.Anchor.TopLeft)
         row_rt.IsFixedSize = true
@@ -673,7 +759,8 @@ local function build_quality_lines(store, tab_key, store_id, group_layout, top_w
     end
 end
 
-local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid, count_by_q, chosen, has_perms, base_h)
+local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid, count_by_q, chosen, has_perms, base_h,
+    variant_labels)
     local qualities = core.sorted_qualities(count_by_q)
     local row_base_h = (base_h ~= nil and base_h > 0) and base_h or base_row_height()
     local line_h = quality_line_height()
@@ -696,7 +783,7 @@ local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid
         group_layout.AbsoluteSpacing = spacing
         group_layout.CanBeFocused = false
         build_quality_lines(store, tab_key, store_id, group_layout, top_w, line_h, pi, pid, qualities, count_by_q,
-            chosen, has_perms)
+            chosen, has_perms, variant_labels)
         group_layout.Recalculate()
 
         -- E2: the row grows only once its line group is complete and tagged.
@@ -725,15 +812,16 @@ local function build_quality_group(store, tab_key, store_id, item_frame, pi, pid
     return false
 end
 
--- G1: true when a sellable copy is above Normal, or the completed owned scan found one (E1).
+-- G1: true when a sellable copy is above Normal (or a tainted or combined gene), or the completed owned scan
+-- found one (E1).
 local function owns_above_normal(pid, count_by_q)
     for q, count in pairs(count_by_q) do
-        if q > 0 and count > 0 then return true end
+        if core.is_above_base(q) and count > 0 then return true end
     end
     local high = owned_scan_valid and owned_high[pid] or nil
     if high ~= nil then
         for q, count in pairs(high) do
-            if q > 0 and count > 0 then return true end
+            if core.is_above_base(q) and count > 0 then return true end
         end
     end
     return false
@@ -765,7 +853,7 @@ local function update_row_container(store, tab_key, store_id, container, grouped
                     -- Built, or restored to vanilla size after a failed build: the row changed either way.
                     build_quality_group(
                         store, tab_key, store_id, child, pi, pid,
-                        group.count_by_q, reconciled, has_perms, row_base_h
+                        group.count_by_q, reconciled, has_perms, row_base_h, group.variant_labels
                     )
                     changed = true
                 else
@@ -1346,10 +1434,13 @@ function M.reset_round()
     active_sale = nil
     owned_totals = {}
     owned_high = {}
+    owned_labels = {}
     owned_scan_valid = false
     base_owned_text = {}
     appended_breakdowns = {}
     quality_labels_cache = nil
+    gene_words_cache = nil
+    gene_slots = {}
     pending_removed = {}
     seen_stores = {}
     round_epoch = round_epoch + 1

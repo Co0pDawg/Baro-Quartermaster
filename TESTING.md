@@ -30,6 +30,16 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 - [ ] **Sort, filter, search, scroll, tooltips:** Change sort order (alphabetical, price asc/desc), switch category filters, type in the search box, scroll up and down, and hover rows for tooltips. Quality lines move, hide, show, clip and scroll cleanly with their rows.
 - [ ] **Owned text split:** Own 5 Normal and 2 Masterwork copies of an item (including at least one copy on the sub or in a crewmate's inventory). The sell-tab row shows `Owned: 7 (5 Normal, 2 Masterwork)`. When the row is too narrow it shows `Owned: 7 (2 Masterwork)`, and when even that does not fit, exactly `Owned: 7`; never a cut-off split. The tooltip always includes the full split. Crate rows follow the same rule.
 
+## Genetic material on the sell tabs
+
+Setup: `spawnitem geneticmaterialhammerhead inventory` and `spawnitem geneticmaterialhammerhead cargo` several times, then get at least one tainted hammerhead gene in each place (combining two genes at a research station gives one gene and can taint it). Sell at a city or research outpost, where genes have a price.
+
+- [ ] **Lines:** On both **Sell** and **Submarine** tabs the hammerhead row shows `Tainted <t> [-] 0 [+]` then `Clean <c> [-] 0 [+]`, with the game's word for tainted, counting the copies that tab can sell. Owned text shows `Owned: <n> (<tainted> Tainted, <clean> Clean)`, the two summing to the game's owned total (or the game's text when too narrow), and the tooltip has the full split. A gene type whose every copy is clean and uncombined looks like vanilla, as do unresearched genetic material and stabilozine.
+- [ ] **Default pick and decrease:** Add one more copy than there are tainted ones with the row's vanilla add button: every Tainted copy and 1 Clean are chosen. Lower the crate number by 1: the Clean one drops first.
+- [ ] **Selling the chosen copies:** Choose 1 Clean only and sell, in single player and as a multiplayer client and host, on both tabs. The weakest clean gene (lowest condition) is removed, the tainted ones stay, and the payout matches vanilla.
+- [ ] **Combined gene:** Combine a hammerhead gene into a crawler gene, and keep one plain crawler gene so the crawler has a row. Neither the combined crawler nor the hammerhead inside it is offered on either tab (vanilla does not sell them; the crawler row counts only the plain one), but the crawler row shows a `Clean` line and its owned split names `Clean + Genetic Material (Hammerhead)` (or `Tainted + ...`), and the hammerhead's owned total counts the nested copy under its own state.
+- [ ] **Console:** No `[LUA ERROR]` or Quartermaster error while doing the above.
+
 ## Crate controls & reconciliation
 
 - [ ] **`[+]` and `[-]` buttons:** Click `[+]` on Masterwork; crate quantity increases by 1, total updates, and `[-]` becomes enabled. Click `[+]` up to the available count of that quality; `[+]` disables. Click `[-]` back to 0; crate clears and `[-]` disables.

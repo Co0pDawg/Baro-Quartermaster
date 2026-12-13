@@ -1,4 +1,4 @@
--- Quartermaster core: pure logic with no game globals. Handles per-quality choice state,
+-- Quartermaster core: pure logic with no game globals. Handles per-variant (quality or gene) choice state,
 -- reconciliation against the vanilla crate quantity, item selection/ordering for sales,
 -- multiplayer submarine SoldItem/SoldEntity assignment, quality label parsing, and owned-text splits.
 
@@ -163,17 +163,57 @@ function M.shorten_quality_labels(plain_labels)
     return out
 end
 
--- Quality grouping --------------------------------------------------------------------------------
+-- Variant grouping --------------------------------------------------------------------------------
+-- A variant is what tells copies of one item type apart (shared.item_variant): a quality number, or for
+-- genetic material "tainted" or "clean", plus "|<combined gene>" for a combined gene, or "?" when it cannot
+-- be read. Their order is the default pick order: qualities lowest first; genes tainted before clean,
+-- uncombined before combined (then by the combined gene's identifier), "?" last.
 
+M.UNKNOWN_VARIANT = "?"
+
+local GENE_STATE_RANK = { tainted = 1, clean = 2, }
+
+local function split_gene_key(v)
+    local state, nested = v:match("^([^|]*)|?(.*)$")
+    return state or v, nested or ""
+end
+
+function M.variant_before(a, b)
+    local an, bn = type(a) == "number", type(b) == "number"
+    if an and bn then return a < b end
+    if an ~= bn then return an end
+    local sa, na = split_gene_key(tostring(a))
+    local sb, nb = split_gene_key(tostring(b))
+    local ra, rb = GENE_STATE_RANK[sa] or 3, GENE_STATE_RANK[sb] or 3
+    if ra ~= rb then return ra < rb end
+    if (na == "") ~= (nb == "") then return na == "" end
+    if na ~= nb then return na < nb end
+    return tostring(a) < tostring(b)
+end
+
+-- The variant most copies are and the owned text leaves implied: Normal quality, or a clean uncombined gene.
+function M.base_variant(v)
+    if type(v) == "string" then return "clean" end
+    return 0
+end
+
+-- True for a variant the owned split names: above Normal quality, or any gene variant but Clean.
+function M.is_above_base(v)
+    if type(v) == "number" then return v > 0 end
+    return type(v) == "string" and v ~= "clean"
+end
+
+-- Variants with a positive count, in pick order.
 function M.sorted_qualities(counts_by_q)
     local list = {}
     if counts_by_q == nil then return list end
     for q, count in pairs(counts_by_q) do
-        if type(q) == "number" and type(count) == "number" and count > 0 then
+        local kind = type(q)
+        if (kind == "number" or kind == "string") and type(count) == "number" and count > 0 then
             list[#list + 1] = q
         end
     end
-    table.sort(list)
+    table.sort(list, M.variant_before)
     return list
 end
 
@@ -181,7 +221,14 @@ function M.has_multiple_qualities(counts_by_q)
     return #M.sorted_qualities(counts_by_q) >= 2
 end
 
--- Groups item records { item, id, prefab_id, quality, condition_pct, condition } by prefab_id.
+-- A record's variant: rec.variant, else its quality number.
+local function record_variant(rec)
+    if rec.variant ~= nil then return rec.variant end
+    return rec.quality or 0
+end
+
+-- Groups item records { item, id, prefab_id, quality, variant, variant_label, condition_pct, condition } by
+-- prefab_id into { count_by_q = { [variant] = n }, variant_labels = { [variant] = label }, total, records }.
 function M.group_items_by_prefab(items)
     local by_prefab = {}
     if items == nil then return by_prefab end
@@ -190,10 +237,13 @@ function M.group_items_by_prefab(items)
         if pid ~= nil then
             local group = by_prefab[pid]
             if group == nil then
-                group = { count_by_q = {}, total = 0, records = {}, }
+                group = { count_by_q = {}, variant_labels = {}, total = 0, records = {}, }
                 by_prefab[pid] = group
             end
-            local q = rec.quality or 0
+            local q = record_variant(rec)
+            if rec.variant_label ~= nil then
+                group.variant_labels[q] = rec.variant_label
+            end
             group.count_by_q[q] = (group.count_by_q[q] or 0) + 1
             group.total = group.total + 1
             group.records[#group.records + 1] = rec
@@ -332,11 +382,11 @@ end
 
 -- Reconciliation (B4) -----------------------------------------------------------------------------
 
--- Reconciles prev_choice to match vanilla crate_qty given available_by_q.
+-- Reconciles prev_choice to match vanilla crate_qty given available_by_q (keyed by variant).
 -- * crate_qty <= 0 drops the choice (returns nil).
--- * Each quality is clamped to available_by_q[q] (handles vanishing items).
--- * Increases take the lowest quality still free first.
--- * Decreases drop the highest quality first.
+-- * Each variant is clamped to available_by_q[q] (handles vanishing items).
+-- * Increases take the first variant in pick order still free (the lowest quality; a tainted gene).
+-- * Decreases drop the last variant in pick order first (the highest quality; a clean combined gene).
 function M.reconcile_choice(available_by_q, prev_choice, crate_qty)
     if crate_qty == nil or crate_qty <= 0 then
         return nil
@@ -478,7 +528,7 @@ function M.order_items_for_sale(items, target_quantities, choices_for_tab_store)
         local by_q = {}
         local count_by_q = {}
         for _, rec in ipairs(records) do
-            local q = rec.quality or 0
+            local q = record_variant(rec)
             local list = by_q[q]
             if list == nil then
                 list = {}
@@ -595,29 +645,34 @@ end
 
 -- Owned text split formatting (B6) ----------------------------------------------------------------
 
--- Formats the owned label text when at least one owned copy is above Normal quality.
+-- Formats the owned label text when at least one owned copy is not of the base variant (above Normal
+-- quality; a tainted or combined gene).
 -- * base_text: vanilla owned text (e.g. "Owned: 7" or "Owned: 5/7")
 -- * vanilla_total: vanilla OwnedItems[prefab].Total
--- * high_counts: map { [q] = count } for q >= 1 (Normal is derived as vanilla_total - sum_high)
--- * short_labels: map { [q] = short localized label } (e.g. "Normal", "Good", "Masterwork")
+-- * high_counts: map { [variant] = count } of the other variants (the base variant, Normal or Clean, is
+--   derived as vanilla_total - sum_high)
+-- * short_labels: map { [variant] = short localized label } (e.g. "Normal", "Good", "Masterwork"; "Clean",
+--   "Tainted")
 -- * fits_fn: optional function(text) -> boolean returning true if text fits in the row width
--- Returns nil if no owned copy is above Normal (leave vanilla text untouched), otherwise:
---   { display = string, breakdown = string (every quality, for the tooltip), fits = boolean }
+-- Returns nil if every owned copy is of the base variant (leave vanilla text untouched), otherwise:
+--   { display = string, breakdown = string (every variant in pick order, for the tooltip), fits = boolean }
 function M.format_owned_split(base_text, vanilla_total, high_counts, short_labels, fits_fn)
     if type(base_text) ~= "string" or base_text == "" then return nil end
     if type(vanilla_total) ~= "number" or vanilla_total <= 0 then return nil end
     if high_counts == nil then return nil end
 
     local high_qualities = {}
+    local base = nil
     for q, count in pairs(high_counts) do
-        if type(q) == "number" and q >= 1 and type(count) == "number" and count > 0 then
+        if M.is_above_base(q) and type(count) == "number" and count > 0 then
             high_qualities[#high_qualities + 1] = q
+            base = M.base_variant(q)
         end
     end
     if #high_qualities == 0 then
         return nil
     end
-    table.sort(high_qualities)
+    table.sort(high_qualities, M.variant_before)
 
     -- Clamp higher-quality counts so they never exceed vanilla_total and always sum to vanilla_total.
     local clamped_high = {}
@@ -638,21 +693,26 @@ function M.format_owned_split(base_text, vanilla_total, high_counts, short_label
     local normal_count = vanilla_total - sum_high
     local entries = {}
     if normal_count > 0 then
-        entries[#entries + 1] = { q = 0, count = normal_count, }
+        entries[#entries + 1] = { q = base, count = normal_count, }
     end
     for _, q in ipairs(high_qualities) do
         if clamped_high[q] ~= nil and clamped_high[q] > 0 then
             entries[#entries + 1] = { q = q, count = clamped_high[q], }
         end
     end
+    -- In pick order, as the lines show them: Normal first for quality, Clean after Tainted for genes.
+    table.sort(entries, function(a, b) return M.variant_before(a.q, b.q) end)
 
     local named_parts = {}
-    local higher_parts = {} -- without Normal, which the total already implies
+    local higher_parts = {} -- without the base variant (Normal, Clean), which the total already implies
     for _, entry in ipairs(entries) do
-        local label = (short_labels and short_labels[entry.q]) or ("Q" .. tostring(entry.q))
+        local label = short_labels and short_labels[entry.q]
+        if label == nil then
+            label = type(entry.q) == "number" and ("Q" .. tostring(entry.q)) or tostring(entry.q)
+        end
         local part = tostring(entry.count) .. " " .. label
         named_parts[#named_parts + 1] = part
-        if entry.q > 0 then
+        if entry.q ~= base then
             higher_parts[#higher_parts + 1] = part
         end
     end

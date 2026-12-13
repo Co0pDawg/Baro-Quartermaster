@@ -1011,6 +1011,40 @@ local function new_env(opts)
                 undetermined[item.Prefab.Identifier] = u - 1
                 return false
             end
+            -- CargoManager.IsItemSellable, CargoManager.cs:860-891. Each container up the chain: its own
+            -- ItemContainer (a double's _inventory, else a shown and open one) must be drawn and accessible, so a
+            -- gene combined into another (allowaccess="false") is not sellable.
+            local holder = rawget(item, "Container")
+            while holder ~= nil do
+                local inv = rawget(holder, "_inventory")
+                if inv ~= nil and (not inv.Container.DrawInventory or not inv.Container.IsAccessible()) then
+                    return false
+                end
+                holder = rawget(holder, "Container")
+            end
+            -- An item with its own inventory (_inventory or _contained) sells empty; or when its container has
+            -- RemoveContainedItemsOnDeconstruct and nothing in it can be sold; else only once every item in it is
+            -- a confirmed sold entity. So vanilla does not sell the host of a combined gene.
+            local contained = rawget(item, "_contained")
+            if rawget(item, "_inventory") ~= nil or contained ~= nil then
+                contained = contained or {}
+                if #contained == 0 then return true end
+                local own = rawget(item, "_inventory")
+                local all_unsellable = true
+                for _, it in ipairs(contained) do
+                    if it.Prefab.CanBeSold and not it.DisallowSelling then all_unsellable = false end
+                end
+                if own ~= nil and own.Container.RemoveContainedItemsOnDeconstruct == true and all_unsellable then
+                    return true
+                end
+                for _, it in ipairs(contained) do
+                    local sold = false
+                    for _, se in ipairs(confirmed_entities) do
+                        if se.Item == it then sold = true end
+                    end
+                    if not sold then return false end
+                end
+            end
             return true
         end
 
@@ -3394,6 +3428,320 @@ run_test("G1 a sellable copy above Normal shows its line even when the owned sca
     eq("G1b Good line without a completed scan", row.FindChild("sbq_quality_group", false) and line_text(row, 1, 1),
         "Good quality")
     eq("G1b owned text stays vanilla while the scan fails", row.FindChild("owned", true).Text.SanitizedValue, "Owned: 1")
+end)
+
+-- Genetic material on the sell tabs (GN) ---------------------------------------------------------------
+-- Data precondition (Content/Items/Genetic/genetic.xml): geneticmaterialcrawler and its variantof genes have
+-- a Price (baseprice 750, merchantcity and merchantresearch; the husk gene adds its own merchanthusk Price,
+-- whose merge with the crawler's was not checked), maxstacksize 1,
+-- allowsellingwhenbroken="true", a GeneticMaterial component and an ItemContainer nest with allowaccess="false"
+-- (a combined gene sits in it). geneticmaterial_unresearched (Price 300) and stabilozine (medical.xml, Price 40)
+-- have no GeneticMaterial component, so they are split by quality like any other item.
+
+local GN_COMP = "Barotrauma.Items.Components."
+
+local function gn_prefab(env, id, name, price)
+    local p = env.new_prefab(id, price or 750, true)
+    p.Name = name -- the store double's SetOwnedText writes the name into the tooltip as a string
+    return p
+end
+
+-- A gene as genetic.xml builds it: Holdable, ItemContainer (the closed nest), GeneticMaterial.
+local function gn_gene(env, prefab, opts_g)
+    opts_g = opts_g or {}
+    local it = env.new_item(prefab, {
+        id = opts_g.id,
+        condition = opts_g.condition,
+        components = {
+            { _clr_type = GN_COMP .. "Holdable", },
+            { _clr_type = GN_COMP .. "ItemContainer", },
+            { _clr_type = GN_COMP .. "GeneticMaterial", Tainted = opts_g.tainted == true, },
+        },
+    })
+    it._contained = {}
+    it._inventory = env.item_inventory(true, false)
+    return it
+end
+
+local function gn_combine(host, nested)
+    nested.Container = host
+    host._contained[#host._contained + 1] = nested
+    return host
+end
+
+local function gn_line_texts(row)
+    local group = row.FindChild("sbq_quality_group", false)
+    if group == nil then return "" end
+    local parts = {}
+    for _, line in ipairs(group._children) do
+        parts[#parts + 1] = line._children[1].Text.SanitizedValue .. " " .. line._children[2].Text.SanitizedValue
+            .. "/" .. line.FindChild("sbq_q_count", false).Text.SanitizedValue
+    end
+    return table.concat(parts, "; ")
+end
+
+local function gn_owned(row)
+    return row.FindChild("owned", true).Text.SanitizedValue
+end
+
+run_test("core: GN variant order, reconciliation and owned split for genes", function()
+    local sorted = core.sorted_qualities({ ["clean|b"] = 1, ["?"] = 1, clean = 2, ["tainted|a"] = 1, tainted = 3,
+        ["clean|a"] = 1, })
+    eq("GN pick order", table.concat(sorted, ","), "tainted,tainted|a,clean,clean|a,clean|b,?")
+    eq("GN qualities still lowest first", table.concat(core.sorted_qualities({ [3] = 1, [0] = 1, [1] = 2, }), ","),
+        "0,1,3")
+
+    local avail = { tainted = 1, ["tainted|a"] = 1, clean = 2, ["clean|a"] = 1, }
+    local up = core.reconcile_choice(avail, nil, 3)
+    eq("GN default takes tainted", up.tainted, 1)
+    eq("GN then tainted combined", up["tainted|a"], 1)
+    eq("GN then clean", up.clean, 1)
+    eq("GN not clean combined", up["clean|a"], nil)
+    local down = core.reconcile_choice(avail, { tainted = 1, clean = 2, ["clean|a"] = 1, }, 2)
+    eq("GN decrease drops clean combined first", down["clean|a"], nil)
+    eq("GN then clean", down.clean, 1)
+    eq("GN tainted kept", down.tainted, 1)
+
+    local items = {
+        { item = "c90", id = 1, prefab_id = "g", variant = "clean", condition_pct = 90, },
+        { item = "c10", id = 2, prefab_id = "g", variant = "clean", condition_pct = 10, },
+        { item = "t50", id = 3, prefab_id = "g", variant = "tainted", condition_pct = 50, },
+        { item = "t20", id = 4, prefab_id = "g", variant = "tainted", condition_pct = 20, },
+    }
+    local _, chosen = core.order_items_for_sale(items, { g = 3, }, nil)
+    eq("GN sale picks tainted weakest first, then clean weakest", chosen.g[1].id .. "," .. chosen.g[2].id .. ","
+        .. chosen.g[3].id, "4,3,2")
+    local grouped = core.group_items_by_prefab(items)
+    eq("GN grouping by variant", grouped.g.count_by_q.tainted .. "/" .. grouped.g.count_by_q.clean, "2/2")
+
+    local labels = { clean = "Clean", tainted = "Tainted", ["tainted|a"] = "Tainted + A", }
+    eq("GN all clean owned: vanilla text", core.format_owned_split("Owned: 3", 3, {}, labels, nil), nil)
+    local r = core.format_owned_split("Owned: 5", 5, { tainted = 2, ["tainted|a"] = 1, }, labels, nil)
+    eq("GN owned split in pick order, Clean derived", r.display, "Owned: 5 (2 Tainted, 1 Tainted + A, 2 Clean)")
+    local compact = core.format_owned_split("Owned: 5", 5, { tainted = 2, }, labels, function(s) return #s <= 22 end)
+    eq("GN compact split leaves Clean out", compact.display, "Owned: 5 (2 Tainted)")
+    eq("GN compact keeps the breakdown", compact.breakdown, "2 Tainted, 3 Clean")
+    local never_cut = core.format_owned_split("Owned: 5", 5, { tainted = 2, }, labels, function(s) return #s <= 10 end)
+    eq("GN too narrow: the game's text, never a cut split", never_cut.display, "Owned: 5")
+end)
+
+run_test("GN1 SP Sell: Tainted and Clean lines, tainted first, external decrease, sale of the chosen copies", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local hammer = gn_prefab(env, "geneticmaterialhammerhead", "Genetic Material (Hammerhead)")
+    local mud = gn_prefab(env, "geneticmaterialmudraptor", "Genetic Material (Mudraptor)")
+    local unresearched = env.new_prefab("geneticmaterial_unresearched", 300, false)
+    local stabilozine = env.new_prefab("stabilozine", 40, false)
+    local store_info = env.new_store_info("merchant_gn1", 50000)
+    local inv = {
+        gn_gene(env, hammer, { id = 6001, condition = 40, }),
+        gn_gene(env, hammer, { id = 6002, condition = 10, }),
+        gn_gene(env, hammer, { id = 6003, tainted = true, condition = 70, }),
+        gn_gene(env, hammer, { id = 6004, tainted = true, condition = 20, }),
+        gn_gene(env, mud, { id = 6011, condition = 30, }),
+        gn_gene(env, mud, { id = 6012, condition = 60, }),
+        env.new_item(unresearched, { id = 6021, }),
+        env.new_item(unresearched, { id = 6022, }),
+        env.new_item(stabilozine, { id = 6031, }),
+    }
+    local w = env.new_world(store_info, inv, {})
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellList()
+
+    local row = find_row(w.store_raw.storeSellList.Content, hammer)
+    eq("GN1 one line per variant, tainted first", gn_line_texts(row), "Tainted 2/0; Clean 2/0")
+    eq("GN1 owned split", gn_owned(row), "Owned: 4 (2 Tainted, 2 Clean)")
+    for _, p in ipairs({ mud, unresearched, stabilozine, }) do
+        local other = find_row(w.store_raw.storeSellList.Content, p)
+        eq("GN1 " .. p.Identifier .. " looks like vanilla: no lines", other.FindChild("sbq_quality_group", false), nil)
+        eq("GN1 " .. p.Identifier .. " vanilla height", other.Rect.Height, 80)
+        check("GN1 " .. p.Identifier .. " vanilla owned text", not gn_owned(other):find("(", 1, true))
+    end
+
+    -- The vanilla add button takes tainted before clean; lowering the crate drops clean first.
+    for _ = 1, 3 do w.store_raw.ModifySellQuantity(env.new_purchased_item(hammer, 1), 1) end
+    w.store_raw.RefreshStoreSellList()
+    eq("GN1 default pick: tainted, then clean", gn_line_texts(row), "Tainted 2/2; Clean 2/1")
+    w.store_raw.ModifySellQuantity(env.new_purchased_item(hammer, 1), -1)
+    w.store_raw.RefreshStoreSellList()
+    eq("GN1 external decrease drops clean first", gn_line_texts(row), "Tainted 2/2; Clean 2/0")
+    w.store_raw.ModifySellQuantity(env.new_purchased_item(hammer, 1), -1)
+    w.store_raw.RefreshStoreSellList()
+    eq("GN1 then tainted", gn_line_texts(row), "Tainted 2/1; Clean 2/0")
+
+    -- Choose one clean as well: the sale takes the weakest of each line.
+    eq("GN1 [+] Clean", plus_on(row, 2).OnClicked(), true)
+    eq("GN1 choice keyed by variant", Quartermaster.store.get_state().choices.sell.merchant_gn1
+        .geneticmaterialhammerhead.clean, 1)
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    eq("GN1 sold 2", #env.removed_queue, 2)
+    eq("GN1 weakest tainted sold", env.removed_queue[1].ID, 6004)
+    eq("GN1 weakest clean sold", env.removed_queue[2].ID, 6002)
+    eq("GN1 vanilla price", w.campaign.BankBalance, 1500)
+    eq("GN1 choice dropped after the sale", Quartermaster.store.get_state().choices.sell, nil)
+    eq("GN1 no error logged", #env.logs, 1)
+end)
+
+run_test("GN2 SP Submarine: combined genes are not offered, count in the owned split, never cut", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local hammer = gn_prefab(env, "geneticmaterialhammerhead", "Genetic Material (Hammerhead)")
+    local crawler = gn_prefab(env, "geneticmaterialcrawler", "Genetic Material (Crawler)")
+    local store_info = env.new_store_info("merchant_gn2", 50000)
+    local nested = gn_gene(env, hammer, { id = 6102, tainted = true, condition = 90, })
+    local host = gn_combine(gn_gene(env, crawler, { id = 6111, condition = 50, }), nested)
+    local sub = {
+        gn_gene(env, hammer, { id = 6101, condition = 50, }),
+        gn_gene(env, hammer, { id = 6103, tainted = true, condition = 30, }),
+        nested,
+        host,
+        gn_gene(env, crawler, { id = 6112, condition = 80, }),
+    }
+    local w = env.new_world(store_info, {}, sub)
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellFromSubList()
+
+    local hammer_row = find_row(w.store_raw.storeSellFromSubList.Content, hammer)
+    eq("GN2 the nested gene is not sellable", gn_line_texts(hammer_row), "Tainted 1/0; Clean 1/0")
+    eq("GN2 vanilla row count agrees", hammer_row.UserData.Quantity, 2)
+    eq("GN2 owned split counts the nested gene as its own copy", gn_owned(hammer_row), "Owned: 3 (2 Tainted, 1 Clean)")
+
+    local crawler_row = find_row(w.store_raw.storeSellFromSubList.Content, crawler)
+    eq("GN2 the host of a combined gene is not offered; owning it shows the line", gn_line_texts(crawler_row),
+        "Clean 1/0")
+    eq("GN2 crawler row count agrees", crawler_row.UserData.Quantity, 1)
+    eq("GN2 owned split too wide: the game's text", gn_owned(crawler_row), "Owned: 2")
+    local tip = crawler_row.ToolTip.NestedStr.Value
+    check("GN2 tooltip has the full breakdown", tip:find("1 Tainted + Genetic Material (Hammerhead), 1 Clean", 1, true)
+        ~= nil, tip)
+
+    eq("GN2 [+] Clean hammerhead", plus_on(hammer_row, 2).OnClicked(), true)
+    w.store_raw.SellItems(env.StoreTab.SellSub)
+    eq("GN2 sold the clean one only", #env.removed_queue, 1)
+    eq("GN2 clean hammerhead removed", env.removed_queue[1].ID, 6101)
+    eq("GN2 combined gene untouched", nested.Removed or host.Removed, false)
+end)
+
+run_test("GN3 a combined gene the game sells gets its own line, after the uncombined ones", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local crawler = gn_prefab(env, "geneticmaterialcrawler", "Genetic Material (Crawler)")
+    -- A modded gene with no price, in a nest with RemoveContainedItemsOnDeconstruct: vanilla sells the host
+    -- (CargoManager.cs:881-884), so the combined copy reaches the sell list.
+    local modgene = gn_prefab(env, "geneticmaterialmod", "Genetic Material (Mod)")
+    modgene.CanBeSold = false
+    local host = gn_combine(gn_gene(env, crawler, { id = 6211, condition = 5, }),
+        gn_gene(env, modgene, { id = 6212, }))
+    host._inventory.Container.RemoveContainedItemsOnDeconstruct = true
+    local inv = {
+        host,
+        gn_gene(env, crawler, { id = 6201, condition = 50, }),
+        gn_gene(env, crawler, { id = 6202, tainted = true, condition = 50, }),
+    }
+    local w = env.new_world(env.new_store_info("merchant_gn3", 50000), inv, {})
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, crawler)
+    eq("GN3 lines", gn_line_texts(row), "Tainted 1/0; Clean 1/0; Clean + Genetic Material (Mod) 1/0")
+    for _ = 1, 2 do w.store_raw.ModifySellQuantity(env.new_purchased_item(crawler, 1), 1) end
+    w.store_raw.RefreshStoreSellList()
+    eq("GN3 uncombined before combined, even at lower condition", gn_line_texts(row),
+        "Tainted 1/1; Clean 1/1; Clean + Genetic Material (Mod) 1/0")
+    eq("GN3 [+] the combined line", plus_on(row, 3).OnClicked(), true)
+    eq("GN3 [-] Tainted", minus_on(row, 1).OnClicked(), true)
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    eq("GN3 sold 2", #env.removed_queue, 2)
+    eq("GN3 clean sold", env.removed_queue[1].ID, 6201)
+    eq("GN3 combined host sold", env.removed_queue[2].ID, 6211)
+end)
+
+run_test("GN4 MP: a gene sale on both tabs sends exactly the chosen copies, each paid once", function()
+    -- Inventory tab: the clean line's weakest copy, tainted kept.
+    local env = new_env({ multiplayer = true, start_time = 100, })
+    env.load_mod()
+    local hammer = gn_prefab(env, "geneticmaterialhammerhead", "Genetic Material (Hammerhead)")
+    local inv = {
+        gn_gene(env, hammer, { id = 6301, condition = 30, }),
+        gn_gene(env, hammer, { id = 6302, tainted = true, condition = 60, }),
+        gn_gene(env, hammer, { id = 6303, condition = 80, }),
+    }
+    local w = env.new_world(env.new_store_info("merchant_gn4", 50000), inv, {})
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellList()
+    local inv_row = find_row(w.store_raw.storeSellList.Content, hammer)
+    eq("GN4 inventory lines", gn_line_texts(inv_row), "Tainted 1/0; Clean 2/0")
+    eq("GN4 [+] Clean on the inventory tab", plus_on(inv_row, 2).OnClicked(), true)
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    local wire = env.sent_campaign_states[1]
+    eq("GN4 inventory sale sends one entry", #wire, 1)
+    eq("GN4 inventory sale names the weakest clean", wire[1].id, 6301)
+
+    -- Submarine tab: both clean copies; the server removes and pays each once, however often it is resent.
+    env = new_env({ multiplayer = true, start_time = 100, server_model = true, })
+    env.load_mod()
+    hammer = gn_prefab(env, "geneticmaterialhammerhead", "Genetic Material (Hammerhead)")
+    local sub = {
+        gn_gene(env, hammer, { id = 6311, tainted = true, condition = 50, }),
+        gn_gene(env, hammer, { id = 6312, condition = 20, }),
+        gn_gene(env, hammer, { id = 6313, condition = 90, }),
+    }
+    w = env.new_world(env.new_store_info("merchant_gn4b", 50000), {}, sub)
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellFromSubList()
+    local sub_row = find_row(w.store_raw.storeSellFromSubList.Content, hammer)
+    eq("GN4 sub lines", gn_line_texts(sub_row), "Tainted 1/0; Clean 2/0")
+    eq("GN4 [+] Clean", plus_on(sub_row, 2).OnClicked(), true)
+    eq("GN4 [+] Clean again", plus_on(sub_row, 2).OnClicked(), true)
+    w.store_raw.SellItems(env.StoreTab.SellSub)
+    local sub_wire = env.sent_campaign_states[1]
+    eq("GN4 sub sale sends two entries", #sub_wire, 2)
+    eq("GN4 sub entry 1 is the weakest clean", sub_wire[1].id, 6312)
+    eq("GN4 sub entry 2 is the other clean", sub_wire[2].id, 6313)
+    eq("GN4 both sent as not Removed", tostring(sub_wire[1].removed) .. tostring(sub_wire[2].removed), "falsefalse")
+    eq("GN4 tainted sub gene kept", sub[1].Removed, false)
+    env.send_campaign_state()
+    eq("GN4 resend carries both as Removed", tostring(env.all_sends[#env.all_sends].merchant_gn4b[1].removed)
+        .. tostring(env.all_sends[#env.all_sends].merchant_gn4b[2].removed), "truetrue")
+    eq("GN4 two copies removed on the server", #env.server.removed_items, 2)
+    eq("GN4 one payout per copy, a resend pays nothing more", env.server.wallet, 750 * 2)
+end)
+
+run_test("GN5 a gene that cannot be read never breaks the store", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local hammer = gn_prefab(env, "geneticmaterialhammerhead", "Genetic Material (Hammerhead)")
+    local knife = env.new_prefab("divingknife", 29, false)
+    local bad = gn_gene(env, hammer, { id = 6402, condition = 10, })
+    for comp in bad.Components do
+        if comp._clr_type == GN_COMP .. "GeneticMaterial" then
+            comp.Tainted = nil
+            setmetatable(comp, { __index = function(_, k)
+                if k == "Tainted" then error("no access to Tainted") end
+            end, })
+        end
+    end
+    local inv = {
+        gn_gene(env, hammer, { id = 6401, tainted = true, condition = 50, }),
+        bad,
+        env.new_item(knife, { id = 6411, quality = 0, }),
+        env.new_item(knife, { id = 6412, quality = 3, }),
+    }
+    local w = env.new_world(env.new_store_info("merchant_gn5", 50000), inv, {})
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, hammer)
+    eq("GN5 the unread gene gets a ? line, last", gn_line_texts(row), "Tainted 1/0; ? 1/0")
+    eq("GN5 owned split names it", gn_owned(row), "Owned: 2 (1 Tainted, 1 ?)")
+    local knife_row = find_row(w.store_raw.storeSellList.Content, knife)
+    eq("GN5 other rows unchanged", gn_line_texts(knife_row), "Normal quality 1/0; Masterwork quality 1/0")
+    eq("GN5 [+] on the ? line", plus_on(row, 2).OnClicked(), true)
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    eq("GN5 the chosen copy sold", env.removed_queue[1] and env.removed_queue[1].ID, 6402)
+    local errors = 0
+    for _, line in ipairs(env.logs) do
+        if line:find("Store.variant", 1, true) then errors = errors + 1 end
+    end
+    eq("GN5 logged once", errors, 1)
 end)
 
 -- =================================================================================================

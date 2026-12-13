@@ -3,11 +3,12 @@
 ## 0.2.0: Unreleased
 
 - Added the **Quartermaster Tablet**, crafted at the fabricator (FPGA circuit + plastic, mechanical 20, electrical 20; no recipe, not sold, no battery). While it is held, a window like the Logbook's lists every item that can be picked up aboard the sub (and docked same-team craft) or on the crew: one row per item type with icon, total and the split by quality, sorted by name, with a search box. Expanding a row shows each holder (crew member, container and its room, or loose in a room) with its count and split; nested items count under the outermost holder.
-- The tablet splits genetic material into clean and tainted (the game's word for tainted), and names each combined gene's combination in its host's split; a combined gene is not listed on its own. The store is unchanged for genes.
+- The tablet splits genetic material into clean and tainted (the game's word for tainted), and names each combined gene's combination in its host's split; a combined gene is not listed on its own.
+- The store's **Sell** and **Submarine** tabs now split genetic material too: one line per sellable variant (`Tainted`, `Clean`, each combination) with `[-]` and `[+]`, whenever the sellable copies differ or any owned copy of that gene is tainted or combined. The default pick takes tainted before clean and uncombined before combined, lowest condition first within a line, and lowering the crate drops the reverse way. The owned text and its tooltip show the split (`Owned: 4 (2 Tainted, 2 Clean)`). A gene whose state cannot be read shows as `?`. Quality items, prices and counts are unchanged.
 - The tablet leaves out attached items, connected wires, hidden or non-interactable items, items in containers the crew cannot use, items inside containers whose inventory the game never shows or opens (magazine rounds, circuit box parts), and items carried by characters outside the crew. A crewmate who died aboard keeps their line, marked dead. An item that cannot be read is skipped and logged once; the rest of the list still shows.
 - The window rescans once a second while open and redraws only on a change, keeping expanded rows, the search text and the scroll position. It has a close button and closes when the tablet is put away.
 - **The mod is now needed by the server and every player:** the tablet item makes it multiplayer-synced content. The server still runs none of the mod's Lua.
-- The store feature and the tablet load independently; the store's item rules and quality names now live in a shared helper both use. Store behaviour is unchanged.
+- The store feature and the tablet load independently; the store's item rules and quality names now live in a shared helper both use. Store behaviour for other items is unchanged.
 - The tablet has not yet been seen in game. See [TESTING.md](TESTING.md) for the boot-test checklist.
 
 ## 0.1.0: Unreleased
