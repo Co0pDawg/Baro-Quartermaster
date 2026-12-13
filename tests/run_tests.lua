@@ -5188,6 +5188,46 @@ run_test("QM21 a long list is built over several frames, at most ROWS_PER_FRAME 
         .. "weldingtool,wire")
 end)
 
+run_test("QM22 a store or map screen hides the hotkey's window, as the game hides a held tablet's, with no scan", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    W.put_away(W.captain)
+    env.settings.HotkeyEnabled.Value = true
+    local interval = Quartermaster.tablet.REFRESH_INTERVAL
+    local campaign = { ShowCampaignUI = false, ForceMapUI = false, }
+    Game.GameSession.Campaign = campaign
+    qm_press(env)
+    local view = Quartermaster.tablet.get_hotkey_view()
+    qm_think(env)
+    check("QM22 open: drawn", qm_shown(env, view.frame))
+    for _, member in ipairs({ "ShowCampaignUI", "ForceMapUI", }) do
+        campaign[member] = true
+        local scans = W.sub_scans
+        env.advance(env.now + interval)
+        qm_think(env)
+        qm_think(env)
+        check("QM22 " .. member .. ": not drawn", not qm_shown(env, view.frame))
+        eq("QM22 " .. member .. ": no scan", W.sub_scans, scans)
+        eq("QM22 " .. member .. ": still open underneath", qm_hotkey_open(), true)
+        campaign[member] = false
+        qm_think(env)
+        qm_think(env)
+        check("QM22 " .. member .. " closed: drawn again", qm_shown(env, view.frame))
+    end
+    -- The held tablet's window is hidden by the game itself; nothing is scanned for it either.
+    W.hold(W.captain, W.tablet)
+    qm_think(env)
+    campaign.ShowCampaignUI = true
+    local scans = W.sub_scans
+    env.advance(env.now + interval)
+    qm_think(env)
+    eq("QM22 held tablet, store open: no scan", W.sub_scans, scans)
+    campaign.ShowCampaignUI = false
+    qm_think(env)
+    eq("QM22 held tablet, store closed: counting again", W.sub_scans, scans + 1)
+end)
+
 -- Summary -----------------------------------------------------------------------------------------
 
 print = real_print

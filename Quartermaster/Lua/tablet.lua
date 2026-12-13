@@ -532,11 +532,26 @@ local function is_input_taken()
     return taken
 end
 
+-- A campaign screen (store, map, ...) covers the game: the game then leaves a held item's window out
+-- (CharacterHUD.IsCampaignInterfaceOpen), and neither of this mod's windows is shown or counted for.
+local function is_campaign_ui_open()
+    local ok, open = pcall(function()
+        local session = Game ~= nil and Game.GameSession or nil
+        local campaign = session ~= nil and session.Campaign or nil
+        return campaign ~= nil and (campaign.ShowCampaignUI == true or campaign.ForceMapUI == true)
+    end)
+    if not ok then
+        log_error_once("Campaign", open)
+        return false
+    end
+    return open
+end
+
 -- GameScreen.AddToGUIUpdateList (after): GUI.Update and GUI.Draw handle only what was added this frame, so the
 -- hotkey's window, parented to the canvas like an item's window, is added here while it is open.
 local function add_hotkey_window()
     hotkey_shown = false
-    if not hotkey_open or hotkey_view == nil or GUI.DisableHUD == true then return end
+    if not hotkey_open or hotkey_view == nil or GUI.DisableHUD == true or is_campaign_ui_open() then return end
     hotkey_view.frame.AddToGUIUpdateList(false, 0)
     hotkey_shown = true
 end
@@ -665,6 +680,9 @@ local function tick()
         open[#open + 1] = hotkey_view
     end
     hotkey_shown = false
+    if is_campaign_ui_open() then
+        open = {}
+    end
 
     if #open == 0 then
         -- Closed: no scanning. A pass in progress is dropped.
@@ -788,7 +806,7 @@ function M.install()
     remove_window_patch()
     -- The crew walk reads GameSession.CrewManager. Registering a type twice is harmless, and the store may not
     -- have loaded; a failure here shows up later as one logged scan error.
-    for _, type_name in ipairs({ "Barotrauma.GameSession", "Barotrauma.CrewManager", }) do
+    for _, type_name in ipairs({ "Barotrauma.GameSession", "Barotrauma.CrewManager", "Barotrauma.CampaignMode", }) do
         pcall(function() LuaUserData.RegisterType(type_name) end)
     end
     hotkey = find_hotkey()
