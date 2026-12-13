@@ -59,9 +59,11 @@ files["Quartermaster/Lua/Autorun/init.lua"] = {
     read_globals = luacs_globals,
 }
 
--- The test runner defines stubs for the same globals and swaps print to capture log lines.
+-- The test runner defines stubs for the same globals, swaps print to capture log lines, and swaps dofile to
+-- make a feature's file fail to load (init.lua loads each feature with dofile).
 files["tests/run_tests.lua"] = {
     globals = {
+        "dofile",
         "Quartermaster",
         "Hook",
         "Game",

@@ -36,20 +36,259 @@ local function variant_before(a, b)
     return tostring(a) < tostring(b)
 end
 
-local function compare_rows(a, b)
-    local an, bn = lower(a.name), lower(b.name)
-    if an ~= bn then return an < bn end
-    return tostring(a.pid) < tostring(b.pid)
+-- Sort order, read once per row and holder line so sorting lowers no name: rows by name (case-insensitive), then
+-- item type; holders crew first, then containers, then loose items, each by name, then room, then key. The
+-- same comparisons as ever, field by field (MoonSharp compares strings by culture, so joined keys would not
+-- order as their parts).
+local function row_before(a, b)
+    if a.lower_name ~= b.lower_name then return a.lower_name < b.lower_name end
+    return a.pid_key < b.pid_key
 end
 
-local function compare_holders(a, b)
-    local ak, bk = KIND_ORDER[a.kind] or 9, KIND_ORDER[b.kind] or 9
-    if ak ~= bk then return ak < bk end
-    local an, bn = lower(a.name), lower(b.name)
-    if an ~= bn then return an < bn end
-    local ar, br = lower(a.room), lower(b.room)
-    if ar ~= br then return ar < br end
-    return tostring(a.key) < tostring(b.key)
+local function holder_order(line)
+    return { kind = KIND_ORDER[line.kind] or 9, name = lower(line.name), room = lower(line.room),
+        key = tostring(line.key), }
+end
+
+local function holder_before(a, b)
+    local x, y = a.order, b.order
+    if x.kind ~= y.kind then return x.kind < y.kind end
+    if x.name ~= y.name then return x.name < y.name end
+    if x.room ~= y.room then return x.room < y.room end
+    return x.key < y.key
+end
+
+-- Adds one record to the grouping state g = { rows, by_pid, holder_index, holder_orders } (see M.build). A
+-- holder's sort order is read once per holder (holder_orders, by holder key), not once per line.
+local function group_record(g, rec)
+    local pid = rec.pid
+    if pid == nil then return end
+    local row = g.by_pid[pid]
+    if row == nil then
+        local name = rec.name or tostring(pid)
+        row = {
+            pid = pid,
+            name = name,
+            lower_name = lower(name),
+            pid_key = tostring(pid),
+            icon = rec.icon,
+            total = 0,
+            by_variant = {},
+            variant_labels = {},
+            has_split = false,
+            holders = {},
+        }
+        g.by_pid[pid] = row
+        g.holder_index[pid] = {}
+        g.rows[#g.rows + 1] = row
+    end
+    local v = rec.variant
+    if v == nil then
+        v = type(rec.quality) == "number" and rec.quality or 0
+    end
+    row.total = row.total + 1
+    add_count(row.by_variant, v)
+    if rec.variant_label ~= nil then
+        row.variant_labels[v] = rec.variant_label
+    end
+    if rec.has_quality == true or rec.variant_label ~= nil then
+        row.has_split = true
+    end
+    local holder = rec.holder or {}
+    local key = holder.key or "?"
+    local line = g.holder_index[pid][key]
+    if line == nil then
+        line = {
+            key = key,
+            kind = holder.kind or M.HOLDER_LOOSE,
+            name = holder.name or "",
+            room = holder.room,
+            dead = holder.dead == true,
+            total = 0,
+            by_variant = {},
+        }
+        local order = g.holder_orders[key]
+        if order == nil then
+            order = holder_order(line)
+            g.holder_orders[key] = order
+        end
+        line.order = order
+        g.holder_index[pid][key] = line
+        row.holders[#row.holders + 1] = line
+    end
+    line.total = line.total + 1
+    add_count(line.by_variant, v)
+end
+
+-- A bottom-up merge sort of list by before(a, b), ascending and stable, that runs a budget of work at a time:
+-- sort_step moves at most budget elements and returns the moves made and whether the list is sorted, then in
+-- s.src.
+local function new_sorter(list, before)
+    return { src = list, dst = {}, n = #list, before = before, width = 1, lo = 1, i = nil, }
+end
+
+local function sort_step(s, budget)
+    local used = 0
+    while s.width < s.n do
+        if s.i == nil then
+            if s.lo > s.n then
+                s.src, s.dst = s.dst, s.src
+                s.width = s.width * 2
+                s.lo = 1
+            else
+                s.mid = math.min(s.lo + s.width - 1, s.n)
+                s.hi = math.min(s.lo + 2 * s.width - 1, s.n)
+                s.i, s.j, s.k = s.lo, s.mid + 1, s.lo
+            end
+        else
+            if used >= budget then return used, false end
+            local src, i, j = s.src, s.i, s.j
+            -- The left run's element first unless the right one sorts before it: stable.
+            if j > s.hi or (i <= s.mid and not s.before(src[j], src[i])) then
+                s.dst[s.k] = src[i]
+                s.i = i + 1
+            else
+                s.dst[s.k] = src[j]
+                s.j = j + 1
+            end
+            s.k = s.k + 1
+            used = used + 1
+            if s.k > s.hi then
+                s.i = nil
+                s.lo = s.hi + 1
+            end
+        end
+    end
+    return used, true
+end
+
+local label_for
+local counts_key
+
+-- Finishing a pass: grouping its records, sorting, and signing the rows, as a job that does at most a budget
+-- of work per call (M.finish_step), so no single frame does it all. Work is counted in units of about the same
+-- time on MoonSharp (about 2 to 4 microseconds offline): GROUP_COST per record grouped, one per element a merge
+-- sort moves (and one per list it starts), 1 + SORT_NOW_COST per line for a short holder list sorted in one go,
+-- SIGN_COST per row or holder line signed.
+local GROUP_COST = 5
+local SIGN_COST = 4
+local SORT_NOW_COST = 2
+local SORT_NOW_MAX = 16 -- longest holder list sorted in one go; a longer one gets the merge sort
+
+-- Starts a finishing job over records (a pass's). names (optional): quality names by number; with them each row
+-- gets split_text, its header split.
+-- old_rows (optional): the rows shown now; job.changed tells whether the new rows show anything different.
+function M.new_finish(records, names, old_rows)
+    return {
+        records = records or {},
+        names = names,
+        old_rows = old_rows,
+        stage = "group",
+        next = 1,
+        g = { rows = {}, by_pid = {}, holder_index = {}, holder_orders = {}, },
+        rows = nil,
+        sorter = nil,
+        changed = false,
+        done = false,
+    }
+end
+
+local holder_line_sig
+
+-- A row's signature, once its holder lines' are in parts: a string that changes whenever anything the window
+-- shows for the row changes.
+local function sign_row(row, parts, names)
+    row.holders_sig = table.concat(parts, "\n  ")
+    if names ~= nil then
+        row.split_text = row.has_split
+            and M.format_split(row.by_variant, names, M.HEADER_SEPARATOR, row.variant_labels) or ""
+    end
+    row.sig = tostring(row.pid) .. "|" .. tostring(row.name) .. "|"
+        .. counts_key(row.by_variant, row.variant_labels) .. "|" .. tostring(row.has_split) .. "|"
+        .. tostring(row.split_text) .. "\n  " .. row.holders_sig
+end
+
+-- Does at most budget units of the job's work (a budget below GROUP_COST or SIGN_COST still does one step).
+-- Returns the units done and whether the job has ended: job.rows then holds the rows (as M.build gives them,
+-- each with sig, holders_sig and, given names, split_text) and job.changed whether they differ from old_rows.
+function M.finish_step(job, budget)
+    local used = 0
+    while not job.done and used < budget do
+        local stage = job.stage
+        if stage == "group" then
+            local rec = job.records[job.next]
+            if rec == nil then
+                job.stage = "sort_holders"
+                job.next = 1
+            else
+                if used > 0 and used + GROUP_COST > budget then return used, false end
+                group_record(job.g, rec)
+                job.next = job.next + 1
+                used = used + GROUP_COST
+            end
+        elseif stage == "sort_holders" then
+            local row = job.g.rows[job.next]
+            if row == nil then
+                job.stage = "sort_rows"
+                job.sorter = new_sorter(job.g.rows, row_before)
+            elseif job.sorter == nil and #row.holders <= SORT_NOW_MAX
+                and 1 + #row.holders * SORT_NOW_COST <= budget then
+                -- A short list is sorted in one go, at SORT_NOW_COST a line; when that does not fit what is left
+                -- of this call, in the next.
+                local cost = 1 + #row.holders * SORT_NOW_COST
+                if cost > budget - used then return used, false end
+                table.sort(row.holders, holder_before)
+                used = used + cost
+                job.next = job.next + 1
+            else
+                if job.sorter == nil then
+                    job.sorter = new_sorter(row.holders, holder_before)
+                    used = used + 1
+                end
+                local moved, sorted = sort_step(job.sorter, budget - used)
+                used = used + moved
+                if sorted then
+                    row.holders = job.sorter.src
+                    job.sorter = nil
+                    job.next = job.next + 1
+                end
+            end
+        elseif stage == "sort_rows" then
+            local moved, sorted = sort_step(job.sorter, budget - used)
+            used = used + moved
+            if sorted then
+                job.rows = job.sorter.src
+                job.sorter = nil
+                job.stage = "sign"
+                job.next = 1
+                local old = job.old_rows
+                job.changed = old == nil or #old ~= #job.rows
+            end
+        else
+            local row = job.rows[job.next]
+            if row == nil then
+                job.done = true
+            else
+                if used > 0 and used + SIGN_COST > budget then return used, false end
+                local parts = job.parts or {}
+                job.parts = parts
+                local line = row.holders[#parts + 1]
+                if line ~= nil then
+                    parts[#parts + 1] = holder_line_sig(line)
+                else
+                    sign_row(row, parts, job.names)
+                    job.parts = nil
+                    if not job.changed then
+                        local old = job.old_rows[job.next]
+                        job.changed = old == nil or old.sig ~= row.sig
+                    end
+                    job.next = job.next + 1
+                end
+                used = used + SIGN_COST
+            end
+        end
+    end
+    return used, job.done
 end
 
 -- Groups records { id, pid, name, icon, variant, variant_label, has_quality, holder = { key, kind, name, room } }
@@ -58,70 +297,16 @@ end
 -- has_split, holders = { line, ... } }, where each holder line is { key, kind, name, room, total, by_variant }.
 -- has_split: the row shows its split (the item has quality, or is genetic material). Rows are sorted by
 -- name; holders put crew first, then containers, then loose items, each by name. A row's total is the sum
--- of its holder lines.
+-- of its holder lines. All in one call: the tablet runs the same work a budget at a time (M.new_finish).
 function M.build(records)
-    local by_pid = {}
-    local rows = {}
-    local holder_index = {}
-    for _, rec in ipairs(records or {}) do
-        local pid = rec.pid
-        if pid ~= nil then
-            local row = by_pid[pid]
-            if row == nil then
-                row = {
-                    pid = pid,
-                    name = rec.name or tostring(pid),
-                    icon = rec.icon,
-                    total = 0,
-                    by_variant = {},
-                    variant_labels = {},
-                    has_split = false,
-                    holders = {},
-                }
-                by_pid[pid] = row
-                holder_index[pid] = {}
-                rows[#rows + 1] = row
-            end
-            local v = rec.variant
-            if v == nil then
-                v = type(rec.quality) == "number" and rec.quality or 0
-            end
-            row.total = row.total + 1
-            add_count(row.by_variant, v)
-            if rec.variant_label ~= nil then
-                row.variant_labels[v] = rec.variant_label
-            end
-            if rec.has_quality == true or rec.variant_label ~= nil then
-                row.has_split = true
-            end
-            local holder = rec.holder or {}
-            local key = holder.key or "?"
-            local line = holder_index[pid][key]
-            if line == nil then
-                line = {
-                    key = key,
-                    kind = holder.kind or M.HOLDER_LOOSE,
-                    name = holder.name or "",
-                    room = holder.room,
-                    dead = holder.dead == true,
-                    total = 0,
-                    by_variant = {},
-                }
-                holder_index[pid][key] = line
-                row.holders[#row.holders + 1] = line
-            end
-            line.total = line.total + 1
-            add_count(line.by_variant, v)
-        end
+    local job = M.new_finish(records)
+    while not job.done do
+        M.finish_step(job, math.huge)
     end
-    table.sort(rows, compare_rows)
-    for _, row in ipairs(rows) do
-        table.sort(row.holders, compare_holders)
-    end
-    return rows
+    return job.rows
 end
 
-local function label_for(labels, q, variant_labels)
+label_for = function(labels, q, variant_labels)
     if variant_labels ~= nil and variant_labels[q] ~= nil then return variant_labels[q] end
     if type(q) ~= "number" then return tostring(q) end
     if labels ~= nil then
@@ -171,23 +356,38 @@ function M.holder_label(line, texts)
 end
 
 -- Search: a case-insensitive plain substring of the item name; an empty query matches everything.
-function M.matches(row, query)
-    local q = lower(query):gsub("^%s+", ""):gsub("%s+$", "")
+-- M.query_key trims and lowers a query once; M.matches_key tests a row against it.
+function M.query_key(query)
+    return (lower(query):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+function M.matches_key(row, q)
     if q == "" then return true end
-    return lower(row.name):find(q, 1, true) ~= nil
+    return (row.lower_name or lower(row.name)):find(q, 1, true) ~= nil
+end
+
+function M.matches(row, query)
+    return M.matches_key(row, M.query_key(query))
 end
 
 function M.filter(rows, query)
+    local q = M.query_key(query)
     local out = {}
     for _, row in ipairs(rows or {}) do
-        if M.matches(row, query) then
+        if M.matches_key(row, q) then
             out[#out + 1] = row
         end
     end
     return out
 end
 
-local function counts_key(by_variant, variant_labels)
+counts_key = function(by_variant, variant_labels)
+    local only = next(by_variant)
+    if only ~= nil and next(by_variant, only) == nil then
+        -- One variant (most holder lines): nothing to sort.
+        local label = variant_labels ~= nil and variant_labels[only] or nil
+        return tostring(only) .. "=" .. tostring(by_variant[only]) .. (label ~= nil and ("~" .. label) or "")
+    end
     local vs = {}
     for v in pairs(by_variant) do vs[#vs + 1] = v end
     table.sort(vs, variant_before)
@@ -199,27 +399,18 @@ local function counts_key(by_variant, variant_labels)
     return table.concat(parts, ",")
 end
 
+holder_line_sig = function(line)
+    return tostring(line.key) .. "|" .. tostring(line.name) .. "|" .. tostring(line.room) .. "|"
+        .. tostring(line.dead) .. "|" .. counts_key(line.by_variant)
+end
+
 -- A row's holder lines as one string: it changes whenever an expanded row's lines would.
 function M.holders_signature(row)
     local parts = {}
     for _, line in ipairs(row.holders) do
-        parts[#parts + 1] = tostring(line.key) .. "|" .. tostring(line.name) .. "|"
-            .. tostring(line.room) .. "|" .. tostring(line.dead) .. "|" .. counts_key(line.by_variant)
+        parts[#parts + 1] = holder_line_sig(line)
     end
     return table.concat(parts, "\n  ")
-end
-
--- A string that changes whenever anything the window shows changes, so an unchanged scan redraws nothing.
-function M.signature(rows)
-    local parts = {}
-    for _, row in ipairs(rows or {}) do
-        parts[#parts + 1] = tostring(row.pid) .. "|" .. tostring(row.name) .. "|"
-            .. counts_key(row.by_variant, row.variant_labels) .. "|" .. tostring(row.has_split)
-        if #row.holders > 0 then
-            parts[#parts + 1] = "  " .. M.holders_signature(row)
-        end
-    end
-    return table.concat(parts, "\n")
 end
 
 -- Scan (game objects) ---------------------------------------------------------------------------------
@@ -299,7 +490,7 @@ local function is_nested_gene(item, info)
     if container == nil then return false end
     local container_pid = prefab_id(container)
     if container_pid == nil then return false end
-    return shared.is_nested_gene(item, info.gene_slot, prefab_flags(container, container_pid).gene_slot)
+    return prefab_flags(container, container_pid).gene_slot ~= false
 end
 
 -- Returns the item's prefab info (see prefab_cache) and prefab identifier when it is listed, else nil. Listed =
@@ -346,11 +537,12 @@ end
 
 local function make_record(pass, item, id, pid, info, holder)
     local shown = prefab_display(pass, item, pid)
-    -- An item whose variant cannot be read is still counted, as "?", rather than failing the whole scan.
+    -- An item whose variant cannot be read is still counted, as "?" (core.UNKNOWN_VARIANT), rather than failing
+    -- the whole scan.
     local read = pass.try("Manifest.variant", function()
         local key, gene = shared.item_variant(item, info.gene_slot)
         return { key, gene, }
-    end) or { "?", }
+    end) or { SBQ.core.UNKNOWN_VARIANT, }
     local variant, gene = read[1], read[2]
     return {
         id = id,
@@ -437,9 +629,13 @@ function M.new_pass(try, gene_words)
         try = try,
         gene_words = gene_words,
         records = {},
+        record_count = 0,
         seen = {}, -- item ID -> { item, index (in records) } of each item counted
         crew_holders = {}, -- character ID -> crew holder, for the crew the crew stage read
         items_read = 0,
+        skipped = 0, -- items that threw and were left out, each counted once
+        skipped_ids = {}, -- item ID -> true for each of them
+        finish = nil, -- the caller's M.new_finish job once every list is read
         stage = "crew",
         done = false,
         complete = false,
@@ -458,7 +654,7 @@ end
 
 -- holder_fn(pass, item, id) returns the item's holder, or nil to leave the item out. An item already counted is
 -- skipped, unless the one counted under its ID has since been removed: the game reuses a freed ID, so this is a new
--- item, and the removed one's record is dropped (manifest.build skips a record without pid).
+-- item, and the removed one's record is dropped (grouping skips a record without pid).
 local function add_item(pass, item, holder_fn)
     local id = item.ID
     local counted = id ~= nil and pass.seen[id] or nil
@@ -472,8 +668,10 @@ local function add_item(pass, item, holder_fn)
     local holder = holder_fn(pass, item, id)
     if holder == nil then return end
     local rec = make_record(pass, item, id, pid, info, holder)
-    pass.records[#pass.records + 1] = rec
-    if id ~= nil then pass.seen[id] = { item = item, index = #pass.records, } end
+    -- A count, not #pass.records: MoonSharp works out # again after each append, walking the whole list.
+    pass.record_count = pass.record_count + 1
+    pass.records[pass.record_count] = rec
+    if id ~= nil then pass.seen[id] = { item = item, index = pass.record_count, } end
 end
 
 -- Moves the pass to its next item list: the next crew member's inventory, then the ship's items. Each list is a
@@ -541,7 +739,8 @@ end
 -- Reads at most budget items of the pass (item lists and the crew are fetched as needed and not counted).
 -- Returns true once the pass has ended: pass.complete is then true when every list was read, false when getting
 -- or reading a list failed, and the caller keeps its last complete manifest. An item that throws is skipped
--- (logged once by try) and the pass goes on. pass.records holds the records, pass.items_read the items read.
+-- (logged once by try, counted in pass.skipped) and the pass goes on. pass.records holds the records,
+-- pass.items_read the items read.
 function M.step(pass, budget)
     local read = 0
     while not pass.done do
@@ -560,7 +759,19 @@ function M.step(pass, budget)
             else
                 read = read + 1
                 pass.items_read = pass.items_read + 1
-                pass.try("Manifest.item", function() add_item(pass, item, pass.holder_fn) end)
+                local added = pass.try("Manifest.item", function()
+                    add_item(pass, item, pass.holder_fn)
+                    return true
+                end)
+                if added ~= true then
+                    -- Counted once per item: a crewmate's item is on the sub's list too, so it is read twice.
+                    local id_ok, id = pcall(function() return item.ID end)
+                    if not id_ok then id = nil end
+                    if id == nil or not pass.skipped_ids[id] then
+                        if id ~= nil then pass.skipped_ids[id] = true end
+                        pass.skipped = pass.skipped + 1
+                    end
+                end
             end
         end
     end

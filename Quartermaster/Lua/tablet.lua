@@ -6,8 +6,11 @@
 -- Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster table.
 --
 -- Frame budget: a scan pass reads at most ITEMS_PER_FRAME items per frame (manifest.step) and only while a window
--- is open; a redraw touches only the rows whose text changed, and rebuilds the list's order only when the rows
--- shown change. New rows are built at most ROWS_PER_FRAME per frame.
+-- is open; the pass is then finished (its records grouped, sorted and signed) at most FINISH_PER_FRAME units of
+-- work per frame (manifest.finish_step), and the window keeps showing the last complete list until the new one is
+-- ready. A redraw walks at most WALK_PER_FRAME rows of the list per frame, builds at most ROWS_PER_FRAME new rows
+-- or holder lines per frame, writes only the texts that changed, and rearranges the list only once the walk is
+-- done and the rows shown, or their order, changed.
 
 local SBQ = Quartermaster
 local core = SBQ.core
@@ -18,14 +21,19 @@ local M = {}
 M.manifest = manifest
 
 M.TABLET_ID = "quartermastertablet"
-M.REFRESH_INTERVAL = 1.0 -- seconds from the end of one scan pass to the start of the next, while a window is open
+M.REFRESH_INTERVAL = 1.0 -- seconds from the end of one pass (finishing included) to the next, while a window is open
 M.HOOK_NAME = "Quartermaster.tablet"
 M.ROUND_END_HOOK_NAME = "Quartermaster.tablet.roundEnd"
 -- Items one frame reads at most. The largest vanilla sub (Berilia: 1008 items, 107 item types) and its crew are
 -- read in about 28 frames, under half a second at 60 frames per second.
 M.ITEMS_PER_FRAME = 40
--- New rows one frame builds at most (each is a button and about six child components).
+-- New rows or holder lines one frame builds at most (a row is a button and about six child components).
 M.ROWS_PER_FRAME = 25
+-- Units of finishing work one frame does at most (manifest.finish_step; a unit is about 2 to 4 microseconds on
+-- MoonSharp offline). 1,000 items of 150 types finish in about 22 frames.
+M.FINISH_PER_FRAME = 600
+-- Rows of the list one frame walks at most when bringing a window up to date.
+M.WALK_PER_FRAME = 100
 M.WINDOW_PATCH_ID = "Quartermaster.tablet.window"
 M.HOTKEY_ENABLED_SETTING = "HotkeyEnabled"
 M.HOTKEY_SETTING = "Hotkey"
@@ -48,11 +56,14 @@ local hotkey_shown = false -- the window patch added the hotkey window to this f
 local hotkey = nil -- { enabled = ISettingBase<bool>, key = ISettingControl } when the settings were found
 local window_patched = false
 local rows = nil -- last complete manifest (array of rows), nil before the first complete scan
-local rows_sig = nil
-local rows_version = 0 -- bumped whenever rows change
-local last_scan = nil -- when the last scan pass ended
-local pass = nil -- the scan pass in progress (manifest.new_pass)
-local stats = nil -- { frames, total, worst } (milliseconds) of the pass timed for the console line
+local rows_skipped = 0 -- items that threw and were left out of rows
+local rows_version = 0 -- bumped whenever rows (or rows_skipped, or count_failed) change
+local count_failed = false -- the last pass failed and there is no manifest yet
+local last_scan = nil -- when the last pass ended
+local pass = nil -- the pass in progress (manifest.new_pass; pass.finish once its lists are read)
+-- { frames, total, worst } (milliseconds) of the frames timed for the console line, from the pass's first frame
+-- until its rows are on screen; ended: the pass, once it ended complete.
+local stats = nil
 local report_pending = false -- a window opened and its console line is not printed yet
 local was_open = false
 local texts_cache = nil
@@ -62,15 +73,7 @@ local logged_errors = {}
 
 -- Helpers ---------------------------------------------------------------------------------------------
 
-local function get_time()
-    if Timer ~= nil and Timer.GetTime ~= nil then
-        local ok, t = pcall(function() return Timer.GetTime() end)
-        if ok and type(t) == "number" then
-            return t
-        end
-    end
-    return os.clock()
-end
+local get_time = shared.get_time
 
 local function log_error_once(context, err)
     local msg = context .. ": " .. (tostring(err):match("^[^\r\n]*") or "")
@@ -87,13 +90,7 @@ local function try(context, fn)
 end
 
 local function text(tag, fallback)
-    local value = try("TextManager.Get", function()
-        return shared.localized_value(TextManager.Get(tag))
-    end)
-    if type(value) ~= "string" or value == "" or value == tag then
-        return fallback
-    end
-    return value
+    return shared.text(try, tag, fallback)
 end
 
 -- The window's texts, read again each time a window opens.
@@ -106,6 +103,8 @@ local function get_texts()
             unnamed_room = text("quartermaster.unnamedroom", "Unnamed room"),
             empty = text("quartermaster.empty", "Nothing found."),
             scanning = text("quartermaster.scanning", "Counting..."),
+            failed = text("quartermaster.failed", "Could not count the items. See the console (F3)."),
+            partial = text("quartermaster.partial", "[count] items could not be read, so totals may be short."),
             dead = text("quartermaster.dead", "[name] (dead)"),
         }
     end
@@ -159,6 +158,23 @@ local function held_tablets()
     return held
 end
 
+-- The game leaves a held item's window out with the HUD hidden, or while the controlled character is
+-- incapacitated or stunned (CharacterHUD.AddToGUIUpdateList); a held tablet's window is then not counted for.
+local function is_held_window_hidden()
+    local ok, hidden = pcall(function()
+        if GUI.DisableHUD == true then return true end
+        local controlled = Character ~= nil and Character.Controlled or nil
+        if controlled == nil then return false end
+        local stun = controlled.Stun
+        return controlled.IsIncapacitated == true or (type(stun) == "number" and stun > 0)
+    end)
+    if not ok then
+        log_error_once("HUD", hidden)
+        return false
+    end
+    return hidden
+end
+
 local function row_height()
     local y_scale = (GUI ~= nil and GUI.yScale) or 1.0
     return math.max(24, math.floor(y_scale * 32))
@@ -171,20 +187,56 @@ end
 
 -- Manifest --------------------------------------------------------------------------------------------
 
--- Ends the pass: a complete pass whose manifest differs from the shown one replaces it; an incomplete one keeps
--- the last complete manifest. The next pass starts REFRESH_INTERVAL later either way.
-local function finish_pass(now)
+-- Ends the pass and returns it: a finished pass whose manifest differs from the shown one (or skipped a different
+-- number of items) replaces it; a failed one keeps the last complete manifest, or marks the count failed when
+-- there is none. The next pass starts REFRESH_INTERVAL later either way.
+local function end_pass(now)
     local done = pass
     pass = nil
     last_scan = now
-    if not done.complete then return end
-    local new_rows = manifest.build(done.records)
-    local sig = manifest.signature(new_rows)
-    if sig ~= rows_sig then
-        rows = new_rows
-        rows_sig = sig
+    if not done.complete then
+        if rows == nil and not count_failed then
+            count_failed = true
+            rows_version = rows_version + 1
+        end
+        return done
+    end
+    local job = done.finish
+    if rows == nil or job.changed or done.skipped ~= rows_skipped then
+        rows = job.rows
+        rows_skipped = done.skipped
+        count_failed = false
         rows_version = rows_version + 1
     end
+    return done
+end
+
+-- One frame of the pass in progress: a budget of items read, or once every list is read, a budget of finishing
+-- work. Returns the pass once it has ended (end_pass), else nil. A step that throws (logged once) ends the pass
+-- incomplete.
+local function step_pass(now)
+    local current = pass
+    local ended = try("Manifest.pass", function()
+        if current.finish == nil then
+            if not manifest.step(current, M.ITEMS_PER_FRAME) then return false end
+            if not current.complete then return true end
+            current.finish = manifest.new_finish(current.records, get_quality_names(), rows)
+            return false
+        end
+        local _, done = manifest.finish_step(current.finish, M.FINISH_PER_FRAME)
+        return done == true
+    end)
+    if ended == false then return nil end
+    if ended == nil then current.complete = false end
+    return end_pass(now)
+end
+
+-- What the list shows: "rows" (the manifest), "scanning" (counting, no manifest yet) or "failed" (the count
+-- failed and there is no manifest yet).
+local function list_state()
+    if rows ~= nil then return "rows" end
+    if count_failed then return "failed" end
+    return "scanning"
 end
 
 -- Window ----------------------------------------------------------------------------------------------
@@ -220,6 +272,7 @@ local function toggle_row(view, pid)
     else
         view.expanded[pid] = true
     end
+    view.walk = nil
     render(view)
 end
 
@@ -232,8 +285,10 @@ local function make_search_box(rect)
 end
 
 -- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, query, expanded = { [pid] },
--- closed, is_hotkey, entries = { [pid] = cached row }, placeholders = { [tag] = block }, layout (what the list
--- holds, in order), width, dirty (rows left to build), rendered_version, rendered_query, rendered_scanning }.
+-- closed, is_hotkey, entries = { [pid] = cached row }, placeholders = { [tag] = block }, note (the partial-count
+-- note's block), layout (what the list holds, in order), layout_full (the layout came from a finished walk and
+-- shows rows), width, walk (the redraw in progress), dirty (a redraw is left to finish), rendered_version,
+-- rendered_query, rendered_state (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
     local texts = get_texts()
@@ -246,12 +301,15 @@ local function build_view(item, frame)
         is_hotkey = false,
         entries = {},
         placeholders = {},
+        note = nil,
         layout = nil,
+        layout_full = false,
         width = nil,
+        walk = nil,
         dirty = false,
         rendered_version = nil,
         rendered_query = nil,
-        rendered_scanning = nil,
+        rendered_state = nil,
     }
 
     local root = GUI.LayoutGroup(GUI.RectTransform(Vector2(0.92, 0.9), frame.RectTransform, GUI.Anchor.Center), false)
@@ -303,7 +361,9 @@ local function set_text(entry, field, block, value)
     entry[field] = value
 end
 
+-- The row's header split: the one the finishing work wrote (manifest.new_finish with names), else made here.
 local function row_split(row, names)
+    if row.split_text ~= nil then return row.split_text end
     if not row.has_split then return "" end
     return manifest.format_split(row.by_variant, names, manifest.HEADER_SEPARATOR, row.variant_labels)
 end
@@ -318,6 +378,8 @@ local function add_row(view, row, names, width)
         GUI.Alignment.Left,
         "ListBoxElement"
     )
+    -- Out of the list until the redraw places it (render): at once, so a build that throws leaves nothing behind.
+    button.RectTransform.Parent = nil
     button.UserData = "qm_row:" .. row.pid
     local pid = row.pid
     button.OnClicked = function()
@@ -363,15 +425,19 @@ local function add_row(view, row, names, width)
     split_block.AutoScaleHorizontal = true
     split_block.UserData = "qm_split"
     entry.split_block = split_block
+    entry.row_sig = row.sig
     layout.Recalculate()
     return entry
 end
 
--- Brings a built row's header up to date, writing only the texts that changed.
+-- Brings a built row's header up to date, writing only the texts that changed; a row whose signature
+-- (manifest.finish_step) is unchanged only has its marker checked.
 local function update_row(view, entry, row, names)
     set_text(entry, "marker_text", entry.marker, view.expanded[row.pid] and "-" or "+")
+    if row.sig ~= nil and entry.row_sig == row.sig then return end
     set_text(entry, "total_text", entry.total_block, tostring(row.total))
     set_text(entry, "split_text", entry.split_block, row_split(row, names))
+    entry.row_sig = row.sig
 end
 
 local function add_holder_line(view, row, line, names, texts, width)
@@ -383,6 +449,8 @@ local function add_holder_line(view, row, line, names, texts, width)
     end
     local layout = GUI.LayoutGroup(GUI.RectTransform(Point(width, line_height()), content.RectTransform), true,
         GUI.Anchor.CenterLeft)
+    -- Out of the list until the redraw places it (render): at once, as for a row.
+    layout.RectTransform.Parent = nil
     layout.Stretch = true
     layout.CanBeFocused = false
     layout.UserData = "qm_holder:" .. row.pid .. ":" .. tostring(line.key)
@@ -401,7 +469,8 @@ local function add_holder_line(view, row, line, names, texts, width)
     return layout
 end
 
--- The text shown when no row is: "qm_scanning" while the first scan runs, else "qm_empty".
+-- The text shown when no row is: "qm_scanning" while the first count runs, "qm_failed" when it failed, else
+-- "qm_empty".
 local function placeholder(view, tag, message, width)
     local block = view.placeholders[tag]
     if block == nil then
@@ -414,15 +483,96 @@ local function placeholder(view, tag, message, width)
     return block
 end
 
--- Brings the list up to date with the current manifest, the search text and the expanded rows, keeping the
--- scroll position (the search box itself is never rebuilt). Rows are built once and kept per item type; a row
--- whose counts changed gets only its changed texts. The list is cleared and refilled from the kept rows only
--- when what it shows, or its order, changed (a row shown or hidden, expanded or collapsed, or an expanded row's
--- holder lines changed); changes inside collapsed rows touch nothing.
-render = function(view)
+-- The note above the rows when the count left out items that could not be read ("qm_partial").
+local function partial_note(view, count, width)
+    local message = get_texts().partial:gsub("%[count%]", tostring(count))
+    local note = view.note
+    if note == nil then
+        local block = GUI.TextBlock(GUI.RectTransform(Point(width, row_height()), view.list.Content.RectTransform),
+            make_rich_string(message, false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.Center)
+        block.CanBeFocused = false
+        block.UserData = "qm_partial"
+        note = { block = block, text = message, }
+        view.note = note
+    end
+    set_text(note, "text", note.block, message)
+    return note.block
+end
+
+-- Puts placed (GUI components, in order) into the list when layout (a key for them) differs from what it holds,
+-- keeping the scroll position.
+local function apply_layout(view, placed, layout)
+    if layout == view.layout then return end
     local list = view.list
     local content = list.Content
-    local width = content.Rect.Width
+    local scroll = list.BarScroll
+    view.layout = nil -- cleared: a throw below must not leave it matching what the list no longer holds
+    content.ClearChildren()
+    local content_rt = content.RectTransform
+    for _, comp in ipairs(placed) do
+        comp.RectTransform.Parent = content_rt
+    end
+    list.RecalculateChildren()
+    list.UpdateScrollBarSize()
+    list.BarScroll = scroll
+    view.layout = layout
+end
+
+-- Walks one row of the list for render: builds or updates its header and, when expanded, its holder lines, and
+-- adds them to walk.placed. Returns false when the frame's build budget (walk.built) ran out first; the row is
+-- then walked again next frame (holder lines already built are kept in entry.next_lines).
+local function walk_row(view, walk, row, names, texts)
+    local width = view.width
+    local entry = view.entries[row.pid]
+    if entry == nil then
+        if walk.built >= M.ROWS_PER_FRAME then return false end
+        entry = add_row(view, row, names, width)
+        view.entries[row.pid] = entry
+        walk.built = walk.built + 1
+    else
+        update_row(view, entry, row, names)
+    end
+    if not view.expanded[row.pid] then
+        walk.placed[#walk.placed + 1] = entry.button
+        walk.keys[#walk.keys + 1] = row.pid
+        return true
+    end
+    local sig = row.holders_sig or manifest.holders_signature(row)
+    if entry.holders_sig ~= sig then
+        if entry.next_sig ~= sig then
+            entry.next_lines = {}
+            entry.next_sig = sig
+        end
+        local lines = entry.next_lines
+        while #lines < #row.holders do
+            if walk.built >= M.ROWS_PER_FRAME then return false end
+            lines[#lines + 1] = add_holder_line(view, row, row.holders[#lines + 1], names, texts, width)
+            walk.built = walk.built + 1
+        end
+        entry.holder_lines = lines
+        entry.holders_sig = sig
+        entry.next_lines = nil
+        entry.next_sig = nil
+    end
+    walk.placed[#walk.placed + 1] = entry.button
+    for _, line_block in ipairs(entry.holder_lines) do
+        walk.placed[#walk.placed + 1] = line_block
+    end
+    walk.keys[#walk.keys + 1] = row.pid .. "\1" .. sig
+    return true
+end
+
+-- Brings the list up to date with the current manifest, the search text and the expanded rows, keeping the
+-- scroll position (the search box itself is never rebuilt). A redraw is a walk over the list that may span
+-- frames: each frame walks at most WALK_PER_FRAME rows and builds at most ROWS_PER_FRAME rows or holder lines,
+-- and view.dirty stays true until the walk is done (view.walk = nil starts it again). Rows are built once and kept
+-- per item type; a row whose signature changed gets only its changed texts. The list is cleared and refilled from
+-- the kept rows only once the walk is done and what it shows, or its order, changed (a row shown or hidden,
+-- expanded or collapsed, or an expanded row's holder lines changed); changes inside collapsed rows touch nothing.
+-- Until then it keeps what it shows, except while it shows no rows yet: then each frame shows the rows walked
+-- so far.
+render = function(view)
+    local width = view.list.Content.Rect.Width
     if width <= 0 then
         width = math.floor(view.frame.Rect.Width * 0.8)
     end
@@ -431,89 +581,98 @@ render = function(view)
         view.width = width
         view.entries = {}
         view.placeholders = {}
+        view.note = nil
         view.layout = nil
+        view.layout_full = false
+        view.walk = nil
     end
+    local walk = view.walk
+    if walk == nil then
+        walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), }
+        view.walk = walk
+        -- Dirty until the walk is done, so a walk that throws part way goes on next frame.
+        view.dirty = true
+        view.rendered_version = rows_version
+        view.rendered_query = view.query
+        view.rendered_state = list_state()
+    end
+    walk.built = 0
     local texts = get_texts()
     local names = get_quality_names()
-    local scanning = rows == nil and pass ~= nil
-    local shown = manifest.filter(rows or {}, view.query)
-    local placed = {}
-    local keys = {}
-    local built = 0
-    local dirty = false
-    for _, row in ipairs(shown) do
-        local entry = view.entries[row.pid]
-        if entry == nil then
-            if built >= M.ROWS_PER_FRAME then
-                dirty = true
-                break
-            end
-            entry = add_row(view, row, names, width)
-            view.entries[row.pid] = entry
-            built = built + 1
-        else
-            update_row(view, entry, row, names)
+    local list_rows = rows or {}
+    local walked = 0
+    while walk.next <= #list_rows do
+        if walked >= M.WALK_PER_FRAME then break end
+        walked = walked + 1
+        local row = list_rows[walk.next]
+        if manifest.matches_key(row, walk.q) then
+            if not walk_row(view, walk, row, names, texts) then break end
+            walk.shown = walk.shown + 1
         end
-        placed[#placed + 1] = entry.button
-        if view.expanded[row.pid] then
-            local sig = manifest.holders_signature(row)
-            if entry.holders_sig ~= sig then
-                entry.holder_lines = {}
-                for _, line in ipairs(row.holders) do
-                    entry.holder_lines[#entry.holder_lines + 1] = add_holder_line(view, row, line, names, texts, width)
-                end
-                entry.holders_sig = sig
-            end
-            for _, line_block in ipairs(entry.holder_lines) do
-                placed[#placed + 1] = line_block
-            end
-            keys[#keys + 1] = row.pid .. "\1" .. sig
-        else
-            keys[#keys + 1] = row.pid
+        walk.next = walk.next + 1
+    end
+    if walk.next <= #list_rows then
+        view.dirty = true
+        if not view.layout_full and #walk.placed > 0 then
+            apply_layout(view, walk.placed, table.concat(walk.keys, "\n"))
         end
+        return
     end
-    if #shown == 0 then
-        local tag = scanning and "qm_scanning" or "qm_empty"
-        placed[1] = placeholder(view, tag, scanning and texts.scanning or texts.empty, width)
-        keys[1] = "\2" .. tag
+    local placed, keys = {}, {}
+    if rows ~= nil and rows_skipped > 0 then
+        placed[1] = partial_note(view, rows_skipped, width)
+        keys[1] = "\3qm_partial"
     end
-    local layout = table.concat(keys, "\n")
-    if layout ~= view.layout then
-        local scroll = list.BarScroll
-        content.ClearChildren()
-        local content_rt = content.RectTransform
-        for _, comp in ipairs(placed) do
-            comp.RectTransform.Parent = content_rt
+    for _, comp in ipairs(walk.placed) do
+        placed[#placed + 1] = comp
+    end
+    for _, key in ipairs(walk.keys) do
+        keys[#keys + 1] = key
+    end
+    if walk.shown == 0 then
+        local state = list_state()
+        local tag, message = "qm_empty", texts.empty
+        if state == "scanning" then
+            tag, message = "qm_scanning", texts.scanning
+        elseif state == "failed" then
+            tag, message = "qm_failed", texts.failed
         end
-        list.RecalculateChildren()
-        list.UpdateScrollBarSize()
-        list.BarScroll = scroll
-        view.layout = layout
+        placed[#placed + 1] = placeholder(view, tag, message, width)
+        keys[#keys + 1] = "\2" .. tag
     end
-    view.dirty = dirty
-    view.rendered_version = rows_version
-    view.rendered_query = view.query
-    view.rendered_scanning = scanning
+    apply_layout(view, placed, table.concat(keys, "\n"))
+    view.layout_full = walk.shown > 0
+    view.walk = nil
+    view.dirty = false
 end
 
 -- Hotkey ----------------------------------------------------------------------------------------------
 
+-- The setting, or nil and why not (the line the console shows).
 local function find_setting(kind, name)
     local ok, found, setting = pcall(function()
         return ConfigService.TryGetConfig(kind, SBQ.Package, name)
     end)
-    if ok and found == true and setting ~= nil then return setting end
-    return nil
+    if not ok then
+        return nil, "reading the hotkey setting " .. name .. " failed (" .. (tostring(found):match("^[^\r\n]*") or "")
+            .. "); the hotkey is off."
+    end
+    if found == true and setting ~= nil then return setting end
+    return nil, "hotkey setting not found: " .. name .. "; the hotkey is off."
 end
 
--- The hotkey's two settings (Config/Settings.xml), or nil when LuaCs did not load them.
+-- The hotkey's two settings (Config/Settings.xml), or nil and why not when they cannot be used.
 local function find_hotkey()
-    if ConfigService == nil or SettingBase == nil or SettingControl == nil or SBQ.Package == nil then
-        return nil
+    if ConfigService == nil or SettingBase == nil or SettingControl == nil then
+        return nil, "no ConfigService (needs Lua For Barotrauma with mod settings); the hotkey is off."
     end
-    local enabled = find_setting(SettingBase.Boolean, M.HOTKEY_ENABLED_SETTING)
-    local key = find_setting(SettingControl, M.HOTKEY_SETTING)
-    if enabled == nil or key == nil then return nil end
+    if SBQ.Package == nil then
+        return nil, "hotkey setting not found: Lua For Barotrauma gave no mod package; the hotkey is off."
+    end
+    local enabled, why_enabled = find_setting(SettingBase.Boolean, M.HOTKEY_ENABLED_SETTING)
+    if enabled == nil then return nil, why_enabled end
+    local key, why_key = find_setting(SettingControl, M.HOTKEY_SETTING)
+    if key == nil then return nil, why_key end
     return { enabled = enabled, key = key, }
 end
 
@@ -617,12 +776,14 @@ end
 
 -- Per frame -------------------------------------------------------------------------------------------
 
--- Per-frame check ("think"): cheap unless a window is open. While one is, a scan pass reads at most
--- ITEMS_PER_FRAME items per frame, a new pass starts REFRESH_INTERVAL after the last one ended, and a window
--- redraws only when the manifest, its search text or the scan state changed.
+-- Per-frame check ("think"): cheap unless a window is open. While one is, a pass reads at most ITEMS_PER_FRAME
+-- items per frame, then does at most FINISH_PER_FRAME units of finishing work per frame; a new pass starts
+-- REFRESH_INTERVAL after the last one ended, and a window redraws only when the manifest, its search text or the
+-- list's state changed, or a redraw is left to finish.
 local function tick()
     if not active then return end
     local held = held_tablets()
+    local held_hidden = next(held) ~= nil and is_held_window_hidden()
 
     for id, view in pairs(views) do
         if held[id] == nil then
@@ -650,7 +811,7 @@ local function tick()
                 views[id] = view
             end
         end
-        if view ~= nil and not view.closed then
+        if view ~= nil and not view.closed and not held_hidden then
             open[#open + 1] = view
         end
     end
@@ -658,7 +819,7 @@ local function tick()
     if hotkey ~= nil then
         local ok, err = pcall(hotkey_step, open)
         if not ok then
-            log_error_once("hotkey", err)
+            log_error_once("hotkey (the hotkey is now off until cl_reloadlua)", err)
             hotkey = nil
             hotkey_open = false
         end
@@ -685,7 +846,7 @@ local function tick()
     end
 
     if #open == 0 then
-        -- Closed: no scanning. A pass in progress is dropped.
+        -- Closed: no scanning. A pass in progress, finishing work included, is dropped.
         pass = nil
         stats = nil
         was_open = false
@@ -699,7 +860,8 @@ local function tick()
         report_pending = true
         texts_cache = nil
         rows = nil
-        rows_sig = nil
+        rows_skipped = 0
+        count_failed = false
         rows_version = rows_version + 1
         last_scan = nil
     end
@@ -707,23 +869,34 @@ local function tick()
     -- Time-gated only, so a scan that keeps failing is retried once per interval, not every frame.
     if pass == nil and (last_scan == nil or now - last_scan >= M.REFRESH_INTERVAL) then
         pass = manifest.new_pass(try, get_gene_words())
-        stats = report_pending and { frames = 0, total = 0, worst = 0, } or nil
+        if report_pending and stats == nil then
+            stats = { frames = 0, total = 0, worst = 0, ended = nil, }
+        end
     end
-    local finished = nil
-    if pass ~= nil and manifest.step(pass, M.ITEMS_PER_FRAME) then
-        finished = pass
-        finish_pass(now)
+    if pass ~= nil then
+        local ended = step_pass(now)
+        if ended ~= nil and stats ~= nil then
+            if ended.complete then
+                stats.ended = ended
+            else
+                stats = nil
+            end
+        end
     end
 
-    local scanning = rows == nil and pass ~= nil
+    local state = list_state()
+    local drawing = false
     for _, view in ipairs(open) do
         local query = view.search.Text
         if type(query) ~= "string" then query = "" end
         view.query = query
-        if view.dirty or view.rendered_version ~= rows_version or view.rendered_query ~= query
-            or view.rendered_scanning ~= scanning then
+        if view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state then
+            view.walk = nil
+            render(view)
+        elseif view.dirty then
             render(view)
         end
+        drawing = drawing or view.dirty
     end
 
     if stats ~= nil then
@@ -731,12 +904,11 @@ local function tick()
         stats.frames = stats.frames + 1
         stats.total = stats.total + ms
         if ms > stats.worst then stats.worst = ms end
-        if finished ~= nil then
-            if finished.complete then
-                SBQ.log(string.format("manifest: %d items read, %d rows, scan %.1f ms over %d frames, worst frame %.1f ms",
-                    finished.items_read, #(rows or {}), stats.total, stats.frames, stats.worst))
-                report_pending = false
-            end
+        -- The line covers every frame from the pass's first until its rows are on screen.
+        if stats.ended ~= nil and not drawing then
+            SBQ.log(string.format("manifest: %d items read, %d rows, scan %.1f ms over %d frames, worst frame %.1f ms",
+                stats.ended.items_read, #(rows or {}), stats.total, stats.frames, stats.worst))
+            report_pending = false
             stats = nil
         end
     end
@@ -764,20 +936,21 @@ function M.get_hotkey_view()
     return hotkey_view, hotkey_open
 end
 
--- True while a scan pass is in progress.
+-- True while a pass is in progress: reading items, or finishing (grouping, sorting, signing).
 function M.is_scanning()
     return pass ~= nil
 end
 
 -- Round end ("roundEnd"): the hotkey's window closes and the manifest is forgotten, so the next round never shows
--- this round's counts (a campaign keeps its GameSession between rounds).
+-- this round's counts (a campaign keeps its GameSession between rounds). A pass in progress is dropped.
 function M.round_end()
     hotkey_open = false
     pass = nil
     stats = nil
     was_open = false
     rows = nil
-    rows_sig = nil
+    rows_skipped = 0
+    count_failed = false
     rows_version = rows_version + 1
     last_scan = nil
 end
@@ -792,7 +965,8 @@ function M.install()
     hotkey_open = false
     hotkey_shown = false
     rows = nil
-    rows_sig = nil
+    rows_skipped = 0
+    count_failed = false
     rows_version = 0
     last_scan = nil
     pass = nil
@@ -809,9 +983,10 @@ function M.install()
     for _, type_name in ipairs({ "Barotrauma.GameSession", "Barotrauma.CrewManager", "Barotrauma.CampaignMode", }) do
         pcall(function() LuaUserData.RegisterType(type_name) end)
     end
-    hotkey = find_hotkey()
+    local why_off
+    hotkey, why_off = find_hotkey()
     if hotkey == nil then
-        SBQ.log("hotkey setting not found (needs Lua For Barotrauma with mod settings); the hotkey is off.")
+        SBQ.log(why_off)
     end
     Hook.Add("think", M.HOOK_NAME, M.tick)
     Hook.Add("roundEnd", M.ROUND_END_HOOK_NAME, function()

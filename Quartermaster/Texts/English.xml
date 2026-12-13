@@ -8,6 +8,8 @@
   <quartermaster.unnamedroom>Unnamed room</quartermaster.unnamedroom>
   <quartermaster.empty>Nothing found.</quartermaster.empty>
   <quartermaster.scanning>Counting...</quartermaster.scanning>
+  <quartermaster.failed>Could not count the items. See the console (F3).</quartermaster.failed>
+  <quartermaster.partial>[count] items could not be read, so totals may be short.</quartermaster.partial>
   <quartermaster.dead>[name] (dead)</quartermaster.dead>
   <quartermaster.clean>Clean</quartermaster.clean>
   <quartermaster.genecombined>[state] + [gene]</quartermaster.genecombined>

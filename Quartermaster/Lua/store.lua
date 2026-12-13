@@ -61,15 +61,7 @@ local InteractionType = nil
 
 -- Helpers -----------------------------------------------------------------------------------------
 
-local function get_time()
-    if Timer ~= nil and Timer.GetTime ~= nil then
-        local ok, t = pcall(function() return Timer.GetTime() end)
-        if ok and type(t) == "number" then
-            return t
-        end
-    end
-    return os.clock()
-end
+local get_time = shared.get_time
 
 local function log_error_once(context, err)
     local msg = context .. ": " .. (tostring(err):match("^[^\r\n]*") or "")
@@ -170,13 +162,7 @@ end
 -- Genetic material's variants (the tablet manifest's: shared.item_variant, shared.gene_variant_label) ----
 
 local function text(tag, fallback)
-    local value = try("TextManager.Get", function()
-        return shared.localized_value(TextManager.Get(tag))
-    end)
-    if type(value) ~= "string" or value == "" or value == tag then
-        return fallback
-    end
-    return value
+    return shared.text(try, tag, fallback)
 end
 
 local function get_gene_words()
@@ -187,7 +173,9 @@ local function get_gene_words()
 end
 
 -- shared.gene_slot, looked up once per prefab: LuaUserData.IsTargetType resolves the type on every call, and
--- every item of a prefab has the same components in the same order. False when it cannot be read.
+-- every item of a prefab has the same components in the same order. False when the type check fails (logged
+-- once, not cached, so the next item tries again): the item is then split by quality like any other item, so a
+-- broken check never turns every item of the store into "?".
 local function gene_slot_of(item, pid)
     local slot = gene_slots[pid]
     if slot ~= nil then return slot end
@@ -198,7 +186,8 @@ local function gene_slot_of(item, pid)
 end
 
 -- The item's variant and, for genetic material, its label. A gene whose variant cannot be read is "?"
--- (core.UNKNOWN_VARIANT), as on the tablet, rather than dropped or failing the store.
+-- (core.UNKNOWN_VARIANT), as on the tablet, rather than dropped or failing the store. An item whose gene type
+-- check failed (gene_slot_of) is not known to be a gene, so it is split by quality.
 local function read_variant(item, pid)
     local slot = pid ~= nil and gene_slot_of(item, pid) or false
     if not slot then

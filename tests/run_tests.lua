@@ -1794,8 +1794,9 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
     for name in pairs(env.hooks.roundEnd or {}) do round_end_hooks[#round_end_hooks + 1] = name end
     eq("no store roundEnd hook registered: only the tablet's", table.concat(round_end_hooks, ","),
         "Quartermaster.tablet.roundEnd")
-    eq("one clear log line", #env.logs, 1)
+    eq("one clear log line, then the tablet-only load line", #env.logs, 2)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
+    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.2.0), tablet only.")
 end)
 
 run_test("S4: missing StoreInfo.Identifier rolls back cleanly to pure vanilla", function()
@@ -1810,7 +1811,7 @@ run_test("S4: mid-install Hook.Patch failure rolls back all earlier patches", fu
     env.load_mod()
     eq("inactive on patch failure", Quartermaster.store.is_active(), false)
     eq("all earlier patches rolled back", env.count_patches(), 0)
-    eq("one clear log line", #env.logs, 1)
+    eq("one clear log line, then the tablet-only load line", #env.logs, 2)
 
     -- Verify store refresh shows no quality lines and selling behaves pure vanilla
     local knife = env.new_prefab("divingknife", 29)
@@ -2767,7 +2768,7 @@ run_test("S4: SendCampaignState patch failure rolls back every patch", function(
     env.load_mod()
     eq("inactive when SendCampaignState cannot be patched", Quartermaster.store.is_active(), false)
     eq("no patches remain", env.count_patches(), 0)
-    eq("one clear log line", #env.logs, 1)
+    eq("one clear log line, then the tablet-only load line", #env.logs, 2)
 end)
 
 -- T2: [-] on both tabs ------------------------------------------------------------------------------
@@ -3166,7 +3167,7 @@ run_test("B2 failed install after a reload removes the earlier load's lines and 
     env.fail_patch = "SendCampaignState"
     env.load_mod()
     eq("B2f inactive", Quartermaster.store.is_active(), false)
-    eq("B2f one log line", #env.logs, 1)
+    eq("B2f one log line, then the tablet-only load line", #env.logs, 2)
     eq("B2f list row lines removed", row.FindChild("sbq_quality_group", false), nil)
     eq("B2f list row height restored", row.Rect.Height, 80)
     eq("B2f list row top group not fixed", row._children[1].RectTransform.IsFixedSize, false)
@@ -3428,7 +3429,7 @@ run_test("MF4 missing Timer.Wait or Timer.GetTime rolls back the install", funct
         env.load_mod()
         eq("MF4 inactive without Timer." .. member, Quartermaster.store.is_active(), false)
         eq("MF4 no patches without Timer." .. member, env.count_patches(), 0)
-        eq("MF4 one log line without Timer." .. member, #env.logs, 1)
+        eq("MF4 one log line without Timer." .. member .. ", then the tablet-only load line", #env.logs, 2)
         check("MF4 log names Timer." .. member, env.logs[1] ~= nil and env.logs[1]:find("Timer", 1, true) ~= nil)
     end
 end)
@@ -3829,6 +3830,39 @@ run_test("GN5 a gene that cannot be read never breaks the store", function()
     eq("GN5 logged once", errors, 1)
 end)
 
+run_test("GN6 a gene type check that throws lists the item by quality: quality lines still work, one log line", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local hammer = gn_prefab(env, "geneticmaterialhammerhead", "Genetic Material (Hammerhead)")
+    local knife = env.new_prefab("divingknife", 29, false)
+    local real = LuaUserData.IsTargetType
+    LuaUserData.IsTargetType = function(obj, type_name)
+        if type_name == GN_COMP .. "GeneticMaterial" then error("type check failed") end
+        return real(obj, type_name)
+    end
+    local inv = {
+        gn_gene(env, hammer, { id = 6501, tainted = true, condition = 50, }),
+        gn_gene(env, hammer, { id = 6502, condition = 40, }),
+        env.new_item(knife, { id = 6511, quality = 0, }),
+        env.new_item(knife, { id = 6512, quality = 3, }),
+    }
+    local w = env.new_world(env.new_store_info("merchant_gn6", 50000), inv, {})
+    w.store_raw.UpdateOwnedItems()
+    w.store_raw.RefreshStoreSellList()
+    LuaUserData.IsTargetType = real
+    local knife_row = find_row(w.store_raw.storeSellList.Content, knife)
+    eq("GN6 quality lines still work", gn_line_texts(knife_row), "Normal quality 1/0; Masterwork quality 1/0")
+    local row = find_row(w.store_raw.storeSellList.Content, hammer)
+    eq("GN6 the gene is listed by quality (all Normal: no lines), not as ?", gn_line_texts(row), "")
+    check("GN6 no ? in the owned text", not gn_owned(row):find("?", 1, true), gn_owned(row))
+    local errors = 0
+    for _, line in ipairs(env.logs) do
+        if line:find("Store.gene_slot", 1, true) then errors = errors + 1 end
+    end
+    eq("GN6 one log line for the failed check", errors, 1)
+    eq("GN6 nothing else logged but the load line", #env.logs, 2)
+end)
+
 -- =================================================================================================
 -- Part 3: Quartermaster Tablet (manifest grouping, item scan, window)
 -- =================================================================================================
@@ -3903,9 +3937,18 @@ run_test("QM1 manifest grouping: rows by name, holders crew then containers then
     eq("QM1 search is case-insensitive", #manifest.filter(rows, "  REVOLVER "), 2)
     eq("QM1 search is a plain substring", #manifest.filter(rows, "r.v"), 0)
     eq("QM1 empty search keeps all", #manifest.filter(rows, ""), 3)
-    check("QM1 signature changes with a count", manifest.signature(rows)
-        ~= manifest.signature(manifest.build({ records[1], })))
-    eq("QM1 signature stable", manifest.signature(rows), manifest.signature(manifest.build(records)))
+    -- The finishing job compares its rows with the shown ones (job.changed), so an unchanged count redraws nothing.
+    local function changed(old, recs)
+        local job = manifest.new_finish(recs, nil, old)
+        while not job.done do manifest.finish_step(job, math.huge) end
+        return job.changed
+    end
+    eq("QM1 a count change shows as changed", changed(rows, { records[1], }), true)
+    eq("QM1 the same records show no change", changed(rows, records), false)
+    local moved = {}
+    for i, r in ipairs(records) do moved[i] = r end
+    moved[1] = rec("revolver", "Revolver", 0, loose)
+    eq("QM1 a move between holders shows as changed", changed(rows, moved), true)
 end)
 
 local function localized_value_of(loc)
@@ -4082,15 +4125,34 @@ local function qm_world(env)
     -- Character.CharacterList: every character in the round, crew or not.
     Character = { Controlled = captain, CharacterList = { captain, security, outsider, }, }
     Game.GameSession = {
-        CrewManager = { _clr_type = "Barotrauma.CrewManager", GetCharacters = function() return make_iter(W.crew) end, },
+        CrewManager = { _clr_type = "Barotrauma.CrewManager", GetCharacters = function()
+            if env.fail_crew_list then error("simulated crew list failure") end
+            return make_iter(W.crew)
+        end, },
     }
+    -- Submarine.GetItems(alsoFromConnectedSubs): the main sub's items, plus those of the same-team subs docked to
+    -- it (W.docked_items) only when asked. env.fail_sub_iter_after: the list throws after that many items.
+    W.docked_items = {}
     Submarine = {
         MainSub = {
             TeamID = "Team1",
-            GetItems = function(_connected)
+            GetItems = function(connected)
                 W.sub_scans = W.sub_scans + 1
                 if env.fail_sub_scan then error("simulated sub scan failure") end
-                return make_iter(W.sub_items)
+                local list = {}
+                for _, it in ipairs(W.sub_items) do list[#list + 1] = it end
+                if connected == true then
+                    for _, it in ipairs(W.docked_items) do list[#list + 1] = it end
+                end
+                local iter = make_iter(list)
+                local limit = env.fail_sub_iter_after
+                if limit == nil then return iter end
+                local n = 0
+                return function()
+                    n = n + 1
+                    if n > limit then error("simulated failure in the middle of the list") end
+                    return iter()
+                end
             end,
         },
     }
@@ -4110,7 +4172,8 @@ local function qm_frame(env)
     env.hooks.think["Quartermaster.tablet"]()
 end
 
--- Frames until the scan pass in progress has ended: a pass reads at most ITEMS_PER_FRAME items per frame.
+-- Frames until the pass in progress (its scan, then its finishing work) has ended: a pass reads at most
+-- ITEMS_PER_FRAME items per frame.
 -- Returns the number of frames.
 local function qm_think(env)
     qm_frame(env)
@@ -4123,7 +4186,7 @@ local function qm_think(env)
     return frames
 end
 
--- The console lines a window open prints once its first scan pass ends (items read, rows, scan time, frames,
+-- The console lines a window open prints once its first list is on screen (items read, rows, time taken, frames,
 -- worst frame).
 local QM_MANIFEST_LINE = "^%[Quartermaster%] manifest: (%d+) items read, (%d+) rows, scan ([%d%.]+) ms over (%d+) frames, "
     .. "worst frame ([%d%.]+) ms$"
@@ -4388,9 +4451,17 @@ run_test("QM7 a first scan that fails is retried once per interval, not every fr
     qm_think(env)
     eq("QM7 one scan in the same interval", W.sub_scans, 1)
     local view = Quartermaster.tablet.get_views()[W.tablet.ID]
-    check("QM7 window says nothing found", qm_find(view.list.Content, "qm_empty") ~= nil)
+    local failed_block = qm_find(view.list.Content, "qm_failed")
+    check("QM7 window says the count failed", failed_block ~= nil)
+    eq("QM7 the failed text", failed_block and failed_block.Text.SanitizedValue,
+        "Could not count the items. See the console (F3).")
+    check("QM7 never Nothing found", qm_find(view.list.Content, "qm_empty") == nil)
+    check("QM7 not Counting... either", qm_find(view.list.Content, "qm_scanning") == nil)
     env.fail_sub_scan = false
     env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_frame(env)
+    check("QM7 the retry is running", Quartermaster.tablet.is_scanning())
+    check("QM7 the failed text stays while it runs", qm_find(view.list.Content, "qm_failed") ~= nil)
     qm_think(env)
     eq("QM7 retried after the interval", W.sub_scans, 2)
     eq("QM7 rows once the scan works", qm_row_text(view, "revolver", "qm_total"), "7")
@@ -5103,11 +5174,13 @@ run_test("QM19 without LuaCs's mod settings the hotkey is off, said once, and th
     local env = new_env({ multiplayer = false, })
     ConfigService = nil
     env.load_mod()
-    local said = 0
+    local said, not_found = 0, 0
     for _, line in ipairs(env.logs) do
-        if line:find("hotkey setting not found", 1, true) then said = said + 1 end
+        if line:find("no ConfigService", 1, true) then said = said + 1 end
+        if line:find("hotkey setting not found", 1, true) then not_found = not_found + 1 end
     end
-    eq("QM19 said once", said, 1)
+    eq("QM19 no ConfigService: said once", said, 1)
+    eq("QM19 no ConfigService: not called a missing setting", not_found, 0)
     local W = qm_world(env)
     qm_think(env)
     eq("QM19 the tablet works", qm_row_text(Quartermaster.tablet.get_views()[W.tablet.ID], "revolver", "qm_total"), "7")
@@ -5226,6 +5299,613 @@ run_test("QM22 a store or map screen hides the hotkey's window, as the game hide
     campaign.ShowCampaignUI = false
     qm_think(env)
     eq("QM22 held tablet, store closed: counting again", W.sub_scans, scans + 1)
+end)
+
+-- End of a count, failures and the window's fallbacks ----------------------------------------------
+
+local QM_ALL_ROWS = "andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,smgmagazine,toolbox,"
+    .. "weldingtool,wire"
+
+-- Log lines containing every one of the given plain strings.
+local function qm_count_logs(env, ...)
+    local needles = { ... }
+    local n = 0
+    for _, line in ipairs(env.logs) do
+        local all = true
+        for _, needle in ipairs(needles) do
+            if not line:find(needle, 1, true) then all = false end
+        end
+        if all then n = n + 1 end
+    end
+    return n
+end
+
+run_test("QM23 the end-of-count work is spread over frames under its budget; the last list shows until the new one", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = qm_world(env)
+    qm_think(env)
+    local view = tablet.get_views()[W.tablet.ID]
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    view.search.Text = "rev"
+    qm_think(env)
+    view.list.BarScroll = 0.4
+    -- Not a multiple of any unit cost, so a step that does not check what is left of the budget overruns it.
+    local budget = 22
+    check("QM23 a finishing budget", type(tablet.FINISH_PER_FRAME) == "number" and tablet.FINISH_PER_FRAME >= 1)
+    tablet.FINISH_PER_FRAME = budget
+    -- Counts the units of finishing work (manifest.finish_step, called through the tablet's module) each frame.
+    local real_step = tablet.manifest.finish_step
+    local units, calls = 0, 0
+    tablet.manifest.finish_step = function(job, b)
+        local used, done = real_step(job, b)
+        units, calls = units + used, calls + 1
+        return used, done
+    end
+    W.revolver(1, { hull = W.hulls.cargo, })
+    env.advance(env.now + tablet.REFRESH_INTERVAL)
+    local most, finishing, old_kept, frames = 0, 0, true, 0
+    repeat
+        units, calls = 0, 0
+        qm_frame(env)
+        frames = frames + 1
+        if calls > 0 then
+            finishing = finishing + 1
+            if units > most then most = units end
+            if tablet.is_scanning() and qm_row_text(view, "revolver", "qm_total") ~= "7" then old_kept = false end
+        end
+    until not tablet.is_scanning() or frames > 5000
+    tablet.manifest.finish_step = real_step
+    check("QM23 finishing spans many frames", finishing > 5, tostring(finishing))
+    check("QM23 no frame does more finishing work than the budget", most >= 1 and most <= budget, tostring(most))
+    check("QM23 the last complete list shows until the new one is ready", old_kept)
+    eq("QM23 then the new totals", qm_row_text(view, "revolver", "qm_total"), "8")
+    eq("QM23 the expanded row stays expanded", #qm_holder_texts(view, "revolver"), 4)
+    eq("QM23 the search stays", qm_row_pids(view), "revolver,revolverround")
+    eq("QM23 the scroll position stays", view.list.BarScroll, 0.4)
+end)
+
+run_test("QM34 closing, round end and cl_reloadlua drop the end-of-count work in progress", function()
+    local function finishing(env)
+        local tablet = Quartermaster.tablet
+        tablet.FINISH_PER_FRAME = 5
+        local real_step = tablet.manifest.finish_step
+        local calls = 0
+        tablet.manifest.finish_step = function(...)
+            calls = calls + 1
+            return real_step(...)
+        end
+        local frames = 0
+        while calls == 0 and frames < 1000 do
+            qm_frame(env)
+            frames = frames + 1
+        end
+        check("QM34 finishing under way", calls > 0 and tablet.is_scanning())
+        return function() return calls end
+    end
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local calls = finishing(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    qm_find(view.root, "qm_close").OnClicked()
+    qm_frame(env)
+    local after = calls()
+    for _ = 1, 5 do qm_frame(env) end
+    check("QM34 closed: dropped", not Quartermaster.tablet.is_scanning())
+    eq("QM34 closed: no more finishing work", calls(), after)
+
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    W = qm_world(env)
+    calls = finishing(env)
+    env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+    check("QM34 round end: dropped", not Quartermaster.tablet.is_scanning())
+    W.put_away(W.captain)
+    after = calls()
+    for _ = 1, 5 do qm_frame(env) end
+    eq("QM34 round end: no more finishing work", calls(), after)
+
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    W = qm_world(env)
+    finishing(env)
+    env.load_mod()
+    check("QM34 reload: the new load has no work in progress", not Quartermaster.tablet.is_scanning())
+    qm_think(env)
+    eq("QM34 reload: counts afresh", qm_row_text(Quartermaster.tablet.get_views()[W.tablet.ID], "revolver", "qm_total"),
+        "7")
+end)
+
+run_test("QM24 a redraw walks at most WALK_PER_FRAME rows a frame; the console line covers every frame until rows show", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    check("QM24 a walk budget", type(tablet.WALK_PER_FRAME) == "number" and tablet.WALK_PER_FRAME >= 1)
+    tablet.WALK_PER_FRAME = 3
+    local W = qm_world(env)
+    local clock = 0
+    tablet.clock = function() clock = clock + 0.001 return clock end
+    -- Each row walked is matched against the search once (manifest.matches_key, through the tablet's module).
+    local real_match = tablet.manifest.matches_key
+    local walked = 0
+    tablet.manifest.matches_key = function(...)
+        walked = walked + 1
+        return real_match(...)
+    end
+    local most, frames, scan_end, line_at = 0, 0, nil, nil
+    repeat
+        walked = 0
+        qm_frame(env)
+        frames = frames + 1
+        if walked > most then most = walked end
+        if scan_end == nil and not tablet.is_scanning() then scan_end = frames end
+        if line_at == nil and #qm_manifest_lines(env) > 0 then line_at = frames end
+    until line_at ~= nil or frames > 5000
+    tablet.manifest.matches_key = real_match
+    local view = tablet.get_views()[W.tablet.ID]
+    eq("QM24 no frame walks more rows than the budget", most, 3)
+    eq("QM24 every row on screen once the line prints", qm_row_pids(view), QM_ALL_ROWS)
+    check("QM24 the rows took frames after the pass ended", scan_end ~= nil and line_at > scan_end,
+        tostring(scan_end) .. " / " .. tostring(line_at))
+    local line = qm_manifest_lines(env)[1] or ""
+    local _, _, scan_ms, line_frames, worst = line:match(QM_MANIFEST_LINE)
+    eq("QM24 the line counts every frame until the rows show", tonumber(line_frames), line_at)
+    eq("QM24 and times each of them", scan_ms, string.format("%.1f", line_at * 1.0))
+    eq("QM24 worst frame", worst, "1.0")
+end)
+
+run_test("QM25 a count that skipped items that threw says so once, above the rows; a clean count drops the note", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local bad, owners = {}, {}
+    for i = 1, 2 do
+        bad[i] = W.item(W.P.toolbox, { { _clr_type = QM_COMP .. "Holdable",
+            _clr_bases = { [QM_COMP .. "Pickable"] = true, }, }, { _clr_type = QM_COMP .. "ItemContainer", }, },
+            { hull = W.hulls.cargo, })
+        owners[i] = bad[i].GetRootInventoryOwner
+        bad[i].GetRootInventoryOwner = function() error("simulated item failure") end
+    end
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    local note = qm_find(view.list.Content, "qm_partial")
+    check("QM25 a note", note ~= nil)
+    eq("QM25 the note's text", note and note.Text.SanitizedValue,
+        "2 items could not be read, so totals may be short.")
+    eq("QM25 above the rows", view.list.Content._children[1], note)
+    local notes = 0
+    for _, c in ipairs(view.list.Content._children) do
+        if c.UserData == "qm_partial" then notes = notes + 1 end
+    end
+    eq("QM25 one note", notes, 1)
+    eq("QM25 the rows still listed", qm_row_text(view, "revolver", "qm_total"), "7")
+    -- The items can be read again: the next count drops the note and counts them.
+    for i = 1, 2 do bad[i].GetRootInventoryOwner = owners[i] end
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM25 no note after a clean count", qm_find(view.list.Content, "qm_partial"), nil)
+    eq("QM25 the toolboxes counted", qm_row_text(view, "toolbox", "qm_total"), "3")
+end)
+
+run_test("QM26 a held tablet's window is not counted for while the game hides it: HUD off, incapacitated, stunned", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    eq("QM26 counted while shown", W.sub_scans, 1)
+    local cases = {
+        { "HUD off", function() GUI.DisableHUD = true end, function() GUI.DisableHUD = false end, },
+        { "incapacitated", function() W.captain.IsIncapacitated = true end,
+            function() W.captain.IsIncapacitated = false end, },
+        { "stunned", function() W.captain.Stun = 2.5 end, function() W.captain.Stun = 0 end, },
+    }
+    for _, case in ipairs(cases) do
+        local name, hide, show = case[1], case[2], case[3]
+        hide()
+        local scans = W.sub_scans
+        for _ = 1, 3 do
+            env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+            qm_frame(env)
+        end
+        eq("QM26 " .. name .. ": no count", W.sub_scans, scans)
+        check("QM26 " .. name .. ": no pass", not Quartermaster.tablet.is_scanning())
+        show()
+        qm_think(env)
+        eq("QM26 " .. name .. " over: counting again", W.sub_scans, scans + 1)
+    end
+    eq("QM26 nothing logged but the load line and the manifest lines", #env.logs, 1 + #qm_manifest_lines(env))
+end)
+
+run_test("QM27 hotkey settings: a lookup that throws logs its error, apart from a missing setting; a failed hotkey frame "
+    .. "says the hotkey is off until reload", function()
+    local env = new_env({ multiplayer = false, })
+    ConfigService.TryGetConfig = function() error("config store broken") end
+    env.load_mod()
+    eq("QM27 the lookup's error logged", qm_count_logs(env, "HotkeyEnabled", "config store broken", "the hotkey is off"), 1)
+    eq("QM27 not called a missing setting", qm_count_logs(env, "hotkey setting not found"), 0)
+    eq("QM27 not called a missing ConfigService", qm_count_logs(env, "no ConfigService"), 0)
+    eq("QM27 the tablet still on", Quartermaster.tablet.is_active(), true)
+
+    local env2 = new_env({ multiplayer = false, })
+    env2.load_mod()
+    local W = qm_world(env2)
+    W.put_away(W.captain)
+    local enabled = env2.settings.HotkeyEnabled
+    enabled.Value = nil
+    setmetatable(enabled, { __index = function(_, k)
+        if k == "Value" then error("setting gone") end
+    end, })
+    qm_frame(env2)
+    qm_frame(env2)
+    eq("QM27 a failed hotkey frame says the hotkey is off until reload",
+        qm_count_logs(env2, "hotkey", "off until cl_reloadlua", "setting gone"), 1)
+    setmetatable(enabled, nil)
+    enabled.Value = true
+    qm_press(env2)
+    eq("QM27 the hotkey stays off", qm_hotkey_open(), false)
+end)
+
+run_test("QM28 items aboard craft docked to the sub are counted (Submarine.GetItems asked for them)", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local shuttle = { _clr_type = "Barotrauma.Hull", ID = 7100, DisplayName = RawLString("Shuttle"), }
+    local knife = W.item(W.P.knife, { { _clr_type = QM_COMP .. "MeleeWeapon",
+        _clr_bases = { [QM_COMP .. "Holdable"] = true, [QM_COMP .. "Pickable"] = true, }, },
+        { _clr_type = QM_COMP .. "Quality", }, }, { quality = 1, hull = shuttle, })
+    table.remove(W.sub_items)
+    W.docked_items[#W.docked_items + 1] = knife
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM28 the docked craft's knife counted", qm_row_text(view, "divingknife", "qm_total"), "2")
+    eq("QM28 in the split", qm_row_text(view, "divingknife", "qm_split"), "1 Excellent · 1 Good")
+    qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
+    eq("QM28 loose in the shuttle", qm_holder_texts(view, "divingknife")[2], "Loose in Shuttle = 1 Good")
+end)
+
+run_test("QM29 a crew list, inventory or item list that fails part way: failed text at first, else the last list", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local interval = Quartermaster.tablet.REFRESH_INTERVAL
+    env.fail_crew_list = true
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    check("QM29 crew list fails first: says the count failed", qm_find(view.list.Content, "qm_failed") ~= nil)
+    eq("QM29 crew list failure logged", qm_count_logs(env, "Manifest.crew", "simulated crew list failure"), 1)
+    env.fail_crew_list = false
+    env.advance(env.now + interval)
+    qm_think(env)
+    eq("QM29 counted once it works", qm_row_text(view, "revolver", "qm_total"), "7")
+
+    W.revolver(1, { hull = W.hulls.cargo, })
+    local find = W.security.Inventory.FindAllItems
+    W.security.Inventory.FindAllItems = function() error("simulated inventory failure") end
+    env.advance(env.now + interval)
+    qm_think(env)
+    eq("QM29 an inventory that cannot be listed keeps the last list", qm_row_text(view, "revolver", "qm_total"), "7")
+    eq("QM29 inventory failure logged", qm_count_logs(env, "Manifest.crew", "simulated inventory failure"), 1)
+    W.security.Inventory.FindAllItems = find
+
+    env.fail_sub_iter_after = 5
+    env.advance(env.now + interval)
+    qm_think(env)
+    eq("QM29 a ship's list that throws part way keeps the last list", qm_row_text(view, "revolver", "qm_total"), "7")
+    eq("QM29 the failure logged", qm_count_logs(env, "Manifest.sub", "middle of the list"), 1)
+    check("QM29 no note for a failed count", qm_find(view.list.Content, "qm_partial") == nil)
+    env.fail_sub_iter_after = nil
+    env.advance(env.now + interval)
+    qm_think(env)
+    eq("QM29 the new list once it works", qm_row_text(view, "revolver", "qm_total"), "8")
+
+    -- A ship's list that throws part way on a first count: the failed text.
+    local env2 = new_env({ multiplayer = false, })
+    env2.load_mod()
+    local W2 = qm_world(env2)
+    env2.fail_sub_iter_after = 3
+    qm_think(env2)
+    check("QM29 first count fails part way: says so",
+        qm_find(Quartermaster.tablet.get_views()[W2.tablet.ID].list.Content, "qm_failed") ~= nil)
+end)
+
+run_test("QM30 a feature whose file fails to load, or whose install throws, leaves the other working; the load line "
+    .. "names the one that loaded", function()
+    local real_dofile = dofile
+    local function load_with(env, fake)
+        dofile = fake
+        local ok, err = pcall(env.load_mod)
+        dofile = real_dofile
+        if not ok then error(err, 0) end
+    end
+    local function is_feature(path, name) return path:find("/Lua/" .. name .. ".lua", 1, true) ~= nil end
+
+    local env = new_env({ multiplayer = false, })
+    load_with(env, function(path)
+        if is_feature(path, "store") then error("simulated error loading store.lua") end
+        return real_dofile(path)
+    end)
+    eq("QM30 store.lua fails: logged", qm_count_logs(env, "store disabled", "simulated error loading store.lua"), 1)
+    eq("QM30 store.lua fails: no store", Quartermaster.store, nil)
+    eq("QM30 store.lua fails: no store patch", env.count_patches(), 0)
+    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0), tablet only.")
+    local W = qm_world(env)
+    qm_think(env)
+    eq("QM30 store.lua fails: the tablet works",
+        qm_row_text(Quartermaster.tablet.get_views()[W.tablet.ID], "revolver", "qm_total"), "7")
+
+    env = new_env({ multiplayer = false, })
+    load_with(env, function(path)
+        if is_feature(path, "tablet") then error("simulated error loading tablet.lua") end
+        return real_dofile(path)
+    end)
+    eq("QM30 tablet.lua fails: logged", qm_count_logs(env, "tablet disabled", "simulated error loading tablet.lua"), 1)
+    eq("QM30 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
+    eq("QM30 tablet.lua fails: no think hook", env.hooks.think, nil)
+    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0), store only.")
+
+    env = new_env({ multiplayer = false, })
+    load_with(env, function(path)
+        local feature = real_dofile(path)
+        if is_feature(path, "store") then
+            feature.install = function() error("simulated store install failure") end
+        end
+        return feature
+    end)
+    eq("QM30 store install throws: logged", qm_count_logs(env, "store disabled", "simulated store install failure"), 1)
+    eq("QM30 store install throws: no store roundEnd hook", env.hooks.roundEnd["Quartermaster.roundEnd"], nil)
+    eq("QM30 store install throws: the tablet on", Quartermaster.tablet.is_active(), true)
+    eq("QM30 store install throws: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0), tablet only.")
+
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    eq("QM30 both load: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0).")
+end)
+
+run_test("QM31 a new list width builds the rows again at that width; a zero width uses the window's", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    local old_button = qm_find(view.list.Content, "qm_row:revolver")
+    local created = env.gui_created
+    view.list.Content.Rect = { Width = 300, Height = 400, }
+    view.search.Text = " " -- a redraw, with every row matching
+    qm_think(env)
+    local button = qm_find(view.list.Content, "qm_row:revolver")
+    check("QM31 rows built again", button ~= nil and button ~= old_button and env.gui_created > created)
+    eq("QM31 at the new width", button and button.RectTransform.NonScaledSize.X, 300)
+    eq("QM31 every row", qm_row_pids(view), QM_ALL_ROWS)
+    eq("QM31 still expanded", #qm_holder_texts(view, "revolver"), 3)
+    eq("QM31 the old rows are gone", old_button.Parent, nil)
+    view.list.Content.Rect = { Width = 0, Height = 400, }
+    view.search.Text = ""
+    qm_think(env)
+    button = qm_find(view.list.Content, "qm_row:revolver")
+    eq("QM31 zero width: the window's", button and button.RectTransform.NonScaledSize.X,
+        math.floor(W.frame.Rect.Width * 0.8))
+    eq("QM31 zero width: every row", qm_row_pids(view), QM_ALL_ROWS)
+end)
+
+run_test("QM32 a keyboard, window patch or campaign check that throws is logged once and fails safe", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    W.put_away(W.captain)
+    env.settings.HotkeyEnabled.Value = true
+    -- The keyboard check throws: a press is taken as typing.
+    GUI.KeyboardDispatcher = setmetatable({}, { __index = function() error("no keyboard dispatcher") end, })
+    qm_press(env)
+    qm_press(env)
+    eq("QM32 keyboard check throws: nothing opens", qm_hotkey_open(), false)
+    eq("QM32 keyboard check throws: logged once", qm_count_logs(env, "KeyboardDispatcher", "no keyboard dispatcher"), 1)
+    GUI.KeyboardDispatcher = { Subscriber = nil, }
+    -- The window patch fails: nothing opens.
+    env.fail_patch = "AddToGUIUpdateList"
+    qm_press(env)
+    qm_press(env)
+    eq("QM32 window patch fails: nothing opens", qm_hotkey_open(), false)
+    eq("QM32 window patch fails: logged once", qm_count_logs(env, "Hook.Patch(GameScreen.AddToGUIUpdateList)"), 1)
+    env.fail_patch = nil
+    qm_press(env)
+    eq("QM32 opens once the patch works", qm_hotkey_open(), true)
+    -- The campaign check throws: the window is taken as not covered, so it shows and counts.
+    setmetatable(Game.GameSession, { __index = function(_, k)
+        if k == "Campaign" then error("campaign unreadable") end
+    end, })
+    local scans = W.sub_scans
+    qm_think(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_hotkey_view()
+    check("QM32 campaign check throws: drawn", qm_shown(env, view.frame))
+    check("QM32 campaign check throws: counting", W.sub_scans > scans)
+    eq("QM32 campaign check throws: logged once", qm_count_logs(env, "Campaign", "campaign unreadable"), 1)
+    setmetatable(Game.GameSession, nil)
+end)
+
+run_test("QM33 the tablet's XML: identifier, the window the game shows while held, the fabricator recipe, no price", function()
+    local f = assert(io.open(mod_dir .. "/Items/quartermastertablet.xml", "rb"))
+    local xml = f:read("*a"):gsub("<!%-%-.-%-%->", "")
+    f:close()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    eq("QM33 the identifier the window looks for", xml:match('<Item%s[^>]-identifier="([^"]+)"'), tablet.TABLET_ID)
+    local comp_attrs, comp_body = xml:match("<ItemComponent%s+([^>]-)>(.-)</ItemComponent>")
+    eq("QM33 drawn while held", comp_attrs and comp_attrs:match('drawhudwhenequipped="([^"]+)"'), "true")
+    local frame_attrs = comp_body and comp_body:match("<GuiFrame%s+([^>]-)/>") or ""
+    eq("QM33 the window's size", frame_attrs:match('relativesize="([^"]+)"'),
+        tablet.WINDOW_SIZE[1] .. "," .. tablet.WINDOW_SIZE[2])
+    eq("QM33 the item-window style", frame_attrs:match('style="([^"]+)"'), "ItemUI")
+    eq("QM33 centred", frame_attrs:match('anchor="([^"]+)"'), "Center")
+    check("QM33 held in a hand", (xml:match('<Holdable%s[^>]-slots="([^"]+)"') or ""):find("RightHand", 1, true) ~= nil)
+    local fab_attrs, fab_body = xml:match("<Fabricate%s+([^>]-)>(.-)</Fabricate>")
+    eq("QM33 made at the fabricator", fab_attrs and fab_attrs:match('suitablefabricators="([^"]+)"'), "fabricator")
+    eq("QM33 no recipe needed", fab_attrs and fab_attrs:lower():find("requiresrecipe", 1, true), nil)
+    local items, skills = {}, {}
+    for id in (fab_body or ""):gmatch('<RequiredItem%s+identifier="([^"]+)"') do items[#items + 1] = id end
+    for id, level in (fab_body or ""):gmatch('<RequiredSkill%s+identifier="([^"]+)"%s+level="([^"]+)"') do
+        skills[#skills + 1] = id .. "=" .. level
+    end
+    eq("QM33 the recipe", table.concat(items, ","), "fpgacircuit,plastic")
+    eq("QM33 the skills", table.concat(skills, ","), "mechanical=20,electrical=20")
+    eq("QM33 no Price, so no store sells it", xml:find("<Price", 1, true), nil)
+    local tf = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
+    local english = tf:read("*a"):gsub("<!%-%-.-%-%->", "")
+    tf:close()
+    eq("QM33 the failed-count text", english:match("<quartermaster%.failed>([^<]+)</quartermaster%.failed>"),
+        "Could not count the items. See the console (F3).")
+    eq("QM33 the partial-count text", english:match("<quartermaster%.partial>([^<]+)</quartermaster%.partial>"),
+        "[count] items could not be read, so totals may be short.")
+end)
+
+run_test("QM35 end-of-count work that throws ends the pass: failed text at first, else the last list; retried per interval",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = qm_world(env)
+    local real_step = tablet.manifest.finish_step
+    local calls = 0
+    tablet.manifest.finish_step = function()
+        calls = calls + 1
+        error("simulated finish failure")
+    end
+    qm_think(env)
+    local view = tablet.get_views()[W.tablet.ID]
+    check("QM35 first count: says the count failed", qm_find(view.list.Content, "qm_failed") ~= nil)
+    eq("QM35 the error logged once", qm_count_logs(env, "simulated finish failure"), 1)
+    local first = calls
+    for _ = 1, 5 do qm_frame(env) end
+    eq("QM35 not retried every frame", calls, first)
+    env.advance(env.now + tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM35 retried after the interval", calls, first + 1)
+    tablet.manifest.finish_step = real_step
+    env.advance(env.now + tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM35 rows once it works", qm_row_text(view, "revolver", "qm_total"), "7")
+
+    -- With a list on screen: the list stays, the search still filters, and a new count starts an interval later.
+    tablet.manifest.finish_step = function()
+        calls = calls + 1
+        error("simulated finish failure")
+    end
+    W.revolver(1, { hull = W.hulls.cargo, })
+    env.advance(env.now + tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM35 the last list stays", qm_row_text(view, "revolver", "qm_total"), "7")
+    view.search.Text = "rev"
+    qm_frame(env)
+    eq("QM35 the search still filters", qm_row_pids(view), "revolver,revolverround")
+    env.advance(env.now + tablet.REFRESH_INTERVAL)
+    qm_frame(env)
+    check("QM35 a new count starts", tablet.is_scanning())
+    tablet.manifest.finish_step = real_step
+    qm_think(env)
+    eq("QM35 then the new totals", qm_row_text(view, "revolver", "qm_total"), "8")
+end)
+
+run_test("QM36 a redraw that throws part way is finished in later frames", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local real_button = GUI.Button
+    local thrown = false
+    -- Throws once, building the first row's button (a row is a ListBoxElement button).
+    GUI.Button = function(rt, label, align, style)
+        if not thrown and style == "ListBoxElement" then
+            thrown = true
+            error("simulated GUI failure")
+        end
+        return real_button(rt, label, align, style)
+    end
+    qm_think(env)
+    for _ = 1, 3 do qm_frame(env) end
+    GUI.Button = real_button
+    check("QM36 the button threw", thrown)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM36 the rows appear", qm_row_pids(view), QM_ALL_ROWS)
+end)
+
+-- Makes reading it.Removed (the first thing the scan reads of an item) throw.
+local function qm_unreadable(it)
+    local mt = getmetatable(it)
+    local base = mt.__index
+    it.Removed = nil
+    mt.__index = function(t, key)
+        if key == "Removed" then error("simulated unreadable item") end
+        return base(t, key)
+    end
+end
+
+run_test("QM37 the partial note follows the skipped count even when the rows stay the same", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM37 no note at first", qm_find(view.list.Content, "qm_partial"), nil)
+    -- A hidden knife: left out of the rows whether it can be read or not.
+    qm_unreadable(W.item(W.P.knife, { { _clr_type = QM_COMP .. "MeleeWeapon",
+        _clr_bases = { [QM_COMP .. "Holdable"] = true, [QM_COMP .. "Pickable"] = true, }, }, },
+        { hidden = true, hull = W.hulls.cargo, }))
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    local note = qm_find(view.list.Content, "qm_partial")
+    eq("QM37 the note appears", note and note.Text.SanitizedValue, "1 items could not be read, so totals may be short.")
+    eq("QM37 the rows the same", qm_row_pids(view), QM_ALL_ROWS)
+end)
+
+run_test("QM38 an unreadable item in a crewmate's inventory (also on the sub's list) is reported once", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local held = W.revolver(2)
+    W.give(W.security, held)
+    qm_unreadable(held)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    local note = qm_find(view.list.Content, "qm_partial")
+    eq("QM38 counted once", note and note.Text.SanitizedValue, "1 items could not be read, so totals may be short.")
+end)
+
+run_test("QM39 a row or holder line that always fails to build leaves nothing behind in the list", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local real_group, real_block = GUI.LayoutGroup, GUI.TextBlock
+    -- Every row fails after its button is made.
+    local real_button = GUI.Button
+    local built = 0
+    GUI.Button = function(rt, label, align, style)
+        if style == "ListBoxElement" then
+            built = built + 1
+            GUI.LayoutGroup = function() error("simulated GUI failure") end
+        else
+            GUI.LayoutGroup = real_group
+        end
+        return real_button(rt, label, align, style)
+    end
+    qm_think(env)
+    for _ = 1, 10 do qm_frame(env) end
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    check("QM39 the row was retried", built > 5)
+    check("QM39 no half-built rows pile up", #view.list.Content._children <= 1)
+    -- The same for a holder line.
+    GUI.Button = real_button
+    GUI.LayoutGroup = real_group
+    qm_frame(env)
+    eq("QM39 the rows appear once building works", qm_row_pids(view), QM_ALL_ROWS)
+    local children = #view.list.Content._children
+    GUI.TextBlock = function() error("simulated GUI failure") end
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    for _ = 1, 10 do qm_frame(env) end
+    eq("QM39 no half-built holder lines pile up", #view.list.Content._children, children)
+    GUI.TextBlock = real_block
 end)
 
 -- Summary -----------------------------------------------------------------------------------------

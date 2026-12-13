@@ -59,13 +59,20 @@ end
 -- Quartermaster Tablet feature ------------------------------------------------------------------------
 
 SBQ.tablet = load_feature("tablet")
+local tablet_ok = false
 if SBQ.tablet ~= nil then
-    local ok_call, err = pcall(SBQ.tablet.install)
+    local ok_call, ok = pcall(SBQ.tablet.install)
     if not ok_call then
-        SBQ.log("tablet disabled: " .. tostring(err))
+        SBQ.log("tablet disabled: " .. tostring(ok))
     end
+    tablet_ok = ok_call and ok == true
 end
 
-if store_ok then
+-- One load line: plain with both features, naming the one that loaded otherwise (the other logged why not).
+if store_ok and tablet_ok then
     SBQ.log("loaded (v" .. SBQ.VERSION .. ").")
+elseif store_ok then
+    SBQ.log("loaded (v" .. SBQ.VERSION .. "), store only.")
+elseif tablet_ok then
+    SBQ.log("loaded (v" .. SBQ.VERSION .. "), tablet only.")
 end

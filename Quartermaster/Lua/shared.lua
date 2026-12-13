@@ -49,6 +49,29 @@ function M.localized_value(loc)
     return tostring(loc)
 end
 
+-- The game's clock (Timer.GetTime, seconds), or os.clock when it cannot be read.
+function M.get_time()
+    if Timer ~= nil and Timer.GetTime ~= nil then
+        local ok, t = pcall(function() return Timer.GetTime() end)
+        if ok and type(t) == "number" then
+            return t
+        end
+    end
+    return os.clock()
+end
+
+-- The game's text for tag, or fallback when it has none. try(context, fn) runs fn under the caller's error
+-- handling and returns nil on error.
+function M.text(try, tag, fallback)
+    local value = try("TextManager.Get", function()
+        return M.localized_value(TextManager.Get(tag))
+    end)
+    if type(value) ~= "string" or value == "" or value == tag then
+        return fallback
+    end
+    return value
+end
+
 -- Item rules shared with vanilla's owned-item scan (Store.UpdateOwnedItems, Store.cs:2026-2040) ----------
 
 function M.is_item_and_containers_interactable(item)
@@ -175,17 +198,6 @@ function M.item_variant(item, gene_slot)
         key = key .. "|" .. tostring(nested.Prefab.Identifier)
     end
     return key, { tainted = tainted, nested = nested, }
-end
-
--- True for a gene combined into another gene: it is part of that gene, not a copy of its own.
--- gene_slot and container_gene_slot (optional): M.gene_slot for the item's and its container's prefabs.
-function M.is_nested_gene(item, gene_slot, container_gene_slot)
-    local container = item.Container
-    if container == nil then return false end
-    if gene_slot == nil then gene_slot = M.gene_slot(item) end
-    if not gene_slot then return false end
-    if container_gene_slot == nil then container_gene_slot = M.gene_slot(container) end
-    return container_gene_slot ~= false
 end
 
 local function replace_literal(s, tag, value)
