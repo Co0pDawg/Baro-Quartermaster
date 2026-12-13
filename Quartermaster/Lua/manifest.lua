@@ -419,6 +419,8 @@ end
 
 local PICKABLE_CLASS = "Barotrauma.Items.Components.Pickable"
 local QUALITY_CLASS = "Barotrauma.Items.Components.Quality"
+-- A door, hatch or duct block: part of the sub, though Door derives from Pickable (a crowbar forces it).
+local DOOR_CLASS = "Barotrauma.Items.Components.Door"
 
 local iter_clr = shared.iter_clr
 
@@ -439,6 +441,9 @@ local function prefab_flags(item, pid)
             -- Holdable, Wearable, MeleeWeapon, Throwable and IdCard all derive from Pickable.
             if LuaUserData.IsTargetType(comp, PICKABLE_CLASS) then
                 info.pickable = true
+            end
+            if LuaUserData.IsTargetType(comp, DOOR_CLASS) then
+                info.door = true
             end
             if LuaUserData.IsTargetType(comp, QUALITY_CLASS) then
                 info.has_quality = true
@@ -502,7 +507,7 @@ function M.check_item(item)
     local pid = prefab_id(item)
     if pid == nil then return nil end
     local info = prefab_flags(item, pid)
-    if not info.pickable then return nil end
+    if not info.pickable or info.door then return nil end
     -- Only a Holdable or a Wire makes an item a fitting, so an item type with neither skips the component walk.
     if info.fittable and shared.is_fitting(item, info.kinds) then return nil end
     if is_nested_gene(item, info) then return nil end

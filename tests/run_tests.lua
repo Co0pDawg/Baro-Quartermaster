@@ -5908,6 +5908,21 @@ run_test("QM39 a row or holder line that always fails to build leaves nothing be
     GUI.TextBlock = real_block
 end)
 
+run_test("QM40 doors, hatches and duct blocks are part of the sub, not stock (Door derives from Pickable)", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    for _, id in ipairs({ "door", "hatchwbuttons", "ductblock", }) do
+        local p = env.new_prefab(id, 100)
+        p.Name = RawLString(id)
+        W.item(p, { { _clr_type = QM_COMP .. "Door",
+            _clr_bases = { [QM_COMP .. "Pickable"] = true, }, }, }, { hull = W.hulls.cargo, })
+    end
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM40 only the stock is listed", qm_row_pids(view), QM_ALL_ROWS)
+end)
+
 -- Summary -----------------------------------------------------------------------------------------
 
 print = real_print
