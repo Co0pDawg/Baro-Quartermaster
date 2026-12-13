@@ -24,6 +24,10 @@ local luacs_globals = {
     "Character",
     "Submarine",
     "Timer",
+    -- LuaCs mod settings: ConfigService.TryGetConfig and the setting types' statics (the tablet's hotkey).
+    "ConfigService",
+    "SettingBase",
+    "SettingControl",
 }
 
 -- core.lua is pure logic and must not touch any game globals.
@@ -76,6 +80,9 @@ files["tests/run_tests.lua"] = {
         "Character",
         "Submarine",
         "Timer",
+        "ConfigService",
+        "SettingBase",
+        "SettingControl",
         "print",
     },
 }

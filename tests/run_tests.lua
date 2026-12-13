@@ -629,7 +629,9 @@ local function new_env(opts)
         end,
     }
 
+    env.gui_created = 0 -- GUI components built, so a test can show a redraw built nothing
     local function new_gui_component(clr_type, rect_t)
+        env.gui_created = env.gui_created + 1
         local comp = {
             _clr_type = clr_type,
             _children = {},
@@ -662,15 +664,21 @@ local function new_env(opts)
                 if comp._children[i] == child then
                     table.remove(comp._children, i)
                     child.Parent = nil
+                    rawset(child.RectTransform, "_parent", nil)
                     return
                 end
             end
         end
         function comp.Recalculate() end
+        -- GUIComponent.AddToGUIUpdateList: records what the game would update and draw this frame.
+        function comp.AddToGUIUpdateList(_ignore_children, _order)
+            env.gui_update_list[#env.gui_update_list + 1] = comp
+        end
         -- GUIComponent.ClearChildren (RectTransform.ClearChildren): every child leaves the component.
         function comp.ClearChildren()
             for _, child in ipairs(comp._children) do
                 child.Parent = nil
+                rawset(child.RectTransform, "_parent", nil)
             end
             comp._children = {}
             comp.clear_calls = (comp.clear_calls or 0) + 1
@@ -698,7 +706,7 @@ local function new_env(opts)
         end
         local rt = {
             NonScaledSize = { X = w, Y = h, },
-            Parent = parent_rt,
+            _parent = parent_rt,
             Anchor = anchor or "TopLeft",
             AbsoluteOffset = { X = 0, Y = 0, },
             IsFixedSize = false,
@@ -715,7 +723,34 @@ local function new_env(opts)
         function rt.SetPosition(a)
             rt.Anchor = a
         end
-        return rt
+        -- RectTransform.Parent: setting it leaves the old parent and joins the new one as its last child.
+        return setmetatable(rt, {
+            __index = function(t, key)
+                if key == "Parent" then return rawget(t, "_parent") end
+                return nil
+            end,
+            __newindex = function(t, key, value)
+                if key ~= "Parent" then
+                    rawset(t, key, value)
+                    return
+                end
+                local comp = rawget(t, "GUIComponent")
+                local old = rawget(t, "_parent")
+                if comp ~= nil and old ~= nil and old.GUIComponent ~= nil then
+                    local siblings = old.GUIComponent._children
+                    for i = #siblings, 1, -1 do
+                        if siblings[i] == comp then table.remove(siblings, i) end
+                    end
+                end
+                rawset(t, "_parent", value)
+                if comp ~= nil then
+                    comp.Parent = value ~= nil and value.GUIComponent or nil
+                    if comp.Parent ~= nil then
+                        comp.Parent._children[#comp.Parent._children + 1] = comp
+                    end
+                end
+            end,
+        })
     end
 
     GUI = {
@@ -782,6 +817,50 @@ local function new_env(opts)
         frame.drag_handle = handle
         return frame
     end
+
+    -- The hotkey's window: GUI.Frame and GUI.DragHandle on the canvas (LuaCs's GUI.Canvas is the GUICanvas
+    -- class; its Instance is the canvas), GUI.KeyboardDispatcher.Subscriber (the focused text box, nil when no
+    -- one types) and GUI.DisableHUD. env.gui_update_list: what AddToGUIUpdateList added this frame.
+    env.gui_update_list = {}
+    env.canvas = new_rect_transform({ X = 1920, Y = 1080, }, nil)
+    GUI.Canvas = { Instance = env.canvas, }
+    GUI.Frame = function(rt, style)
+        local frame = new_gui_component("Barotrauma.GUIFrame", rt)
+        frame.Style = style
+        return frame
+    end
+    GUI.DragHandle = function(rt, element_to_move, style)
+        local handle = new_gui_component("Barotrauma.GUIDragHandle", rt)
+        handle.ElementToMove = element_to_move
+        handle.Style = style
+        return handle
+    end
+    GUI.KeyboardDispatcher = { Subscriber = nil, }
+    GUI.DisableHUD = false
+    -- GUI.InputBlockingMenuOpen: the pause menu, the settings menu, the console, the tab menu or the campaign
+    -- interface is open.
+    GUI.InputBlockingMenuOpen = false
+
+    -- LuaCs mod settings: ConfigService.TryGetConfig(type, package, name) returns (found, setting) for the
+    -- settings Config/Settings.xml declares, when the type matches (SettingBase.Boolean: ISettingBase<bool>,
+    -- SettingControl: ISettingControl). The control's IsHit is true while env.settings.Hotkey.hit is.
+    env.package = { Name = "Quartermaster", }
+    env.settings = {
+        HotkeyEnabled = { _kind = "bool", Value = false, },
+        Hotkey = { _kind = "control", hit = false, },
+    }
+    function env.settings.Hotkey.IsHit() return env.settings.Hotkey.hit end
+    SettingBase = { Boolean = { _kind = "bool", }, }
+    SettingControl = { _kind = "control", }
+    ConfigService = {
+        TryGetConfig = function(kind, package, name)
+            local setting = env.settings[name]
+            if package ~= env.package or setting == nil or kind == nil or kind._kind ~= setting._kind then
+                return false, nil
+            end
+            return true, setting
+        end,
+    }
 
     -- Patch runner helper mirroring LuaPatcherService (with DynValue.IsVoid check!)
     function env.call_patched(class_name, method, instance, param_dict, orig_fn)
@@ -1672,10 +1751,12 @@ local function new_env(opts)
         }
     end
 
+    -- LuaCs runs init.lua with the mod's folder and a table describing the mod (LuaScriptManagementService
+    -- .ExecuteLoadedScripts: OwnerPackage.Dir, the mod table with Package).
     function env.load_mod()
         local chunk, err = loadfile(init_path)
         assert(chunk, err)
-        chunk(mod_dir)
+        chunk(mod_dir, { Package = env.package, Name = env.package.Name, Path = mod_dir, })
     end
 
     return env
@@ -1708,7 +1789,11 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
     env.load_mod()
     eq("inactive on missing member", Quartermaster.store.is_active(), false)
     eq("zero patches remain", env.count_patches(), 0)
-    eq("no roundEnd hook registered", env.hooks.roundEnd, nil)
+    -- The store registers no roundEnd hook; the only one is the tablet's (it loads on its own).
+    local round_end_hooks = {}
+    for name in pairs(env.hooks.roundEnd or {}) do round_end_hooks[#round_end_hooks + 1] = name end
+    eq("no store roundEnd hook registered: only the tablet's", table.concat(round_end_hooks, ","),
+        "Quartermaster.tablet.roundEnd")
     eq("one clear log line", #env.logs, 1)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
 end)
@@ -4015,8 +4100,39 @@ local function qm_world(env)
     return W
 end
 
-local function qm_think(env)
+-- One game frame: GameScreen.AddToGUIUpdateList builds the frame's GUI update list (the hotkey window's patch
+-- runs after it), then the think hook runs (GameMain.Update: the GUI update list, GUI.Update, then
+-- CoroutineManager.Update, which LuaCs's think follows).
+local function qm_frame(env)
+    env.gui_update_list = {}
+    env.call_patched("Barotrauma.GameScreen", "AddToGUIUpdateList", { _clr_type = "Barotrauma.GameScreen", }, {},
+        function() return nil end)
     env.hooks.think["Quartermaster.tablet"]()
+end
+
+-- Frames until the scan pass in progress has ended: a pass reads at most ITEMS_PER_FRAME items per frame.
+-- Returns the number of frames.
+local function qm_think(env)
+    qm_frame(env)
+    local frames = 1
+    while Quartermaster.tablet.is_scanning() do
+        frames = frames + 1
+        assert(frames < 1000, "the scan pass never ended")
+        qm_frame(env)
+    end
+    return frames
+end
+
+-- The console lines a window open prints once its first scan pass ends (items read, rows, scan time, frames,
+-- worst frame).
+local QM_MANIFEST_LINE = "^%[Quartermaster%] manifest: (%d+) items read, (%d+) rows, scan ([%d%.]+) ms over (%d+) frames, "
+    .. "worst frame ([%d%.]+) ms$"
+local function qm_manifest_lines(env)
+    local out = {}
+    for _, line in ipairs(env.logs) do
+        if line:find(QM_MANIFEST_LINE) then out[#out + 1] = line end
+    end
+    return out
 end
 
 -- Finds a GUI child by UserData anywhere under comp.
@@ -4074,6 +4190,7 @@ run_test("QM2 scan: holders, nesting and exclusions on the mockup ship; window s
     env.load_mod()
     eq("QM2 tablet active", Quartermaster.tablet.is_active(), true)
     eq("QM2 tablet adds no patch", env.count_patches(), 10)
+    eq("QM2 nothing logged but the load line (hotkey settings found)", #env.logs, 1)
     local W = qm_world(env)
     qm_think(env)
     local view = Quartermaster.tablet.get_views()[W.tablet.ID]
@@ -4116,7 +4233,8 @@ run_test("QM2 scan: holders, nesting and exclusions on the mockup ship; window s
     eq("QM2 loose knife", qm_holder_texts(view, "divingknife")[1], "Loose in Cargo bay = 1 Excellent")
     qm_find(view.list.Content, "qm_row:revolver").OnClicked()
     eq("QM2 collapse hides the lines", #qm_holder_texts(view, "revolver"), 0)
-    eq("QM2 no error logged", #env.logs, 1)
+    eq("QM2 no error logged: the load line and the window's manifest line only", #env.logs, 2)
+    eq("QM2 one manifest line for the one window open", #qm_manifest_lines(env), 1)
 end)
 
 run_test("QM3 window: open while held, close button, closed until put away, back on the next hold", function()
@@ -4376,7 +4494,8 @@ run_test("QM8 genetic material: split clean and tainted, a combined gene listed 
     eq("QM8 combined gene left out even with an open nest", qm_row_text(view, "geneticmaterialmudraptor", "qm_total"),
         "3")
     check("QM8 no husk row with an open nest", qm_find(view.list.Content, "qm_row:geneticmaterialhusk") == nil)
-    eq("QM8 no error logged", #env.logs, 1)
+    eq("QM8 no error logged: the load line and the window's manifest line only", #env.logs, 2)
+    eq("QM8 one manifest line", #qm_manifest_lines(env), 1)
 end)
 
 run_test("QM11 a gene that cannot be read does not blank the list", function()
@@ -4402,7 +4521,8 @@ run_test("QM11 a gene that cannot be read does not blank the list", function()
     eq("QM11 the gene is still counted", qm_row_text(view, "geneticmaterialmudraptor", "qm_total"), "3")
     eq("QM11 unread gene shows as unknown", qm_row_text(view, "geneticmaterialmudraptor", "qm_split"),
         "1 ? · 1 Clean · 1 Tainted")
-    eq("QM11 error logged once", #env.logs, 2)
+    eq("QM11 error logged once: the load line, the error and the window's manifest line", #env.logs, 3)
+    eq("QM11 one manifest line", #qm_manifest_lines(env), 1)
 end)
 
 run_test("QM9 gene words from the game's text, and fallbacks", function()
@@ -4470,7 +4590,8 @@ run_test("QM12 a dead crewmate's items aboard stay listed under their name, mark
     env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
     qm_think(env)
     eq("QM12 another team's body is not listed", qm_row_text(view, "revolver", "qm_total"), "5")
-    eq("QM12 no error logged", #env.logs, 1)
+    eq("QM12 no error logged: the load line and the window's manifest line only", #env.logs, 2)
+    eq("QM12 one manifest line", #qm_manifest_lines(env), 1)
 end)
 
 run_test("QM13 an item that throws is skipped and logged once; the rest are listed", function()
@@ -4497,6 +4618,574 @@ run_test("QM13 an item that throws is skipped and logged once; the rest are list
         if line:find("Manifest.item", 1, true) then errors = errors + 1 end
     end
     eq("QM13 logged once", errors, 1)
+end)
+
+-- Frame budget, redraws and the hotkey -------------------------------------------------------------
+
+-- Counts the items the scan pulls from the crew's inventories and the ship's item list.
+local function qm_count_pulls(W)
+    local counter = { n = 0, }
+    local function counting(iter)
+        return function()
+            local it = iter()
+            if it ~= nil then counter.n = counter.n + 1 end
+            return it
+        end
+    end
+    for _, ch in ipairs({ W.captain, W.security, }) do
+        local find = ch.Inventory.FindAllItems
+        ch.Inventory.FindAllItems = function(...) return counting(find(...)) end
+    end
+    local get_items = Submarine.MainSub.GetItems
+    Submarine.MainSub.GetItems = function(...) return counting(get_items(...)) end
+    return counter
+end
+
+-- Presses the hotkey for one frame (SettingControl.IsHit is true for the frame the key goes down).
+local function qm_press(env)
+    env.settings.Hotkey.hit = true
+    qm_frame(env)
+    env.settings.Hotkey.hit = false
+end
+
+-- Whether the game would update and draw frame this frame.
+local function qm_shown(env, frame)
+    for _, c in ipairs(env.gui_update_list) do
+        if c == frame then return true end
+    end
+    return false
+end
+
+local function qm_hotkey_open()
+    local _, is_open = Quartermaster.tablet.get_hotkey_view()
+    return is_open
+end
+
+run_test("QM14 one frame reads at most ITEMS_PER_FRAME items; the pass spans frames; one console line per open", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local budget = Quartermaster.tablet.ITEMS_PER_FRAME
+    check("QM14 a budget", type(budget) == "number" and budget >= 1)
+    -- A ship four budgets larger: loose Good revolvers in the cargo bay.
+    for _ = 1, budget * 4 do W.revolver(1, { hull = W.hulls.cargo, }) end
+    local pulls = qm_count_pulls(W)
+    local clock = 0
+    Quartermaster.tablet.clock = function() clock = clock + 0.001 return clock end
+    local expected = #W.captain._items + #W.security._items + #W.sub_items
+    local most, frames = 0, 0
+    repeat
+        local before = pulls.n
+        qm_frame(env)
+        frames = frames + 1
+        if pulls.n - before > most then most = pulls.n - before end
+    until not Quartermaster.tablet.is_scanning() or frames > 1000
+    eq("QM14 no frame reads more than the budget", most, budget)
+    check("QM14 the pass spans several frames", frames >= math.ceil(expected / budget), tostring(frames))
+    eq("QM14 every item read once", pulls.n, expected)
+    eq("QM14 the ship's list fetched once", W.sub_scans, 1)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("QM14 every copy counted", qm_row_text(view, "revolver", "qm_total"), tostring(7 + budget * 4))
+    local lines = qm_manifest_lines(env)
+    eq("QM14 one console line", #lines, 1)
+    local items, row_count, scan_ms, line_frames, worst = lines[1]:match(QM_MANIFEST_LINE)
+    eq("QM14 line: items read", tonumber(items), expected)
+    eq("QM14 line: rows", tonumber(row_count), 10)
+    eq("QM14 line: frames", tonumber(line_frames), frames)
+    eq("QM14 line: scan time, every frame of the pass", scan_ms, string.format("%.1f", frames * 1.0))
+    eq("QM14 line: worst frame", worst, "1.0")
+    -- Later passes while the window stays open print nothing; the next open prints again.
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM14 rescanned", W.sub_scans, 2)
+    eq("QM14 still one line", #qm_manifest_lines(env), 1)
+    qm_find(view.root, "qm_close").OnClicked()
+    qm_think(env)
+    W.put_away(W.captain)
+    qm_think(env)
+    W.hold(W.captain, W.tablet)
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM14 one more line for the next open", #qm_manifest_lines(env), 2)
+end)
+
+run_test("RX1 an item a crewmate picks up during the pass, after their inventory was read, is still counted", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local budget = Quartermaster.tablet.ITEMS_PER_FRAME
+    local last = nil
+    for _ = 1, budget * 4 do last = W.revolver(1, { hull = W.hulls.cargo, }) end
+    qm_frame(env)
+    check("RX1 the crew's inventories are read, the ship's list is not finished", Quartermaster.tablet.is_scanning())
+    -- The captain picks up the last loose revolver, which the ship's list has not reached yet.
+    W.give(W.captain, last)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("RX1 every copy counted", qm_row_text(view, "revolver", "qm_total"), tostring(7 + budget * 4))
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    eq("RX1 under the captain", qm_holder_texts(view, "revolver")[1], "Captain = 1 Masterwork, 1 Good")
+end)
+
+run_test("RX2 an item counted, then removed, whose ID a new item reuses during the pass: the new one counts", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local budget = Quartermaster.tablet.ITEMS_PER_FRAME
+    -- The captain carries a budget of Good revolvers, so the crew's inventories take more than one frame.
+    for _ = 1, budget do W.give(W.captain, W.revolver(1)) end
+    local cap_rev = W.captain._items[1]
+    eq("RX2 the captain's Masterwork revolver is read first", cap_rev.Quality, 3)
+    qm_frame(env)
+    check("RX2 still reading the crew", Quartermaster.tablet.is_scanning() and W.sub_scans == 0)
+    -- It is sold (removed), and a revolver spawned loose in the cargo bay gets its freed ID.
+    cap_rev.Removed = true
+    for i, it in ipairs(W.sub_items) do
+        if it == cap_rev then table.remove(W.sub_items, i) break end
+    end
+    local spawned = W.revolver(1, { hull = W.hulls.cargo, })
+    spawned.ID = cap_rev.ID
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("RX2 total", qm_row_text(view, "revolver", "qm_total"), tostring(7 - 1 + budget + 1))
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    local lines = qm_holder_texts(view, "revolver")
+    eq("RX2 the removed one is gone from the captain", lines[1], "Captain = " .. budget .. " Good")
+    eq("RX2 the new one counts", lines[#lines], "Loose in Cargo bay = 1 Good")
+end)
+
+run_test("RX3 a window that opens again counts afresh at once and shows Counting... instead of the old rows", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    eq("RX3 first open", qm_row_text(view, "revolver", "qm_total"), "7")
+    qm_find(view.root, "qm_close").OnClicked()
+    qm_think(env)
+    W.revolver(1, { hull = W.hulls.cargo, })
+    W.put_away(W.captain)
+    qm_think(env)
+    -- Held again at once, well inside REFRESH_INTERVAL.
+    W.hold(W.captain, W.tablet)
+    qm_frame(env)
+    check("RX3 a new pass at once", Quartermaster.tablet.is_scanning() and W.sub_scans == 2)
+    check("RX3 Counting... while it runs", qm_find(view.list.Content, "qm_scanning") ~= nil)
+    eq("RX3 no old rows", qm_row_text(view, "revolver", "qm_total"), nil)
+    qm_think(env)
+    eq("RX3 fresh counts", qm_row_text(view, "revolver", "qm_total"), "8")
+end)
+
+run_test("RX4 round end closes the hotkey's window and forgets the manifest; next round counts afresh", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local budget = Quartermaster.tablet.ITEMS_PER_FRAME
+    for _ = 1, budget do W.revolver(1, { hull = W.hulls.cargo, }) end
+    W.put_away(W.captain)
+    env.settings.HotkeyEnabled.Value = true
+    qm_press(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_hotkey_view()
+    eq("RX4 open in the round", qm_row_text(view, "revolver", "qm_total"), tostring(7 + budget))
+    local round_end = env.hooks.roundEnd ~= nil and env.hooks.roundEnd["Quartermaster.tablet.roundEnd"] or nil
+    check("RX4 the tablet's roundEnd hook", round_end ~= nil)
+    if round_end ~= nil then round_end() end
+    qm_frame(env)
+    eq("RX4 closed at round end", qm_hotkey_open(), false)
+    check("RX4 not drawn", not qm_shown(env, view.frame))
+    check("RX4 not scanning", not Quartermaster.tablet.is_scanning())
+    -- Next round (the campaign keeps its GameSession): two revolvers were sold at the outpost.
+    local sold = 0
+    for i = #W.sub_items, 1, -1 do
+        local it = W.sub_items[i]
+        if sold < 2 and it.Prefab == W.P.revolver and it.Container == W.cabinet then
+            it.Removed = true
+            table.remove(W.sub_items, i)
+            sold = sold + 1
+        end
+    end
+    for _ = 1, 3 do qm_frame(env) end
+    eq("RX4 stays closed next round", qm_hotkey_open(), false)
+    qm_press(env)
+    qm_frame(env)
+    check("RX4 Counting... on the next open", qm_find(view.list.Content, "qm_scanning") ~= nil)
+    eq("RX4 no last round's rows", qm_row_text(view, "revolver", "qm_total"), nil)
+    qm_think(env)
+    eq("RX4 this round's counts", qm_row_text(view, "revolver", "qm_total"), tostring(5 + budget))
+end)
+
+run_test("RX5 a new round's tablet with a reused ID gets its own window", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local old_view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    -- The old tablet is gone; the new round's tablet gets its ID and has its own frame.
+    W.tablet.Removed = true
+    local frame = env.new_frame()
+    local tablet = W.item(W.P.tablet, {
+        { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, }, },
+        { _clr_type = QM_COMP .. "ItemComponent", DrawHudWhenEquipped = true, GuiFrame = frame, }, })
+    tablet.ID = W.tablet.ID
+    W.give(W.captain, tablet)
+    W.hold(W.captain, tablet)
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[tablet.ID]
+    check("RX5 a new view", view ~= nil and view ~= old_view)
+    check("RX5 in the new tablet's frame", view ~= nil and view.frame == frame)
+    eq("RX5 one root in the new frame", qm_roots(frame), 1)
+    eq("RX5 rows", view and qm_row_text(view, "revolver", "qm_total"), "7")
+end)
+
+run_test("RX6 the hotkey does nothing while the pause or settings menu (or another input-blocking menu) is open", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    W.put_away(W.captain)
+    env.settings.HotkeyEnabled.Value = true
+    GUI.InputBlockingMenuOpen = true
+    qm_press(env)
+    eq("RX6 no window over the menu", qm_hotkey_open(), false)
+    eq("RX6 no patch", env.count_patches(), 10)
+    GUI.InputBlockingMenuOpen = false
+    qm_press(env)
+    eq("RX6 opens once the menu is closed", qm_hotkey_open(), true)
+    GUI.InputBlockingMenuOpen = true
+    qm_press(env)
+    eq("RX6 a press over the menu does not close it either", qm_hotkey_open(), true)
+end)
+
+run_test("QM15 a closed window scans nothing; closing drops the pass in progress", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local budget = Quartermaster.tablet.ITEMS_PER_FRAME
+    for _ = 1, budget * 4 do W.revolver(1, { hull = W.hulls.cargo, }) end
+    local pulls = qm_count_pulls(W)
+    qm_frame(env)
+    eq("QM15 the first frame reads one budget", pulls.n, budget)
+    check("QM15 the pass goes on", Quartermaster.tablet.is_scanning())
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    check("QM15 counting until the first pass ends", qm_find(view.list.Content, "qm_scanning") ~= nil)
+    qm_find(view.root, "qm_close").OnClicked()
+    for _ = 1, 5 do
+        env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+        qm_frame(env)
+    end
+    eq("QM15 nothing read while closed", pulls.n, budget)
+    check("QM15 the pass was dropped", not Quartermaster.tablet.is_scanning())
+    eq("QM15 the ship's list not fetched again", W.sub_scans, 1)
+    -- Not held at all: nothing either.
+    W.put_away(W.captain)
+    for _ = 1, 3 do
+        env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+        qm_frame(env)
+    end
+    eq("QM15 nothing read while put away", pulls.n, budget)
+end)
+
+-- Every text block's Text under the list, in order.
+local function qm_list_texts(view)
+    local out = {}
+    local function walk(comp)
+        for _, c in ipairs(comp._children) do
+            if c._clr_type == "Barotrauma.GUITextBlock" then out[#out + 1] = c.Text end
+            walk(c)
+        end
+    end
+    walk(view.list.Content)
+    return out
+end
+
+run_test("QM16 changes inside collapsed rows redraw nothing; a count change rewrites only its own texts", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    local clears, created, before = view.list.Content.clear_calls, env.gui_created, qm_list_texts(view)
+    -- The captain takes a Normal revolver from the cabinet: the revolver row's holders change, its counts do not.
+    local moved = nil
+    for _, it in ipairs(W.sub_items) do
+        if it.Prefab == W.P.revolver and it.Quality == 0 and it.Container == W.cabinet then moved = it break end
+    end
+    moved.Container = nil
+    W.give(W.captain, moved)
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM16 rescanned", W.sub_scans, 2)
+    eq("QM16 the list is not rebuilt", view.list.Content.clear_calls, clears)
+    eq("QM16 nothing built", env.gui_created, created)
+    local after = qm_list_texts(view)
+    eq("QM16 same texts", #after, #before)
+    local same = 0
+    for i, t in ipairs(after) do
+        if t == before[i] then same = same + 1 end
+    end
+    eq("QM16 no text written", same, #before)
+    -- The move is there once the row is expanded.
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    eq("QM16 expanded row shows the move", qm_holder_texts(view, "revolver")[1], "Captain = 1 Masterwork, 1 Normal")
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+
+    -- A new Good revolver: the collapsed row's total and split change, and nothing else is written or built.
+    clears, created, before = view.list.Content.clear_calls, env.gui_created, qm_list_texts(view)
+    W.revolver(1, { hull = W.hulls.cargo, })
+    env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+    qm_think(env)
+    eq("QM16 total updated", qm_row_text(view, "revolver", "qm_total"), "8")
+    eq("QM16 split updated", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 3 Good · 2 Normal")
+    eq("QM16 count change: the list is not rebuilt", view.list.Content.clear_calls, clears)
+    eq("QM16 count change: nothing built", env.gui_created, created)
+    after = qm_list_texts(view)
+    local changed = 0
+    for i, t in ipairs(after) do
+        if t ~= before[i] then changed = changed + 1 end
+    end
+    eq("QM16 count change: two texts written (total and split)", changed, 2)
+    -- Expanding or collapsing a row rebuilds no other row.
+    created = env.gui_created
+    qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
+    eq("QM16 expanding builds only the holder line (a layout group and three text blocks)", env.gui_created, created + 4)
+    created = env.gui_created
+    qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
+    qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
+    eq("QM16 expanding again reuses the line", env.gui_created, created)
+    eq("QM16 the line is shown", qm_holder_texts(view, "divingknife")[1], "Loose in Cargo bay = 1 Excellent")
+end)
+
+run_test("QM17 hotkey: off by default; when on it opens and closes the window without the tablet, not while typing", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    W.put_away(W.captain)
+    local interval = Quartermaster.tablet.REFRESH_INTERVAL
+    -- Off by default: a press opens nothing and patches nothing.
+    qm_press(env)
+    qm_think(env)
+    eq("QM17 off: no window", (Quartermaster.tablet.get_hotkey_view()), nil)
+    eq("QM17 off: no patch", env.count_patches(), 10)
+    eq("QM17 off: no scan", W.sub_scans, 0)
+
+    env.settings.HotkeyEnabled.Value = true
+    qm_think(env)
+    eq("QM17 on, not pressed: no window", (Quartermaster.tablet.get_hotkey_view()), nil)
+    eq("QM17 on, not pressed: no scan", W.sub_scans, 0)
+    -- Typing in the chat, the console or a text box: the key is a letter, not the hotkey.
+    GUI.KeyboardDispatcher.Subscriber = { _clr_type = "Barotrauma.GUITextBox", }
+    qm_press(env)
+    eq("QM17 typing: no window", (Quartermaster.tablet.get_hotkey_view()), nil)
+    eq("QM17 typing: no patch", env.count_patches(), 10)
+    GUI.KeyboardDispatcher.Subscriber = nil
+
+    qm_press(env)
+    local view = Quartermaster.tablet.get_hotkey_view()
+    check("QM17 a press opens the window", view ~= nil and qm_hotkey_open() == true)
+    eq("QM17 one patch added", env.count_patches(), 11)
+    local bucket = env.patches["Barotrauma.GameScreen.AddToGUIUpdateList.After"]
+    check("QM17 the game screen's GUI update list, after", bucket ~= nil and bucket["Quartermaster.tablet.window"] ~= nil)
+    eq("QM17 the item window's style", view.frame.Style, "ItemUI")
+    check("QM17 on the canvas", view.frame.RectTransform.Parent == env.canvas)
+    eq("QM17 the tablet window's size", view.frame.RectTransform.NonScaledSize.X, math.floor(1920 * 0.4))
+    local handle = qm_find_type(view.frame, "Barotrauma.GUIDragHandle")
+    check("QM17 dragged like an item window", handle ~= nil and handle.ElementToMove == view.frame.RectTransform)
+    qm_think(env)
+    check("QM17 drawn while open", qm_shown(env, view.frame))
+    eq("QM17 rows", qm_row_text(view, "revolver", "qm_total"), "7")
+    eq("QM17 one scan", W.sub_scans, 1)
+    -- Typing the hotkey's letter in its own search box types it.
+    GUI.KeyboardDispatcher.Subscriber = view.search
+    qm_press(env)
+    eq("QM17 typing in the search box keeps it open", qm_hotkey_open(), true)
+    GUI.KeyboardDispatcher.Subscriber = nil
+
+    qm_press(env)
+    eq("QM17 a second press closes it", qm_hotkey_open(), false)
+    qm_frame(env)
+    check("QM17 closed: not drawn", not qm_shown(env, view.frame))
+    for _ = 1, 3 do
+        env.advance(env.now + interval)
+        qm_think(env)
+    end
+    eq("QM17 closed: no scan", W.sub_scans, 1)
+
+    qm_press(env)
+    qm_frame(env)
+    eq("QM17 reopened: the same window", (Quartermaster.tablet.get_hotkey_view()), view)
+    check("QM17 reopened: drawn", qm_shown(env, view.frame))
+    eq("QM17 the close button", qm_find(view.root, "qm_close").OnClicked(), true)
+    eq("QM17 the close button closes it", qm_hotkey_open(), false)
+    qm_frame(env)
+    check("QM17 closed by the button: not drawn", not qm_shown(env, view.frame))
+
+    -- With the HUD hidden it is neither drawn nor scanning.
+    qm_press(env)
+    GUI.DisableHUD = true
+    local scans = W.sub_scans
+    env.advance(env.now + interval)
+    qm_think(env)
+    check("QM17 HUD hidden: not drawn", not qm_shown(env, view.frame))
+    eq("QM17 HUD hidden: no scan", W.sub_scans, scans)
+    GUI.DisableHUD = false
+    qm_think(env)
+    qm_think(env)
+    check("QM17 HUD back: drawn", qm_shown(env, view.frame))
+    eq("QM17 HUD back: scanning again", W.sub_scans, scans + 1)
+
+    -- One window at a time: holding the tablet closes the hotkey's window ...
+    W.hold(W.captain, W.tablet)
+    qm_think(env)
+    eq("QM17 the tablet closes the hotkey's window", qm_hotkey_open(), false)
+    qm_frame(env)
+    check("QM17 only the tablet's window", not qm_shown(env, view.frame) and W.frame.Visible == true)
+    -- ... and the hotkey closes the tablet's window.
+    qm_press(env)
+    eq("QM17 the hotkey closes the tablet's window", W.frame.Visible, false)
+    eq("QM17 and opens none", qm_hotkey_open(), false)
+
+    -- Turning the setting off closes the window and removes the patch.
+    W.put_away(W.captain)
+    qm_think(env)
+    qm_press(env)
+    eq("QM17 open again", qm_hotkey_open(), true)
+    env.settings.HotkeyEnabled.Value = false
+    qm_frame(env)
+    eq("QM17 setting off: closed", qm_hotkey_open(), false)
+    eq("QM17 setting off: patch removed", env.count_patches(), 10)
+    qm_press(env)
+    eq("QM17 setting off: a press opens nothing", qm_hotkey_open(), false)
+    eq("QM17 setting off: no patch", env.count_patches(), 10)
+
+    -- Outside a round nothing opens, and an open window closes.
+    env.settings.HotkeyEnabled.Value = true
+    qm_press(env)
+    eq("QM17 open in the round", qm_hotkey_open(), true)
+    Game.GameSession = nil
+    qm_frame(env)
+    eq("QM17 leaving the round closes it", qm_hotkey_open(), false)
+    qm_press(env)
+    eq("QM17 no round: nothing opens", qm_hotkey_open(), false)
+    eq("QM17 nothing logged but the load line and the manifest lines", #env.logs, 1 + #qm_manifest_lines(env))
+end)
+
+run_test("QM18 cl_reloadlua with the hotkey's window open: one patch, one hook, the old window no longer drawn", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    W.put_away(W.captain)
+    env.settings.HotkeyEnabled.Value = true
+    qm_press(env)
+    qm_think(env)
+    local old = Quartermaster.tablet.get_hotkey_view()
+    check("QM18 open before reload", old ~= nil and qm_shown(env, old.frame))
+    eq("QM18 11 patches before reload", env.count_patches(), 11)
+    env.load_mod()
+    eq("QM18 the old load's window patch removed", env.count_patches(), 10)
+    local hooks = 0
+    for _ in pairs(env.hooks.think) do hooks = hooks + 1 end
+    eq("QM18 one think hook", hooks, 1)
+    qm_frame(env)
+    eq("QM18 nothing drawn after reload", #env.gui_update_list, 0)
+    eq("QM18 the new load has no window yet", (Quartermaster.tablet.get_hotkey_view()), nil)
+    qm_press(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_hotkey_view()
+    check("QM18 a new window", view ~= nil and view ~= old)
+    eq("QM18 one window patch", env.count_patches(), 11)
+    eq("QM18 one window drawn", #env.gui_update_list, 1)
+    check("QM18 the new one", qm_shown(env, view.frame))
+    eq("QM18 rows", qm_row_text(view, "revolver", "qm_total"), "7")
+end)
+
+run_test("QM19 without LuaCs's mod settings the hotkey is off, said once, and the tablet works", function()
+    local env = new_env({ multiplayer = false, })
+    ConfigService = nil
+    env.load_mod()
+    local said = 0
+    for _, line in ipairs(env.logs) do
+        if line:find("hotkey setting not found", 1, true) then said = said + 1 end
+    end
+    eq("QM19 said once", said, 1)
+    local W = qm_world(env)
+    qm_think(env)
+    eq("QM19 the tablet works", qm_row_text(Quartermaster.tablet.get_views()[W.tablet.ID], "revolver", "qm_total"), "7")
+    W.put_away(W.captain)
+    env.settings.HotkeyEnabled.Value = true
+    qm_press(env)
+    eq("QM19 no hotkey window", (Quartermaster.tablet.get_hotkey_view()), nil)
+    eq("QM19 no patch", env.count_patches(), 10)
+
+    -- Settings LuaCs did not load (no Config/Settings.xml): the same.
+    local env2 = new_env({ multiplayer = false, })
+    env2.settings.Hotkey = nil
+    env2.load_mod()
+    said = 0
+    for _, line in ipairs(env2.logs) do
+        if line:find("hotkey setting not found", 1, true) then said = said + 1 end
+    end
+    eq("QM19 missing control setting: said once", said, 1)
+end)
+
+run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings load, both settings have texts", function()
+    local function read(path)
+        local f = assert(io.open(path, "rb"))
+        local s = f:read("*a")
+        f:close()
+        return s
+    end
+    local function strip_comments(s) return (s:gsub("<!%-%-.-%-%->", "")) end
+    local mod_config = strip_comments(read(mod_dir .. "/ModConfig.xml"))
+    local luas = {}
+    for attrs in mod_config:gmatch("<Lua%s+([^>]-)/>") do luas[#luas + 1] = attrs end
+    eq("QM20 one Lua file listed (LuaCs runs only the files listed)", #luas, 1)
+    eq("QM20 it is init.lua", luas[1]:match('File="([^"]+)"'), "%ModDir%/Lua/Autorun/init.lua")
+    eq("QM20 run at load", luas[1]:match('IsAutorun="([^"]+)"'), "true")
+    local init = io.open(mod_dir .. "/Lua/Autorun/init.lua", "rb")
+    check("QM20 init.lua is there", init ~= nil)
+    if init ~= nil then init:close() end
+    local configs = {}
+    for file in mod_config:gmatch('<Config%s+File="%%ModDir%%/([^"]+)"') do configs[#configs + 1] = file end
+    eq("QM20 one settings file", #configs, 1)
+    eq("QM20 the settings file", configs[1], "Config/Settings.xml")
+    local settings = strip_comments(read(mod_dir .. "/" .. configs[1]))
+    local declared = {}
+    for name, kind, value in settings:gmatch('<Setting Name="([^"]+)" Type="([^"]+)" Value="([^"]*)"') do
+        declared[#declared + 1] = name .. ":" .. kind .. "=" .. value
+    end
+    eq("QM20 the hotkey settings: off by default, key J", table.concat(declared, ","),
+        "HotkeyEnabled:bool=false,Hotkey:control=J")
+    local english = read(mod_dir .. "/Texts/English.xml")
+    for _, name in ipairs({ "HotkeyEnabled", "Hotkey", }) do
+        for _, field in ipairs({ "DisplayName", "Description", "Tooltip", "DisplayCategory", }) do
+            local tag = ("Quartermaster." .. name .. "." .. field):gsub("%.", "%%.")
+            check("QM20 text " .. name .. "." .. field, english:find("<" .. tag .. ">[^<]+</" .. tag .. ">") ~= nil)
+        end
+    end
+end)
+
+run_test("QM21 a long list is built over several frames, at most ROWS_PER_FRAME new rows each, in order", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    Quartermaster.tablet.ROWS_PER_FRAME = 3
+    local W = qm_world(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    local seen = { qm_row_pids(view), }
+    for _ = 1, 4 do
+        qm_frame(env)
+        seen[#seen + 1] = qm_row_pids(view)
+    end
+    eq("QM21 three rows a frame, in name order", table.concat(seen, " | "),
+        "andcomponent,circuitbox,divingknife"
+        .. " | andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround"
+        .. " | andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,smgmagazine,toolbox,"
+        .. "weldingtool"
+        .. " | andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,smgmagazine,toolbox,"
+        .. "weldingtool,wire"
+        .. " | andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,smgmagazine,toolbox,"
+        .. "weldingtool,wire")
 end)
 
 -- Summary -----------------------------------------------------------------------------------------

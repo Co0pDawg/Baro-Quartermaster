@@ -6,6 +6,10 @@
 
 Quartermaster = {}
 Quartermaster.Path = ...
+-- LuaCs passes the mod's folder and a table describing the mod; its Package (ContentPackage) finds the mod's
+-- settings (Config/Settings.xml) for the tablet's hotkey.
+local mod_info = select(2, ...)
+Quartermaster.Package = type(mod_info) == "table" and mod_info.Package or nil
 Quartermaster.VERSION = "0.2.0"
 
 function Quartermaster.log(message)
