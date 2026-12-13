@@ -16,6 +16,12 @@
   <quartermaster.condempty>empty</quartermaster.condempty>
   <quartermaster.condlow>low</quartermaster.condlow>
   <quartermaster.condpartial>partial</quartermaster.condpartial>
+  <quartermaster.locate>Show where these are on the Item Finder.</quartermaster.locate>
+  <quartermaster.located>Shown on the Item Finder. Click again to clear.</quartermaster.located>
+  <quartermaster.locatenodevice>Needs a powered status monitor on this sub, or an item finder you carry.</quartermaster.locatenodevice>
+  <quartermaster.locatenomap>Open a status monitor or hold an item finder once.</quartermaster.locatenomap>
+  <quartermaster.locatecarried>The Item Finder cannot show items the crew carries.</quartermaster.locatecarried>
+  <quartermaster.locateoff>Locating is not available. See the console (F3).</quartermaster.locateoff>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without the tablet.</Quartermaster.HotkeyEnabled.Description>
   <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window at any time during a round, without holding the tablet. The tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>

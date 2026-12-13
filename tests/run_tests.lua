@@ -421,6 +421,19 @@ local function new_env(opts)
         ["Barotrauma.CampaignUI"] = { Campaign = true, SelectedTab = true, Store = true, },
         ["Barotrauma.CampaignMode"] = { CrewManager = true, CampaignUI = true, ShowCampaignUI = true, },
         ["Barotrauma.CrewManager"] = { GetCharacters = true, },
+        -- MiniMap's private members the Locate buttons reach (MiniMap.cs:58-106, 168, 514, 971).
+        ["Barotrauma.Items.Components.MiniMap"] = {
+            currentMode = true,
+            modeSwitchButtons = true,
+            searchedPrefab = true,
+            searchBar = true,
+            MiniMapBlips = true,
+            miniMapFrame = true,
+            searchAutoComplete = true,
+            SearchItems = true,
+            RefreshHUD = true,
+            IsPortableItemAllowed = true,
+        },
     }
 
     -- Set globals
@@ -620,7 +633,10 @@ local function new_env(opts)
     -- Basic math & GUI stubs
     Point = function(x, y) return { X = x, Y = y, } end
     Vector2 = function(x, y) return { X = x, Y = y, } end
-    Color = { White = { R = 255, G = 255, B = 255, A = 255, }, }
+    -- Color(r, g, b, a) builds a colour; Color.Transparent is XNA's (0, 0, 0, 0).
+    Color = setmetatable({ White = { R = 255, G = 255, B = 255, A = 255, }, Transparent = { R = 0, G = 0, B = 0, A = 0, }, }, {
+        __call = function(_, r, g, b, a) return { R = r, G = g, B = b, A = a, } end,
+    })
 
     -- 8 px a character, as the game's fonts measure characters: under reference Lua a string is UTF-8 bytes (a
     -- character is a byte not in \128-\191), under MoonSharp UTF-16 characters, so "·" is one character in both.
@@ -844,6 +860,201 @@ local function new_env(opts)
     -- GUI.InputBlockingMenuOpen: the pause menu, the settings menu, the console, the tab menu or the campaign
     -- interface is open.
     GUI.InputBlockingMenuOpen = false
+    -- GUI.MouseOn: the topmost focusable component under the mouse (GUI.UpdateMouseOn, GUI.cs:935-969, which skips
+    -- no disabled component); GUI.IsMouseOn(target): target is it or one of its parents (GUI.cs:912-921).
+    GUI.MouseOn = nil
+    GUI.IsMouseOn = function(target)
+        local on = GUI.MouseOn
+        while on ~= nil do
+            if on == target then return true end
+            on = on.Parent
+        end
+        return false
+    end
+
+    -- A finder device's MiniMap component (MiniMap.cs) and its search bar (a GUITextBox). Its private members
+    -- (type_members' MiniMap entry) throw until LuaUserData made them accessible, as on userdata. opts_m: framed (its
+    -- map is built: miniMapFrame, set only by RefreshHUD), finder (EnableItemFinder, default true), power (HasPower,
+    -- default true), portable (IsPortableItemAllowed, default true), items (a function returning the items
+    -- SearchItems walks: Item.ItemList), hidden (prefab identifiers the game's VisibleOnItemFinder rejects),
+    -- refresh_error (RefreshHUD throws), refresh_nothing (RefreshHUD leaves the map unbuilt). SearchItems mirrors
+    -- MiniMap.cs:971-1015: the searched prefab's copies not in a character's inventory, a throw when the map is not
+    -- built (miniMapFrame.Rect), then MiniMapBlips; it reaches Lua as an iterator (EnumerableWrapper). Setting the
+    -- bar's Text fires its text-changed handler, UpdateSearchTooltip (MiniMap.cs:895-935), which returns early, the
+    -- blips kept, while the bar was never selected (itemsFoundOnSub null); bar.selected_once marks it selected.
+    -- Its tab (currentMode, a MiniMapMode: None 0, HullStatus 1, ElectricalView 2, ItemFinder 3) starts as
+    -- SetDefaultMode sets it (MiniMap.cs:216-221): Hull Status when opts_m.hull_status (a status monitor), else Item
+    -- Finder. The enum reaches Lua as a number while its type is not registered (ClrToScriptConversions.cs:113-116);
+    -- opts_m.enum_userdata: as a new userdata on each read instead, compared by its name (tostring). The tab buttons
+    -- (modeSwitchButtons, an ImmutableArray, an IList) reach Lua as a table (ClrToScriptConversions.cs:127-130), each
+    -- with its mode as UserData and Selected on the current tab's (MiniMap.cs:248-291); mm.mode_writes counts writes.
+    -- Not mirrored: DisplayAsSameItem (prefabs match by identity only), sub membership (every listed item counts),
+    -- the blips' positions (one per matched copy), the popup's list, the tab's zoom and offset.
+    local MINIMAP_CLASS = "Barotrauma.Items.Components.MiniMap"
+    local MODE_NAMES = { [0] = "None", "HullStatus", "ElectricalView", "ItemFinder", }
+    function env.new_minimap(opts_m)
+        opts_m = opts_m or {}
+        local function mode_value(n)
+            if not opts_m.enum_userdata then return n end
+            return setmetatable({ _mode = n, }, { __tostring = function() return MODE_NAMES[n] end, })
+        end
+        local mode = opts_m.hull_status and 1 or 3
+        local tab_buttons = {}
+        for n = 1, 3 do
+            tab_buttons[n] = { _clr_type = "Barotrauma.GUIButton", UserData = mode_value(n), Selected = n == mode, }
+        end
+        local priv = {
+            searchedPrefab = nil,
+            miniMapFrame = opts_m.framed and { _clr_type = "Barotrauma.GUIFrame", } or nil,
+            searchAutoComplete = { Visible = false, },
+            blips = nil,
+        }
+        local mm = {
+            _clr_type = MINIMAP_CLASS,
+            _clr_bases = { ["Barotrauma.Items.Components.Powered"] = true, },
+            EnableItemFinder = opts_m.finder ~= false,
+            HasPower = opts_m.power ~= false,
+            portable = opts_m.portable ~= false,
+            searches = {}, -- the text of each SearchItems call
+            refreshes = 0,
+            mode_writes = 0,
+            tab_buttons = tab_buttons,
+        }
+        -- The tab as the player's click on a tab button sets it (MiniMap.cs:268-286).
+        function mm.click_tab(n)
+            mode = n
+            for i, b in ipairs(tab_buttons) do b.Selected = i == n end
+        end
+        function mm.mode() return MODE_NAMES[mode] end
+        local bar_block = { Text = RichString.Plain(RawLString("")), }
+        local bar = setmetatable({ TextBlock = bar_block, deselects = 0, text_changes = 0, selected_once = false, }, {
+            __index = function(_, key)
+                if key == "Text" then return bar_block.Text.SanitizedValue end
+                return nil
+            end,
+            __newindex = function(t, key, value)
+                if key ~= "Text" then
+                    rawset(t, key, value)
+                    return
+                end
+                bar_block.Text = RichString.Plain(RawLString(value))
+                rawset(t, "text_changes", t.text_changes + 1)
+                if t.selected_once then
+                    priv.blips = nil
+                    priv.searchedPrefab = nil
+                    priv.searchAutoComplete.Visible = true
+                end
+                env.wimi_text_changed(mm)
+            end,
+        })
+        function bar.Deselect() rawset(bar, "deselects", bar.deselects + 1) end
+        priv.searchBar = bar
+        function priv.RefreshHUD()
+            mm.refreshes = mm.refreshes + 1
+            if opts_m.refresh_error then error("simulated RefreshHUD failure") end
+            if opts_m.refresh_nothing or mm.Item.Submarine == nil or not mm.portable then return end
+            priv.miniMapFrame = { _clr_type = "Barotrauma.GUIFrame", }
+        end
+        function priv.SearchItems(text)
+            mm.searches[#mm.searches + 1] = text
+            local before = priv.blips
+            local matches = {}
+            if priv.searchedPrefab ~= nil and mm.Item.Submarine ~= nil then
+                for _, it in ipairs(opts_m.items and opts_m.items() or {}) do
+                    local owner = it._owner
+                    local carried = owner ~= nil and owner._clr_type == "Barotrauma.Character"
+                    local hidden = opts_m.hidden ~= nil and opts_m.hidden[tostring(it.Prefab.Identifier)]
+                    if it.Prefab == priv.searchedPrefab and not it.Removed and not it.IsHidden and not carried
+                        and not hidden then
+                        matches[#matches + 1] = it
+                    end
+                end
+            end
+            if priv.miniMapFrame == nil then
+                env.wimi_failed()
+                error("NullReferenceException: miniMapFrame")
+            end
+            local blips = {}
+            for i = 1, #matches do blips[i] = { X = i, Y = i, } end
+            priv.blips = blips
+            env.wimi_searched(mm, text, priv.searchedPrefab, matches, before)
+        end
+        mm.priv = priv
+        local function check_access(key)
+            if not env.exposed_members[MINIMAP_CLASS .. "." .. key] then
+                error("cannot access field " .. key .. " of userdata<" .. MINIMAP_CLASS .. ">")
+            end
+        end
+        local private = { searchedPrefab = true, searchBar = true, MiniMapBlips = true, miniMapFrame = true,
+            searchAutoComplete = true, SearchItems = true, RefreshHUD = true, IsPortableItemAllowed = true,
+            currentMode = true, modeSwitchButtons = true, }
+        return setmetatable(mm, {
+            __index = function(_, key)
+                if not private[key] then return nil end
+                check_access(key)
+                if key == "IsPortableItemAllowed" then return mm.portable end
+                if key == "MiniMapBlips" then return priv.blips ~= nil and make_iter(priv.blips) or nil end
+                if key == "currentMode" then return mode_value(mode) end
+                if key == "modeSwitchButtons" then
+                    local copy = {}
+                    for i, b in ipairs(tab_buttons) do copy[i] = b end
+                    return copy
+                end
+                return priv[key]
+            end,
+            __newindex = function(t, key, value)
+                if not private[key] then
+                    rawset(t, key, value)
+                    return
+                end
+                check_access(key)
+                if key == "currentMode" then
+                    -- A number converts to the enum (ScriptToClrConversions.cs:213-219); the enum's userdata is the
+                    -- enum itself.
+                    local n = type(value) == "table" and value._mode or value
+                    if MODE_NAMES[n] == nil then error("cannot convert " .. tostring(value) .. " to MiniMapMode") end
+                    mode = n
+                    rawset(t, "mode_writes", t.mode_writes + 1)
+                elseif key == "modeSwitchButtons" then
+                    error("modeSwitchButtons is not written by the mod")
+                elseif key == "MiniMapBlips" then
+                    priv.blips = value
+                else
+                    priv[key] = value
+                end
+            end,
+        })
+    end
+
+    -- The "Where is my items" plugin's behaviour (Workshop 3823602077; read from its decompiled code, none copied):
+    -- after MiniMap.SearchItems it drops its marks, then tracks the matched copies when the controlled character is
+    -- alive, the text is not blank, a prefab is searched, the device can locate (on a sub, EnableItemFinder,
+    -- HasPower, IsPortableItemAllowed) and the search made new, non-empty blips; a search that throws drops them;
+    -- the device's text-changed handler drops them when it is the tracked device. env.wimi.installed = false: no
+    -- plugin.
+    env.wimi = { installed = true, source = nil, matches = {}, }
+    function env.wimi_reset()
+        env.wimi.source = nil
+        env.wimi.matches = {}
+    end
+    function env.wimi_failed()
+        if env.wimi.installed then env.wimi_reset() end
+    end
+    function env.wimi_searched(mm, text, prefab, matches, before)
+        if not env.wimi.installed then return end
+        env.wimi_reset()
+        local ctl = Character ~= nil and Character.Controlled or nil
+        local can = mm.Item ~= nil and not mm.Item.Removed and mm.Item.Submarine ~= nil and mm.EnableItemFinder
+            and mm.HasPower and mm.portable
+        if ctl ~= nil and not ctl.IsDead and text:match("%S") and prefab ~= nil and can and #matches > 0
+            and before ~= matches then
+            env.wimi.source = mm
+            env.wimi.matches = matches
+        end
+    end
+    function env.wimi_text_changed(mm)
+        if env.wimi.installed and env.wimi.source == mm then env.wimi_reset() end
+    end
 
     -- LuaCs mod settings: ConfigService.TryGetConfig(type, package, name) returns (found, setting) for the
     -- settings Config/Settings.xml declares, when the type matches (SettingBase.Boolean: ISettingBase<bool>,
@@ -4292,7 +4503,7 @@ run_test("QM2 scan: holders, nesting and exclusions on the mockup ship; window s
     eq("QM2 AND component: only the spare, not the one attached to a wall",
         qm_row_text(view, "andcomponent", "qm_total"), "1")
     eq("QM2 revolver total", qm_row_text(view, "revolver", "qm_total"), "7")
-    eq("QM2 revolver split", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 2 Good · 2 Normal")
+    eq("QM2 revolver split", qm_row_text(view, "revolver", "qm_split", true), "3 Masterwork · 2 Good · 2 Normal")
     eq("QM2 knife: only the loose Excellent copy", qm_row_text(view, "divingknife", "qm_total"), "1")
     eq("QM2 knife split", qm_row_text(view, "divingknife", "qm_split"), "1 Excellent")
     eq("QM2 rounds: no quality split", qm_row_text(view, "revolverround", "qm_split"), "")
@@ -4394,7 +4605,7 @@ run_test("QM4 refresh: counts follow the ship, expanded rows, search and scroll 
     env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
     qm_think(env)
     eq("QM4 total follows the ship", qm_row_text(view, "revolver", "qm_total"), "8")
-    eq("QM4 split follows the ship", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 3 Good · 2 Normal")
+    eq("QM4 split follows the ship", qm_row_text(view, "revolver", "qm_split", true), "3 Masterwork · 3 Good · 2 Normal")
     local lines = qm_holder_texts(view, "revolver")
     eq("QM4 still expanded", #lines, 4)
     eq("QM4 captain line updated", lines[1], "Captain = 1 Masterwork, 1 Normal")
@@ -4565,7 +4776,7 @@ run_test("QM8 genetic material: split clean and tainted, a combined gene listed 
     lines = qm_holder_texts(view, "geneticmaterialcrawler", true)
     eq("QM8 crawler line (whole)", lines[1], "Armory cabinet (Armory) = 1 Clean + Genetic Material (Husk), "
         .. "1 Clean + Genetic Material (Mudraptor), 1 Tainted + Genetic Material (Mudraptor)")
-    eq("QM8 other rows unchanged", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 2 Good · 2 Normal")
+    eq("QM8 other rows unchanged", qm_row_text(view, "revolver", "qm_split", true), "3 Masterwork · 2 Good · 2 Normal")
 
     -- Tainting a gene moves it between the variants on the next scan; the window follows.
     for _, it in ipairs(W.sub_items) do
@@ -4611,7 +4822,7 @@ run_test("QM11 a gene that cannot be read does not blank the list", function()
     end
     qm_think(env)
     local view = Quartermaster.tablet.get_views()[W.tablet.ID]
-    eq("QM11 other rows still listed", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 2 Good · 2 Normal")
+    eq("QM11 other rows still listed", qm_row_text(view, "revolver", "qm_split", true), "3 Masterwork · 2 Good · 2 Normal")
     eq("QM11 the gene is still counted", qm_row_text(view, "geneticmaterialmudraptor", "qm_total"), "3")
     eq("QM11 unread gene shows as unknown", qm_row_text(view, "geneticmaterialmudraptor", "qm_split"),
         "1 ? · 1 Clean · 1 Tainted")
@@ -5030,7 +5241,7 @@ run_test("QM16 changes inside collapsed rows redraw nothing; a count change rewr
     env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
     qm_think(env)
     eq("QM16 total updated", qm_row_text(view, "revolver", "qm_total"), "8")
-    eq("QM16 split updated", qm_row_text(view, "revolver", "qm_split"), "3 Masterwork · 3 Good · 2 Normal")
+    eq("QM16 split updated", qm_row_text(view, "revolver", "qm_split", true), "3 Masterwork · 3 Good · 2 Normal")
     eq("QM16 count change: the list is not rebuilt", view.list.Content.clear_calls, clears)
     eq("QM16 count change: nothing built", env.gui_created, created)
     after = qm_list_texts(view)
@@ -6387,7 +6598,7 @@ run_test("QM49 the header splits each quality by condition state (full, empty, l
     eq("QM49 quality and state", qm_row_text(view, "revolver", "qm_split", true),
         "1 Masterwork · 1 Masterwork (empty) · 1 Masterwork (partial) · 2 Good · 1 Normal · 1 Normal (low (from the game))")
     eq("QM49 the total counts every copy", qm_row_text(view, "revolver", "qm_total"), "7")
-    eq("QM49 without quality: only the states", qm_row_text(view, "revolverround", "qm_split"),
+    eq("QM49 without quality: only the states", qm_row_text(view, "revolverround", "qm_split", true),
         "1 empty · 1 low (from the game)")
     eq("QM49 without quality: the total", qm_row_text(view, "revolverround", "qm_total"), "2")
     eq("QM49 a full quality item: as before", qm_row_text(view, "divingknife", "qm_split"), "1 Excellent")
@@ -6474,7 +6685,7 @@ run_test("QM50 holder lines split by condition state; a change of state redraws,
     qm_refresh(env)
     eq("QM50 a second partly used copy shows on its line", table.concat(qm_holder_texts(view, "revolverround"), " | "),
         "Captain = 1 (1 low) | Armory cabinet (Armory) = 4 (2 empty, 2 partial)")
-    eq("QM50 and on the header", qm_row_text(view, "revolverround", "qm_split"), "2 empty · 1 low · 2 partial")
+    eq("QM50 and on the header", qm_row_text(view, "revolverround", "qm_split", true), "2 empty · 1 low · 2 partial")
 
     -- The signatures (pure): the same states, the same signature; another state, another one.
     local manifest = load_manifest_pure()
@@ -6573,7 +6784,11 @@ run_test("QM51 a text too long for its column is cut to the column's width with 
     eq("QM51 the total is whole", qm_row_text(view, "swarmtorpedoammobox_explosive", "qm_total"), "6")
     local short = qm_find(view.list.Content, "qm_row:revolver")
     qm_check_whole("QM51 a short name", short.FindChild("qm_name", true), "Revolver")
-    qm_check_whole("QM51 a short split", short.FindChild("qm_split", true), "3 Masterwork · 2 Good · 2 Normal")
+    qm_check_whole("QM51 a short split", qm_find(view.list.Content, "qm_row:divingknife").FindChild("qm_split", true),
+        "1 Excellent")
+    -- The split column gave 0.1 of the row to the Locate button: the revolver's split no longer fits it.
+    qm_check_cut("QM51 a split cut since the Locate column", short.FindChild("qm_split", true),
+        "3 Masterwork · 2 Good · 2 Normal")
     eq("QM51 sorted by the full name", qm_row_pids(view),
         "andcomponent,circuitbox,divingknife,swarmtorpedoammobox_explosive,quartermastertablet,revolver,revolverround,"
         .. "smgmagazine,toolbox,weldingtool,wire")
@@ -6672,6 +6887,645 @@ run_test("QM53 the cut is the longest start that fits whatever the characters' w
         qm_check_cut("QM53 " .. id, block, names[id])
     end
     eq("QM53 191 px holds 10 capitals and the ...", qm_row_text(view, "allwide", "qm_name"), string.rep("W", 10) .. "...")
+end)
+
+-- Locate (locate.lua) ------------------------------------------------------------------------------
+
+-- The mockup ship with what the Locate buttons need: the sub (and a docked one of the same team, and another
+-- team's) answering IsEntityFoundOnThisSub, every item and character on it at a position, and makers of finder
+-- devices: W.monitor(x, opts_m), a status monitor (a fixture with a MiniMap, command.xml:268), and
+-- W.finder(carrier, x, opts_m), a handheld item finder (a Holdable with a MiniMap, assistant_talent_items.xml:61),
+-- carried by carrier when given. opts_m: env.new_minimap's, plus sub (the device's sub, default the main sub).
+local function qm_locate_world(env)
+    local W = qm_world(env)
+    local sub = Submarine.MainSub
+    W.sub = sub
+    W.docked_sub = { _clr_type = "Barotrauma.Submarine", TeamID = "Team1", }
+    W.other_sub = { _clr_type = "Barotrauma.Submarine", TeamID = "Team2", }
+    -- Submarine.IsEntityFoundOnThisSub (Submarine.cs:2540-2565): on this sub, or with connected subs on a docked one
+    -- of the same team and type.
+    function sub.IsEntityFoundOnThisSub(entity, connected)
+        local on = entity.Submarine
+        return on == sub or (connected == true and on ~= nil and on == W.docked_sub)
+    end
+    for _, it in ipairs(W.sub_items) do
+        it.Submarine = sub
+        it.WorldPosition = { X = 0, Y = 0, }
+    end
+    for _, ch in ipairs({ W.captain, W.security, W.outsider, }) do
+        ch.Submarine = sub
+        ch.WorldPosition = { X = 0, Y = 0, }
+    end
+    W.P.monitor = W.prefab("statusmonitor", "Status Monitor", QM_CAT.Machine)
+    W.P.finder = W.prefab("handhelditemfinder", "Item Finder", QM_CAT.Equipment)
+    local function items() return W.sub_items end
+    local function place(it, comp, x, on_sub)
+        comp.Item = it
+        it.Submarine = on_sub or sub
+        it.WorldPosition = { X = x or 0, Y = 0, }
+        return it, comp
+    end
+    function W.monitor(x, opts_m)
+        opts_m = opts_m or {}
+        opts_m.items = items
+        -- command.xml's statusmonitor enables every mode, so it starts on Hull Status.
+        if opts_m.hull_status == nil then opts_m.hull_status = true end
+        local comp = env.new_minimap(opts_m)
+        return place(W.item(W.P.monitor, { comp, }, { hull = W.hulls.engine, }), comp, x, opts_m.sub)
+    end
+    function W.finder(carrier, x, opts_m)
+        opts_m = opts_m or {}
+        opts_m.items = items
+        local comp = env.new_minimap(opts_m)
+        local holdable = { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, }, }
+        local it = W.item(W.P.finder, { holdable, comp, }, { hull = W.hulls.cargo, })
+        if carrier ~= nil then W.give(carrier, it) end
+        return place(it, comp, x, opts_m.sub)
+    end
+    return W
+end
+
+local QM_LOCATE_TIPS = {
+    ready = "Show where these are on the Item Finder.",
+    located = "Shown on the Item Finder. Click again to clear.",
+    none = "Needs a powered status monitor on this sub, or an item finder you carry.",
+    no_map = "Open a status monitor or hold an item finder once.",
+    carried = "The Item Finder cannot show items the crew carries.",
+    off = "Locating is not available. See the console (F3).",
+}
+local QM_LOCATE_KEYS = { ready = "locate", located = "located", none = "locatenodevice", no_map = "locatenomap",
+    carried = "locatecarried", off = "locateoff", }
+
+local function qm_locate_button(view, pid)
+    local row = qm_find(view.list.Content, "qm_row:" .. pid)
+    return row ~= nil and row.FindChild("qm_locate", true) or nil
+end
+
+local function qm_tip(button)
+    return button.ToolTip ~= nil and button.ToolTip.SanitizedValue or nil
+end
+
+-- A row's Locate button and how it shows: "located" (enabled, selected, outlined), "ready" (enabled), or the
+-- tooltip's state when greyed; "?" when it matches none.
+local function qm_locate_look(view, pid)
+    local button = qm_locate_button(view, pid)
+    if button == nil then return "no button" end
+    local tip = qm_tip(button)
+    local outlined = button.OutlineColor ~= nil and button.OutlineColor.A ~= 0
+    if button.Enabled and button.Selected == true and outlined and tip == QM_LOCATE_TIPS.located then return "located" end
+    if button.Enabled and button.Selected ~= true and not outlined and tip == QM_LOCATE_TIPS.ready then return "ready" end
+    if not button.Enabled and button.Selected ~= true and not outlined then
+        for state, text in pairs(QM_LOCATE_TIPS) do
+            if tip == text then return state end
+        end
+    end
+    return "?"
+end
+
+-- A click on a row's Locate button as the game delivers it: the mouse on the button, and GUIButton.Update clicks
+-- the row holding it (GUI.IsMouseOn counts children, GUI.cs:912-921) and the button itself when it is enabled
+-- (GUIButton.cs:339); then a frame.
+local function qm_click_locate(env, view, pid)
+    local button = qm_locate_button(view, pid)
+    GUI.MouseOn = button
+    qm_find(view.list.Content, "qm_row:" .. pid).OnClicked()
+    local result = nil
+    if button.Enabled then result = button.OnClicked() end
+    GUI.MouseOn = nil
+    qm_frame(env)
+    return result
+end
+
+local function qm_tablet_view(W)
+    return Quartermaster.tablet.get_views()[W.tablet.ID]
+end
+
+local function qm_tablet_logs(env)
+    local out = {}
+    for _, line in ipairs(env.logs) do
+        if line:find("tablet error", 1, true) then out[#out + 1] = line end
+    end
+    return out
+end
+
+run_test("QM54 Locate: a button at the far right of every row, in both windows, the status monitor's Item Finder button "
+    .. "style, its width taken from the split; a click on it never expands the row, a click elsewhere still does", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    W.monitor(500, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    for pid in qm_row_pids(view):gmatch("[^,]+") do
+        local row = qm_find(view.list.Content, "qm_row:" .. pid)
+        local layout = row._children[1]
+        local last = layout._children[#layout._children]
+        eq("QM54 " .. pid .. ": the Locate button is the row's last column", last.UserData, "qm_locate")
+        eq("QM54 " .. pid .. ": the Item Finder mode button's style", last.Style, "StatusMonitorButton.ItemFinder")
+    end
+    local row = qm_find(view.list.Content, "qm_row:revolver")
+    local layout = row._children[1]
+    local width = layout.RectTransform.NonScaledSize.X
+    eq("QM54 the split's column: 0.34 of the row", row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
+        math.floor(width * 0.34))
+    eq("QM54 the button's: 0.10, taken from the split", qm_locate_button(view, "revolver").RectTransform.NonScaledSize.X,
+        math.floor(width * 0.10))
+    local sum = 0
+    for _, c in ipairs(layout._children) do sum = sum + c.RectTransform.NonScaledSize.X end
+    check("QM54 the columns still fill the row", sum <= width and sum >= width - #layout._children, sum .. " of " .. width)
+    eq("QM54 ready, with its tooltip", qm_locate_look(view, "revolver"), "ready")
+
+    -- The mouse on the button: the row leaves the click to it; the mouse on the name: the row expands.
+    qm_click_locate(env, view, "revolver")
+    eq("QM54 the Locate click does not expand the row", #qm_holder_texts(view, "revolver"), 0)
+    eq("QM54 its marker unchanged", layout._children[1].Text.SanitizedValue, "+")
+    eq("QM54 located", qm_locate_look(view, "revolver"), "located")
+    GUI.MouseOn = row.FindChild("qm_name", true)
+    row.OnClicked()
+    GUI.MouseOn = nil
+    qm_frame(env)
+    eq("QM54 a click on the rest of the row still expands it", #qm_holder_texts(view, "revolver"), 3)
+    -- A greyed button (the SMG magazine is carried only) takes the mouse too (GUI.UpdateMouseOn skips no disabled
+    -- component): the row does not expand.
+    eq("QM54 a carried-only row's button is greyed", qm_locate_look(view, "smgmagazine"), "carried")
+    qm_click_locate(env, view, "smgmagazine")
+    eq("QM54 a greyed button's click does not expand its row", #qm_holder_texts(view, "smgmagazine"), 0)
+
+    -- The hotkey's window has the same buttons and they work there too.
+    W.put_away(W.captain)
+    env.settings.HotkeyEnabled.Value = true
+    qm_press(env)
+    qm_think(env)
+    local hotkey_view = Quartermaster.tablet.get_hotkey_view()
+    check("QM54 the hotkey's window is open", hotkey_view ~= nil and qm_hotkey_open() == true)
+    eq("QM54 the hotkey's window: the button's style", qm_locate_button(hotkey_view, "divingknife").Style,
+        "StatusMonitorButton.ItemFinder")
+    eq("QM54 the hotkey's window: the located row shows located", qm_locate_look(hotkey_view, "revolver"), "located")
+    qm_click_locate(env, hotkey_view, "divingknife")
+    eq("QM54 the hotkey's window: a click locates its row", qm_locate_look(hotkey_view, "divingknife"), "located")
+    eq("QM54 the hotkey's window: and moves the selection", qm_locate_look(hotkey_view, "revolver"), "ready")
+
+    -- The tooltips are new text keys in the mod's English text, the same as the fallbacks.
+    local tf = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
+    local english = tf:read("*a")
+    tf:close()
+    for state, key in pairs(QM_LOCATE_KEYS) do
+        eq("QM54 the text for " .. state, english:match("<quartermaster%." .. key .. ">([^<]+)</"), QM_LOCATE_TIPS[state])
+    end
+    eq("QM54 nothing logged", #qm_tablet_logs(env), 0)
+
+    -- The tooltip comes from the game's text when it has the key.
+    env = new_env({ multiplayer = false, })
+    env.localized_table["quartermaster.locate"] = "Find it"
+    env.load_mod()
+    W = qm_locate_world(env)
+    W.monitor(10, { framed = true, })
+    qm_think(env)
+    eq("QM54 a tooltip read from the game's text", qm_tip(qm_locate_button(qm_tablet_view(W), "toolbox")), "Find it")
+end)
+
+run_test("QM55 Locate runs the game's search as the finder's autocomplete pick does: the prefab, its name in the bar "
+    .. "without the text-changed handler, the bar deselected, SearchItems; the members reached once at load", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    for _, member in ipairs({ "searchedPrefab", "searchBar", "MiniMapBlips", "miniMapFrame", "SearchItems", "RefreshHUD",
+        "IsPortableItemAllowed", "searchAutoComplete", }) do
+        check("QM55 reached at load: " .. member, env.exposed_members["Barotrauma.Items.Components.MiniMap." .. member])
+    end
+    local W = qm_locate_world(env)
+    local _, comp = W.monitor(500, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    local scans = W.sub_scans
+    eq("QM55 the click is handled", qm_click_locate(env, view, "revolver"), true)
+    eq("QM55 the row's prefab searched", comp.priv.searchedPrefab, W.P.revolver)
+    eq("QM55 its name in the bar", comp.priv.searchBar.TextBlock.Text.SanitizedValue, "Revolver")
+    eq("QM55 the bar's text-changed handler not fired", comp.priv.searchBar.text_changes, 0)
+    eq("QM55 the bar deselected", comp.priv.searchBar.deselects, 1)
+    eq("QM55 SearchItems run once with the name", table.concat(comp.searches, ","), "Revolver")
+    eq("QM55 the plugin tracks the device", env.wimi.source, comp)
+    eq("QM55 the plugin tracks the copies not carried (the armory's 4)", #env.wimi.matches, 4)
+    eq("QM55 the row shows located", qm_locate_look(view, "revolver"), "located")
+    local outline = qm_locate_button(view, "revolver").OutlineColor
+    eq("QM55 outlined in the locate colour", outline.R .. "," .. outline.G .. "," .. outline.B, "90,200,110")
+    eq("QM55 the click walks no item list", W.sub_scans, scans)
+    eq("QM55 the other rows stay ready", qm_locate_look(view, "divingknife"), "ready")
+    eq("QM55 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("QM56 Locate's device: usable ones only (on the sub or a docked same-team one, finder on, powered, portable), "
+    .. "a built map first, then one the player carries, then the nearest; a map built once when none is", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    eq("QM56 no device: greyed with why", qm_locate_look(view, "revolver"), "none")
+    eq("QM56 no device: a carried-only row still says it is carried", qm_locate_look(view, "smgmagazine"), "carried")
+    -- Devices that cannot search: finder mode off, no power, not portable, removed, on another team's sub.
+    local off = {}
+    off[#off + 1] = select(2, W.monitor(10, { framed = true, finder = false, }))
+    off[#off + 1] = select(2, W.monitor(20, { framed = true, power = false, }))
+    off[#off + 1] = select(2, W.finder(nil, 30, { framed = true, portable = false, }))
+    local gone_item, gone = W.monitor(40, { framed = true, })
+    gone_item.Removed = true
+    off[#off + 1] = gone
+    off[#off + 1] = select(2, W.monitor(50, { framed = true, sub = W.other_sub, }))
+    qm_refresh(env)
+    eq("QM56 no usable device: greyed", qm_locate_look(view, "revolver"), "none")
+    qm_click_locate(env, view, "revolver")
+    for i, comp in ipairs(off) do eq("QM56 unusable device " .. i .. " not searched", #comp.searches, 0) end
+
+    -- A docked sub of the same team counts; the nearest built map wins.
+    local _, docked = W.monitor(900, { framed = true, sub = W.docked_sub, })
+    local _, near = W.monitor(100, { framed = true, })
+    qm_refresh(env)
+    eq("QM56 usable devices: ready", qm_locate_look(view, "revolver"), "ready")
+    qm_click_locate(env, view, "revolver")
+    eq("QM56 the nearest searched", #near.searches, 1)
+    eq("QM56 not the farther one", #docked.searches, 0)
+    near.HasPower = false
+    qm_refresh(env)
+    qm_click_locate(env, view, "divingknife")
+    eq("QM56 the docked same-team sub's monitor searched once the near one is off", #docked.searches, 1)
+    near.HasPower = true
+
+    -- One the player carries beats a nearer one; a built map beats one the player carries.
+    local _, carried = W.finder(W.captain, 5000, { framed = true, })
+    qm_refresh(env)
+    qm_click_locate(env, view, "toolbox")
+    eq("QM56 the carried finder searched", #carried.searches, 1)
+    eq("QM56 the nearer monitor not", #near.searches, 1)
+    local _, unbuilt = W.finder(W.captain, 0, {})
+    carried.priv.miniMapFrame = nil
+    carried.HasPower = false
+    qm_refresh(env)
+    qm_click_locate(env, view, "weldingtool")
+    eq("QM56 a built map first: the monitor searched", #near.searches, 2)
+    eq("QM56 the carried finder's map not built", unbuilt.refreshes, 0)
+
+    -- Only a device whose map nobody showed: RefreshHUD once, then the search.
+    near.HasPower, docked.HasPower = false, false
+    qm_refresh(env)
+    qm_click_locate(env, view, "revolver")
+    eq("QM56 the map built once", unbuilt.refreshes, 1)
+    eq("QM56 then searched", #unbuilt.searches, 1)
+    eq("QM56 located", qm_locate_look(view, "revolver"), "located")
+    qm_click_locate(env, view, "revolver")
+    qm_click_locate(env, view, "revolver")
+    eq("QM56 not built again", unbuilt.refreshes, 1)
+    eq("QM56 searched again", #unbuilt.searches, 2)
+    -- The player outside the sub: no device.
+    W.captain.Submarine = nil
+    qm_refresh(env)
+    eq("QM56 outside the sub: located no more", qm_locate_look(view, "revolver"), "none")
+    eq("QM56 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("QM57 Locate's states: again clears the search and the plugin's marks; another row moves the selection; "
+    .. "nothing found shows no row located; carried-only rows and no device are greyed with why", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    local _, a = W.monitor(100, { framed = true, hidden = { divingknife = true, }, })
+    local _, b = W.monitor(800, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    eq("QM57 the SMG magazine (security's only): greyed, carried", qm_locate_look(view, "smgmagazine"), "carried")
+    eq("QM57 the tablet (the captain's): greyed, carried", qm_locate_look(view, "quartermastertablet"), "carried")
+    eq("QM57 the revolver (crew and the armory): ready", qm_locate_look(view, "revolver"), "ready")
+
+    qm_click_locate(env, view, "revolver")
+    eq("QM57 located", qm_locate_look(view, "revolver"), "located")
+    qm_click_locate(env, view, "toolbox")
+    eq("QM57 another row: located", qm_locate_look(view, "toolbox"), "located")
+    eq("QM57 the first: no more", qm_locate_look(view, "revolver"), "ready")
+    eq("QM57 the same device searched twice", table.concat(a.searches, ","), "Revolver,Toolbox")
+    qm_click_locate(env, view, "toolbox")
+    eq("QM57 again: cleared", qm_locate_look(view, "toolbox"), "ready")
+    eq("QM57 the bar's own clear (text-changed handler fired)", a.priv.searchBar.text_changes, 1)
+    eq("QM57 the bar empty", a.priv.searchBar.Text, "")
+    eq("QM57 the search dropped", a.priv.searchedPrefab, nil)
+    eq("QM57 the blips dropped", a.MiniMapBlips, nil)
+    eq("QM57 the popup hidden", a.priv.searchAutoComplete.Visible, false)
+    eq("QM57 the plugin's marks dropped", env.wimi.source, nil)
+    eq("QM57 no new search", #a.searches, 2)
+
+    -- Nothing found (the game's search rejects every copy): no row located, the device's own state as the game
+    -- leaves it.
+    qm_click_locate(env, view, "revolver")
+    qm_click_locate(env, view, "divingknife")
+    eq("QM57 nothing found: not located", qm_locate_look(view, "divingknife"), "ready")
+    eq("QM57 nothing found: the earlier row no more", qm_locate_look(view, "revolver"), "ready")
+    eq("QM57 nothing found: no marks", env.wimi.source, nil)
+
+    -- Locating on another device clears the first's search (b's map is built, a's no more: b goes first).
+    qm_click_locate(env, view, "revolver")
+    a.priv.miniMapFrame = nil
+    a.priv.searchBar.text_changes = 0
+    qm_click_locate(env, view, "toolbox")
+    eq("QM57 b searched", table.concat(b.searches, ","), "Toolbox")
+    eq("QM57 located on b", qm_locate_look(view, "toolbox"), "located")
+    eq("QM57 the row located on a no more", qm_locate_look(view, "revolver"), "ready")
+    eq("QM57 a's search cleared", a.priv.searchedPrefab, nil)
+    eq("QM57 a's bar cleared", a.priv.searchBar.text_changes, 1)
+    -- A located device that loses its power: the row drops (the next frame, QM61), and its search is cleared.
+    b.HasPower = false
+    qm_refresh(env)
+    eq("QM57 b's power gone: the located row drops", qm_locate_look(view, "toolbox"), "ready")
+    eq("QM57 b's search cleared", b.priv.searchedPrefab, nil)
+
+    -- A device whose map cannot be built: logged once, the buttons say to open one; not retried.
+    a.HasPower = false
+    local _, c = W.monitor(50, { refresh_nothing = true, })
+    qm_refresh(env)
+    qm_click_locate(env, view, "revolver")
+    eq("QM57 no map: not located", qm_locate_look(view, "revolver"), "no_map")
+    eq("QM57 no map: every row says so", qm_locate_look(view, "toolbox"), "no_map")
+    eq("QM57 no map: carried-only rows still say carried", qm_locate_look(view, "smgmagazine"), "carried")
+    qm_click_locate(env, view, "revolver")
+    eq("QM57 the build tried once", c.refreshes, 1)
+    eq("QM57 not searched", #c.searches, 0)
+    local logs = qm_tablet_logs(env)
+    eq("QM57 logged once", #logs, 1)
+    check("QM57 with its context", logs[1] ~= nil and logs[1]:find("Locate.RefreshHUD", 1, true) ~= nil, logs[1])
+    -- Every device gone: no device.
+    for _, it in ipairs(W.sub_items) do
+        if it.Prefab == W.P.monitor then it.Removed = true end
+    end
+    qm_refresh(env)
+    eq("QM57 no device", qm_locate_look(view, "revolver"), "none")
+end)
+
+run_test("QM58 Locate fails safe: missing members grey the buttons, logged once; a build or search that throws is "
+    .. "logged once and the next device is tried; the window keeps working; with or without the plugin", function()
+    local env = new_env({ multiplayer = false, missing_member = "Barotrauma.Items.Components.MiniMap.SearchItems", })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    local _, comp = W.monitor(100, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    local logs = qm_tablet_logs(env)
+    eq("QM58 missing member: logged once", #logs, 1)
+    check("QM58 with its context", logs[1] ~= nil and logs[1]:find("Locate setup", 1, true) ~= nil, logs[1])
+    eq("QM58 missing member: greyed, not available", qm_locate_look(view, "revolver"), "off")
+    eq("QM58 even a carried-only row says not available", qm_locate_look(view, "smgmagazine"), "off")
+    qm_click_locate(env, view, "revolver")
+    eq("QM58 nothing searched", #comp.searches, 0)
+    eq("QM58 the rows still count", qm_row_text(view, "revolver", "qm_total"), "7")
+    qm_find(view.list.Content, "qm_row:revolver").OnClicked()
+    qm_frame(env)
+    eq("QM58 the rows still expand", #qm_holder_texts(view, "revolver"), 3)
+
+    -- A build that throws: logged once, the next device tried.
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    W = qm_locate_world(env)
+    local _, bad = W.monitor(10, { refresh_error = true, })
+    local _, good = W.monitor(20, {})
+    qm_think(env)
+    view = qm_tablet_view(W)
+    qm_click_locate(env, view, "revolver")
+    eq("QM58 the throwing build tried", bad.refreshes, 1)
+    eq("QM58 the next device built", good.refreshes, 1)
+    eq("QM58 and searched", #good.searches, 1)
+    eq("QM58 located", qm_locate_look(view, "revolver"), "located")
+    logs = qm_tablet_logs(env)
+    eq("QM58 the build's throw logged once", #logs, 1)
+    check("QM58 with its context", logs[1] ~= nil and logs[1]:find("Locate.RefreshHUD", 1, true) ~= nil, logs[1])
+
+    -- A search that throws: logged once over two clicks, nothing located, the window works.
+    good.priv.SearchItems = function() error("simulated SearchItems failure") end
+    qm_click_locate(env, view, "toolbox")
+    qm_click_locate(env, view, "toolbox")
+    eq("QM58 a search that throws: not located", qm_locate_look(view, "toolbox"), "ready")
+    eq("QM58 nor the earlier row", qm_locate_look(view, "revolver"), "ready")
+    logs = qm_tablet_logs(env)
+    eq("QM58 the search's throw logged once", #logs, 2)
+    check("QM58 with its context", logs[2] ~= nil and logs[2]:find("Locate.search", 1, true) ~= nil, logs[2])
+    qm_find(view.list.Content, "qm_row:toolbox").OnClicked()
+    qm_frame(env)
+    eq("QM58 the window still works", #qm_holder_texts(view, "toolbox"), 1)
+
+    -- Without the plugin the game's search still runs and the row shows located.
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    env.wimi.installed = false
+    W = qm_locate_world(env)
+    comp = select(2, W.monitor(10, { framed = true, }))
+    qm_think(env)
+    view = qm_tablet_view(W)
+    qm_click_locate(env, view, "revolver")
+    eq("QM58 no plugin: searched", #comp.searches, 1)
+    eq("QM58 no plugin: located", qm_locate_look(view, "revolver"), "located")
+    eq("QM58 no plugin: no marks", env.wimi.source, nil)
+    qm_click_locate(env, view, "revolver")
+    eq("QM58 no plugin: cleared", qm_locate_look(view, "revolver"), "ready")
+    eq("QM58 no plugin: nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("QM59 Locate across a window closed and reopened, a device gone, its search changed, a new character, the "
+    .. "round's end and cl_reloadlua: no button stays selected for a search that is gone", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    local monitor, comp = W.monitor(100, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    qm_click_locate(env, view, "revolver")
+    -- Closed and reopened: the search (and the plugin's marks) stayed, so the row still shows located.
+    qm_find(view.root, "qm_close").OnClicked()
+    W.put_away(W.captain)
+    qm_think(env)
+    W.hold(W.captain, W.tablet)
+    qm_think(env)
+    eq("QM59 reopened: still located", qm_locate_look(view, "revolver"), "located")
+    -- The player typed in the device's bar meanwhile: the search is gone, so is the selection.
+    W.put_away(W.captain)
+    qm_think(env)
+    comp.priv.searchBar.selected_once = true
+    comp.priv.searchBar.Text = "wel"
+    W.hold(W.captain, W.tablet)
+    qm_think(env)
+    eq("QM59 the device's search changed: not located", qm_locate_look(view, "revolver"), "ready")
+
+    -- The device removed while the window is open: dropped the next frame.
+    qm_click_locate(env, view, "revolver")
+    monitor.Removed = true
+    qm_frame(env)
+    qm_frame(env)
+    eq("QM59 the device removed: not located", qm_locate_look(view, "revolver") ~= "located", true)
+    qm_refresh(env)
+    eq("QM59 and no device after the next count", qm_locate_look(view, "revolver"), "none")
+
+    -- Another character controlled: dropped (the plugin drops its marks too).
+    comp = select(2, W.monitor(200, { framed = true, }))
+    qm_refresh(env)
+    qm_click_locate(env, view, "revolver")
+    eq("QM59 located again", qm_locate_look(view, "revolver"), "located")
+    Character.Controlled = W.security
+    W.hold(W.security, W.tablet)
+    qm_frame(env)
+    qm_frame(env)
+    eq("QM59 another character: not located", qm_locate_look(view, "revolver") ~= "located", true)
+    Character.Controlled = W.captain
+    W.hold(W.captain, W.tablet)
+    qm_refresh(env)
+
+    -- Round end: the selection and the devices are forgotten.
+    qm_click_locate(env, view, "revolver")
+    env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+    eq("QM59 round end: nothing located", Quartermaster.tablet.locate.located_pid(), nil)
+    qm_frame(env)
+    eq("QM59 round end: the row not located", qm_locate_look(view, "revolver") ~= "located", true)
+    qm_think(env)
+    eq("QM59 the next count finds the device again", qm_locate_look(view, "revolver"), "ready")
+
+    -- cl_reloadlua: the new load locates nothing; the device keeps the old load's search (and the plugin its
+    -- marks) until it is searched or cleared again.
+    qm_click_locate(env, view, "revolver")
+    env.load_mod()
+    qm_think(env)
+    view = qm_tablet_view(W)
+    eq("QM59 reloaded: no row located", qm_locate_look(view, "revolver"), "ready")
+    eq("QM59 reloaded: the device's search left as it was", comp.priv.searchedPrefab, W.P.revolver)
+    qm_click_locate(env, view, "revolver")
+    eq("QM59 reloaded: locating again works", qm_locate_look(view, "revolver"), "located")
+    eq("QM59 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("QM60 Locate opens a status monitor's Item Finder tab (it starts on Hull Status, where neither the search "
+    .. "nor its marks show); not on a clear, not when nothing is found, not when already there; a failed switch is "
+    .. "logged once and keeps the search", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    local _, comp = W.monitor(100, { framed = true, hidden = { divingknife = true, }, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    eq("QM60 a status monitor starts on Hull Status", comp.mode(), "HullStatus")
+    check("QM60 reached at load: currentMode, modeSwitchButtons",
+        env.exposed_members["Barotrauma.Items.Components.MiniMap.currentMode"]
+        and env.exposed_members["Barotrauma.Items.Components.MiniMap.modeSwitchButtons"])
+    qm_click_locate(env, view, "divingknife")
+    eq("QM60 nothing found: the tab left as it was", comp.mode(), "HullStatus")
+    eq("QM60 nothing found: no write", comp.mode_writes, 0)
+    qm_click_locate(env, view, "revolver")
+    eq("QM60 located", qm_locate_look(view, "revolver"), "located")
+    eq("QM60 the Item Finder tab", comp.mode(), "ItemFinder")
+    eq("QM60 its button the only one selected", tostring(comp.tab_buttons[1].Selected) .. ","
+        .. tostring(comp.tab_buttons[2].Selected) .. "," .. tostring(comp.tab_buttons[3].Selected), "false,false,true")
+    qm_click_locate(env, view, "revolver")
+    eq("QM60 a clear leaves the tab", comp.mode(), "ItemFinder")
+    eq("QM60 written once", comp.mode_writes, 1)
+    qm_click_locate(env, view, "toolbox")
+    eq("QM60 already on the tab: not written again", comp.mode_writes, 1)
+    -- The player goes back to Hull Status; the next Locate switches again.
+    comp.click_tab(1)
+    qm_click_locate(env, view, "revolver")
+    eq("QM60 switched again", comp.mode(), "ItemFinder")
+    eq("QM60 written twice", comp.mode_writes, 2)
+    -- The enum as userdata (its type registered): compared by name, so the tab already shown is not written.
+    local _, ud = W.monitor(50, { framed = true, enum_userdata = true, })
+    comp.HasPower = false
+    qm_refresh(env)
+    qm_click_locate(env, view, "toolbox")
+    eq("QM60 userdata enum: located", qm_locate_look(view, "toolbox"), "located")
+    eq("QM60 userdata enum: switched", ud.mode(), "ItemFinder")
+    qm_click_locate(env, view, "revolver")
+    eq("QM60 userdata enum: already there, not written", ud.mode_writes, 1)
+    -- A handheld item finder starts on its Item Finder tab: nothing written.
+    local _, finder = W.finder(W.captain, 0, { framed = true, })
+    ud.HasPower = false
+    qm_refresh(env)
+    qm_click_locate(env, view, "toolbox")
+    eq("QM60 a carried finder: located", qm_locate_look(view, "toolbox"), "located")
+    eq("QM60 a carried finder: no write", finder.mode_writes, 0)
+    eq("QM60 nothing logged", #qm_tablet_logs(env), 0)
+
+    -- The tab's members missing: the search still runs and the row is located; the switch is logged once.
+    env = new_env({ multiplayer = false, missing_member = "Barotrauma.Items.Components.MiniMap.currentMode", })
+    env.load_mod()
+    W = qm_locate_world(env)
+    comp = select(2, W.monitor(100, { framed = true, }))
+    qm_think(env)
+    view = qm_tablet_view(W)
+    eq("QM60 no tab members: nothing logged at load", #qm_tablet_logs(env), 0)
+    eq("QM60 no tab members: ready", qm_locate_look(view, "revolver"), "ready")
+    qm_click_locate(env, view, "revolver")
+    eq("QM60 no tab members: still located", qm_locate_look(view, "revolver"), "located")
+    eq("QM60 no tab members: searched", table.concat(comp.searches, ","), "Revolver")
+    eq("QM60 no tab members: the tab unchanged", comp.mode(), "HullStatus")
+    qm_click_locate(env, view, "revolver")
+    qm_click_locate(env, view, "toolbox")
+    local logs = qm_tablet_logs(env)
+    eq("QM60 no tab members: logged once", #logs, 1)
+    check("QM60 with its context", logs[1] ~= nil and logs[1]:find("Locate.tab", 1, true) ~= nil, logs[1])
+    eq("QM60 no tab members: the other row located", qm_locate_look(view, "toolbox"), "located")
+end)
+
+run_test("QM61 Locate: a located row stays clearable when the crew picks up every copy; a device that loses power "
+    .. "or leaves the player's sub, or a new character, drops the row the next frame and clears the device's search",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    local _, comp = W.monitor(100, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+
+    -- Every copy picked up by the crew after the row was located: still located, and a click clears it.
+    qm_click_locate(env, view, "divingknife")
+    eq("QM61 located", qm_locate_look(view, "divingknife"), "located")
+    for _, it in ipairs(W.sub_items) do
+        if it.Prefab == W.P.knife and it._owner == it and not it.Removed and not it.IsHidden
+            and it.CurrentHull ~= nil then
+            it.Container = nil
+            W.give(W.captain, it)
+        end
+    end
+    qm_refresh(env)
+    eq("QM61 crew-only now: still located", qm_locate_look(view, "divingknife"), "located")
+    qm_click_locate(env, view, "divingknife")
+    eq("QM61 cleared", qm_locate_look(view, "divingknife"), "carried")
+    eq("QM61 the device's search cleared", comp.priv.searchedPrefab, nil)
+
+    -- Power lost: dropped the very next frame, before any count ends, and the search cleared.
+    qm_click_locate(env, view, "revolver")
+    eq("QM61 located again", qm_locate_look(view, "revolver"), "located")
+    local scans = W.sub_scans
+    comp.HasPower = false
+    qm_frame(env)
+    eq("QM61 no count ran in that frame", W.sub_scans, scans)
+    eq("QM61 power lost: not located", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM61 power lost: the search cleared", comp.priv.searchedPrefab, nil)
+    qm_frame(env)
+    check("QM61 power lost: the row's outline gone", qm_locate_look(view, "revolver") ~= "located",
+        qm_locate_look(view, "revolver"))
+    comp.HasPower = true
+    qm_refresh(env)
+
+    -- The player leaves the sub: dropped the next frame, the search cleared.
+    qm_click_locate(env, view, "revolver")
+    eq("QM61 located before leaving", Quartermaster.tablet.locate.located_pid(), "revolver")
+    scans = W.sub_scans
+    W.captain.Submarine = nil
+    qm_frame(env)
+    eq("QM61 off the sub: no count ran in that frame", W.sub_scans, scans)
+    eq("QM61 off the sub: not located", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM61 off the sub: the search cleared", comp.priv.searchedPrefab, nil)
+    W.captain.Submarine = W.sub
+    qm_refresh(env)
+
+    -- Another character controlled: dropped, and the device's search cleared too.
+    qm_click_locate(env, view, "revolver")
+    eq("QM61 located for the captain", qm_locate_look(view, "revolver"), "located")
+    Character.Controlled = W.security
+    W.hold(W.security, W.tablet)
+    qm_frame(env)
+    eq("QM61 another character: not located", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM61 another character: the search cleared", comp.priv.searchedPrefab, nil)
+    eq("QM61 nothing logged", #qm_tablet_logs(env), 0)
 end)
 
 -- Summary -----------------------------------------------------------------------------------------

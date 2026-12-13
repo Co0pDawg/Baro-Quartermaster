@@ -2,7 +2,8 @@
 -- drawhudwhenequipped and its own GuiFrame (style ItemUI), like the Logbook's Terminal: the game itself shows
 -- that frame while the tablet is in a hand slot (CharacterHUD.AddToGUIUpdateList) and gives it the native drag
 -- handle. This file fills the frame and keeps it current. An optional hotkey (mod settings, off by default) opens
--- the same window without the tablet, in a frame of the same style. Client-side only.
+-- the same window without the tablet, in a frame of the same style. Each row ends with a Locate button that runs
+-- the game's Item Finder search for its item type (locate.lua). Client-side only.
 -- Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster table.
 --
 -- Frame budget: a scan pass reads at most ITEMS_PER_FRAME items per frame (manifest.step) and only while a window
@@ -16,9 +17,11 @@ local SBQ = Quartermaster
 local core = SBQ.core
 local shared = SBQ.shared
 local manifest = dofile(SBQ.Path .. "/Lua/manifest.lua")
+local locate = dofile(SBQ.Path .. "/Lua/locate.lua")
 
 local M = {}
 M.manifest = manifest
+M.locate = locate
 
 M.TABLET_ID = "quartermastertablet"
 M.REFRESH_INTERVAL = 1.0 -- seconds from the end of one pass (finishing included) to the next, while a window is open
@@ -111,6 +114,16 @@ local function get_texts()
             failed = text("quartermaster.failed", "Could not count the items. See the console (F3)."),
             partial = text("quartermaster.partial", "[count] items could not be read, so totals may be short."),
             dead = text("quartermaster.dead", "[name] (dead)"),
+            -- The Locate button's tooltips, by its state (locate.row_state).
+            locate = {
+                ready = text("quartermaster.locate", "Show where these are on the Item Finder."),
+                located = text("quartermaster.located", "Shown on the Item Finder. Click again to clear."),
+                none = text("quartermaster.locatenodevice",
+                    "Needs a powered status monitor on this sub, or an item finder you carry."),
+                no_map = text("quartermaster.locatenomap", "Open a status monitor or hold an item finder once."),
+                carried = text("quartermaster.locatecarried", "The Item Finder cannot show items the crew carries."),
+                off = text("quartermaster.locateoff", "Locating is not available. See the console (F3)."),
+            },
             -- The condition states' words (manifest.CONDITION_STATES).
             conditions = {
                 empty = text("quartermaster.condempty", "empty"),
@@ -200,7 +213,8 @@ end
 
 -- Ends the pass and returns it: a finished pass whose manifest differs from the shown one (or skipped a different
 -- number of items) replaces it; a failed one keeps the last complete manifest, or marks the count failed when
--- there is none. The next pass starts REFRESH_INTERVAL later either way.
+-- there is none. A finished pass also hands its finder devices to locate. The next pass starts REFRESH_INTERVAL
+-- later either way.
 local function end_pass(now)
     local done = pass
     pass = nil
@@ -212,6 +226,7 @@ local function end_pass(now)
         end
         return done
     end
+    try("Locate.devices", function() locate.set_devices(done.finders) end)
     local job = done.finish
     if rows == nil or job.changed or done.skipped ~= rows_skipped then
         rows = job.rows
@@ -376,8 +391,8 @@ end
 -- column_width, column_height (the column's size the buttons were sized for), closed, is_hotkey, entries = { [pid] =
 -- cached row }, placeholders = { [tag] = block }, note (the partial-count note's block), layout (what the list
 -- holds, in order), layout_full (the layout came from a finished walk and shows rows), width, walk (the redraw in
--- progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state, rendered_category
--- (what the redraw in progress, or the last one, was for) }.
+-- progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state, rendered_category,
+-- rendered_locate (locate.version) (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
     local texts = get_texts()
@@ -401,6 +416,7 @@ local function build_view(item, frame)
         rendered_query = nil,
         rendered_state = nil,
         rendered_category = nil,
+        rendered_locate = nil,
     }
 
     local root = GUI.LayoutGroup(GUI.RectTransform(Vector2(0.92, 0.9), frame.RectTransform, GUI.Anchor.Center), false)
@@ -567,6 +583,35 @@ local function row_split(row, names, words)
     return manifest.row_split_text(row, names, words)
 end
 
+-- Locate buttons ------------------------------------------------------------------------------------------
+-- A row's last column: a button (the status monitor's own Item Finder mode button) that runs the game's Item
+-- Finder search for the row's item type (locate.lua).
+
+-- Every holder of the row is a crew member: the game's search skips character inventories (MiniMap.cs:991).
+local function is_crew_only(row)
+    for _, line in ipairs(row.holders) do
+        if line.kind ~= manifest.HOLDER_CREW then return false end
+    end
+    return true
+end
+
+-- Brings a row's Locate button to its state (locate.row_state), writing only when the state changed.
+local function show_locate(entry, pid, texts)
+    local state = locate.row_state(pid, entry.crew_only)
+    if entry.locate_state == state then return end
+    locate.apply(entry.locate_button, state, texts.locate[state])
+    entry.locate_state = state
+end
+
+-- The mouse is on the row's Locate button: GUIButton.Update clicks a button whenever GUI.IsMouseOn counts it,
+-- which a click on a child button also does (GUI.cs:912-921), so the row then leaves the click to the button.
+local function is_on_locate(entry)
+    local button = entry.locate_button
+    if button == nil then return false end
+    local ok, on = pcall(function() return GUI.IsMouseOn(button) end)
+    return ok and on == true
+end
+
 -- Builds a row's header (a button that expands it) and returns its cache entry.
 local function add_row(view, row, names, width, texts)
     local content = view.list.Content
@@ -582,6 +627,7 @@ local function add_row(view, row, names, width, texts)
     button.UserData = "qm_row:" .. row.pid
     local pid = row.pid
     button.OnClicked = function()
+        if is_on_locate(entry) then return true end
         try("row.OnClicked", function() toggle_row(view, pid) end)
         return true
     end
@@ -618,11 +664,25 @@ local function add_row(view, row, names, width, texts)
     total_block.UserData = "qm_total"
     entry.total_block = total_block
 
-    local split_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.44, 1.0), layout.RectTransform),
+    local split_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.34, 1.0), layout.RectTransform),
         make_rich_string("", false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
     split_block.CanBeFocused = false
     split_block.UserData = "qm_split"
     entry.split_block = split_block
+
+    -- Its width taken from the split's; the style's sprite (102x48, maintainaspectratio) fits about 0.1 of a row.
+    local locate_button = GUI.Button(GUI.RectTransform(Vector2(0.10, 0.9), layout.RectTransform),
+        make_raw_lstring(""), GUI.Alignment.Center, "StatusMonitorButton.ItemFinder")
+    locate_button.UserData = "qm_locate"
+    entry.prefab = row.prefab
+    locate_button.OnClicked = function()
+        try("locate.OnClicked", function() locate.click(pid, entry.prefab) end)
+        return true
+    end
+    entry.locate_button = locate_button
+    entry.crew_only = is_crew_only(row)
+    show_locate(entry, pid, texts)
+
     entry.row_sig = row.sig
     layout.Recalculate()
     set_fit(entry, "name_text", name_block, fit_of(name_block), row.name)
@@ -632,13 +692,17 @@ local function add_row(view, row, names, width, texts)
 end
 
 -- Brings a built row's header up to date, writing only the texts that changed; a row whose signature
--- (manifest.finish_step) is unchanged only has its marker checked.
+-- (manifest.finish_step) is unchanged only has its marker and its Locate button checked.
 local function update_row(view, entry, row, names, texts)
     set_text(entry, "marker_text", entry.marker, view.expanded[row.pid] and "-" or "+")
-    if row.sig ~= nil and entry.row_sig == row.sig then return end
-    set_text(entry, "total_text", entry.total_block, tostring(row.total))
-    set_fit(entry, "split_text", entry.split_block, entry.split_fit, row_split(row, names, texts.conditions))
-    entry.row_sig = row.sig
+    if row.sig == nil or entry.row_sig ~= row.sig then
+        set_text(entry, "total_text", entry.total_block, tostring(row.total))
+        set_fit(entry, "split_text", entry.split_block, entry.split_fit, row_split(row, names, texts.conditions))
+        entry.crew_only = is_crew_only(row)
+        entry.row_sig = row.sig
+    end
+    entry.prefab = row.prefab
+    show_locate(entry, row.pid, texts)
 end
 
 local function add_holder_line(view, row, line, names, texts, width)
@@ -796,6 +860,7 @@ render = function(view)
         view.rendered_query = view.query
         view.rendered_state = list_state()
         view.rendered_category = view.category
+        view.rendered_locate = locate.version()
         update_category_buttons(view)
     end
     walk.built = 0
@@ -981,8 +1046,9 @@ end
 -- Per-frame check ("think"): cheap unless a window is open. While one is, a pass reads at most ITEMS_PER_FRAME
 -- items per frame, then does at most FINISH_PER_FRAME units of finishing work per frame; a new pass starts
 -- REFRESH_INTERVAL after the last one ended, and a window redraws only when the manifest, its search text, its
--- category or the list's state changed, or a redraw is left to finish. An open window's category buttons are sized
--- again when their column's size changed.
+-- category, the list's state or the Locate buttons' state (locate.version; locate.check drops a located row whose
+-- search is gone) changed, or a redraw is left to finish. An open window's category buttons are sized again when
+-- their column's size changed.
 local function tick()
     if not active then return end
     local held = held_tablets()
@@ -1087,7 +1153,9 @@ local function tick()
         end
     end
 
+    locate.check()
     local state = list_state()
+    local locate_version = locate.version()
     local drawing = false
     for _, view in ipairs(open) do
         fit_category_buttons(view)
@@ -1100,7 +1168,7 @@ local function tick()
         end
         view.query = query
         if view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state
-            or view.rendered_category ~= view.category then
+            or view.rendered_category ~= view.category or view.rendered_locate ~= locate_version then
             view.walk = nil
             render(view)
         elseif view.dirty then
@@ -1152,8 +1220,10 @@ function M.is_scanning()
 end
 
 -- Round end ("roundEnd"): the hotkey's window closes and the manifest is forgotten, so the next round never shows
--- this round's counts (a campaign keeps its GameSession between rounds). A pass in progress is dropped.
+-- this round's counts (a campaign keeps its GameSession between rounds). A pass in progress is dropped, and so are
+-- the located row and the finder devices (locate.reset).
 function M.round_end()
+    locate.reset()
     hotkey_open = false
     pass = nil
     stats = nil
@@ -1187,6 +1257,8 @@ function M.install()
     labels_cache = nil
     gene_words_cache = nil
     logged_errors = {}
+    -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.
+    locate.install(try)
     remove_window_patch()
     -- The crew walk reads GameSession.CrewManager. Registering a type twice is harmless, and the store may not
     -- have loaded; a failure here shows up later as one logged scan error.

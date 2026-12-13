@@ -1,0 +1,355 @@
+-- Quartermaster Locate: the button at the far right of each row of the window. It runs the game's own Item
+-- Finder search (MiniMap.SearchItems) for the row's item type on a finder device, as the finder's autocomplete
+-- pick does (MiniMap.cs:335-341), so the device's map (and the "Where is my items" mod, which follows that
+-- search) shows where the copies are. Client-side only. Loaded by tablet.lua via dofile.
+-- luacheck: read globals Quartermaster LuaUserData Character Color
+
+local shared = Quartermaster.shared
+local make_rich_string = shared.make_rich_string
+
+local M = {}
+
+M.MINIMAP_CLASS = "Barotrauma.Items.Components.MiniMap"
+-- MiniMap's private members a click uses (MiniMap.cs): the search's prefab, its bar, the blips it found, the map
+-- frame it places them in (set only by RefreshHUD), the search itself, the map's build, and the device's
+-- portability rule.
+M.FIELDS = { "searchedPrefab", "searchBar", "MiniMapBlips", "miniMapFrame", }
+M.METHODS = { "SearchItems", "RefreshHUD", }
+M.PROPERTIES = { "IsPortableItemAllowed", }
+-- The autocomplete popup the bar's text-changed handler shows; hidden again after a clear. Optional.
+M.POPUP_FIELD = "searchAutoComplete"
+-- The device's tab and its tab buttons (MiniMap.cs:88-90, 248-291): a status monitor starts on Hull Status, where
+-- neither the search nor its marks are drawn (MiniMap.cs:1036, 1317). Optional: without them the tab is left as it is.
+M.TAB_FIELDS = { "currentMode", "modeSwitchButtons", }
+-- The Item Finder tab's button: the third (MiniMap.cs:248-263, 761-763); its UserData is MiniMapMode.ItemFinder.
+M.FINDER_TAB = 3
+M.FINDER_MODE = "ItemFinder"
+M.FINDER_MODE_VALUE = 3 -- MiniMapMode.ItemFinder's value, as the enum reaches Lua while its type is unregistered
+-- The located row's button: selected, plus an outline in this colour (the style's selected look is faint).
+M.OUTLINE = { 90, 200, 110, 255, }
+M.OUTLINE_THICKNESS = 2
+
+-- Module state (reset on install, round end) -------------------------------------------------------------
+
+local try = function(_, fn) return fn() end
+local available = false -- the private members were reached
+local popup_ok = false
+-- Finder devices from the last complete scan: { item, comp (its MiniMap), id (item ID) }.
+local devices = {}
+-- "off" (no members), "none" (no usable device), "no_map" (usable devices, none whose map could be built), "ok".
+local status = "off"
+-- The located row: { pid, comp, item, id (device item ID), char_id (who located it) }, or nil.
+local located = nil
+local refresh_failed = {} -- device item ID -> true: RefreshHUD threw or left the map unbuilt
+local version = 0 -- bumped whenever a row's button would show differently
+local outline_on, outline_off = nil, nil
+
+local function bump()
+    version = version + 1
+end
+
+local function controlled()
+    local ctl = Character ~= nil and Character.Controlled or nil
+    if ctl == nil or ctl.Removed == true or ctl.IsDead == true then return nil end
+    return ctl
+end
+
+-- A device the search can run on for ctl, as the plugin also demands (on a sub, EnableItemFinder, HasPower,
+-- IsPortableItemAllowed), on ctl's sub or a same-team sub docked to it (Submarine.IsEntityFoundOnThisSub).
+-- EnableItemFinder is read from the item: a sub's editor can change it per instance.
+local function is_usable(dev, ctl)
+    local item = dev.item
+    if item == nil or item.Removed == true or item.Submarine == nil then return false end
+    local comp = dev.comp
+    if comp.EnableItemFinder ~= true or comp.HasPower ~= true or comp.IsPortableItemAllowed ~= true then
+        return false
+    end
+    local ctl_sub = ctl.Submarine
+    return ctl_sub ~= nil and ctl_sub.IsEntityFoundOnThisSub(item, true) == true
+end
+
+-- The usable devices for ctl, best first: one whose map is built (no RefreshHUD needed), then one ctl carries,
+-- then the nearest. A device that throws is logged once and left out.
+local function candidates(ctl)
+    local list = {}
+    local pos = ctl.WorldPosition
+    for _, dev in ipairs(devices) do
+        local entry = try("Locate.device", function()
+            if not is_usable(dev, ctl) then return nil end
+            local owner = dev.item.GetRootInventoryOwner()
+            local p = dev.item.WorldPosition
+            local dx, dy = p.X - pos.X, p.Y - pos.Y
+            return {
+                dev = dev,
+                framed = dev.comp.miniMapFrame ~= nil,
+                carried = owner ~= nil and owner.ID == ctl.ID,
+                dist = dx * dx + dy * dy,
+            }
+        end)
+        if entry ~= nil then list[#list + 1] = entry end
+    end
+    table.sort(list, function(a, b)
+        if a.framed ~= b.framed then return a.framed end
+        if a.carried ~= b.carried then return a.carried end
+        return a.dist < b.dist
+    end)
+    return list
+end
+
+-- Works out status again from the devices; bumps the version when it changed.
+local function recompute()
+    local old = status
+    if not available then
+        status = "off"
+    else
+        status = "none"
+        local ctl = controlled()
+        if ctl ~= nil then
+            for _, c in ipairs(candidates(ctl)) do
+                if c.framed or not refresh_failed[c.dev.id] then
+                    status = "ok"
+                    break
+                end
+                status = "no_map"
+            end
+        end
+    end
+    if status ~= old then bump() end
+end
+
+-- Whether a collection holds anything: MiniMapBlips (an ImmutableHashSet) reaches Lua as an iterator
+-- (EnumerableWrapper) unless its type is registered, then as userdata with Count.
+local function has_any(coll)
+    if coll == nil then return false end
+    if type(coll) == "table" then return next(coll) ~= nil end
+    local ok, first = pcall(function() return coll() end)
+    if ok then return first ~= nil end
+    return (tonumber(coll.Count) or 0) > 0
+end
+
+-- The finder's autocomplete pick (MiniMap.cs:335-341): the prefab, its name written into the bar without firing
+-- the bar's text-changed handler (GUITextBox.Text would: it drops the search), the bar deselected, then the
+-- search. Returns whether it found anything.
+local function search(comp, prefab)
+    local name = shared.localized_value(prefab.Name)
+    if name == "" then name = tostring(prefab.Identifier) end
+    comp.searchedPrefab = prefab
+    local bar = comp.searchBar
+    bar.TextBlock.Text = make_rich_string(name, false)
+    bar.Deselect()
+    comp.SearchItems(name)
+    return has_any(comp.MiniMapBlips)
+end
+
+-- The bar's own clear: setting its text fires UpdateSearchTooltip (and the plugin's reset, a postfix on it),
+-- which returns early, leaving the blips, while the bar was never selected (MiniMap.cs:897); so the search and
+-- its blips are dropped here too, and the popup the handler shows is hidden.
+local function clear_search(comp)
+    comp.searchBar.Text = ""
+    comp.searchedPrefab = nil
+    comp.MiniMapBlips = nil
+    if popup_ok then
+        pcall(function()
+            local popup = comp[M.POPUP_FIELD]
+            if popup ~= nil then popup.Visible = false end
+        end)
+    end
+end
+
+-- The tab buttons as a list: modeSwitchButtons (an ImmutableArray, an IList) reaches Lua as a table unless its type
+-- is registered (then userdata, indexed from 0); an iterator is read through.
+local function as_list(coll)
+    if type(coll) == "table" then return coll end
+    local list = {}
+    if type(coll) == "function" then
+        for b in coll do list[#list + 1] = b end
+    else
+        for i = 0, (tonumber(coll.Length) or 0) - 1 do list[#list + 1] = coll[i] end
+    end
+    return list
+end
+
+-- The device's Item Finder tab, as the player's click on its button sets it (MiniMap.cs:268-286): the mode, and
+-- only that button selected. The mode is the button's own UserData, so it converts back whether the enum reaches
+-- Lua as a number or as userdata (compared by name). Nothing is written when the tab is already shown. The click
+-- also resets the map's zoom and offset; this keeps them.
+local function show_finder_tab(comp)
+    local buttons = as_list(comp.modeSwitchButtons)
+    local finder = buttons[M.FINDER_TAB]
+    local mode = finder ~= nil and finder.UserData or nil
+    if tostring(mode) ~= M.FINDER_MODE and tonumber(mode) ~= M.FINDER_MODE_VALUE then
+        error("the device's Item Finder tab button was not found", 0)
+    end
+    if tostring(comp.currentMode) == tostring(mode) then return end
+    comp.currentMode = mode
+    for _, b in ipairs(buttons) do b.Selected = false end
+    finder.Selected = true
+end
+
+-- Drops the located row; clear: its device's search too (not when the device is gone).
+local function drop_located(clear)
+    local old = located
+    located = nil
+    bump()
+    if clear and old.item.Removed ~= true then
+        try("Locate.clear", function() clear_search(old.comp) end)
+    end
+end
+
+-- The device's map, built once with RefreshHUD when nobody has shown it yet (SearchItems reads miniMapFrame,
+-- MiniMap.cs:1005). A device whose build throws or leaves no map is logged once and not tried again.
+local function ensure_map(dev)
+    if dev.comp.miniMapFrame ~= nil then return true end
+    if refresh_failed[dev.id] then return false end
+    local built = try("Locate.RefreshHUD", function()
+        dev.comp.RefreshHUD()
+        if dev.comp.miniMapFrame == nil then error("RefreshHUD left the device's map unbuilt", 0) end
+        return true
+    end)
+    if built ~= true then refresh_failed[dev.id] = true end
+    return built == true
+end
+
+-- Public ----------------------------------------------------------------------------------------------------
+
+-- Reaches MiniMap's private members once (LuaUserData), under try(context, fn) (the window's log-once helper).
+-- Returns whether the Locate buttons can work; when not, they are greyed and the reason is logged once.
+function M.install(try_fn)
+    try = try_fn
+    located = nil
+    devices = {}
+    refresh_failed = {}
+    bump()
+    local desc = nil
+    available = try("Locate setup (the Locate buttons are off)", function()
+        desc = LuaUserData.RegisterType(M.MINIMAP_CLASS)
+        for _, field in ipairs(M.FIELDS) do LuaUserData.MakeFieldAccessible(desc, field) end
+        for _, method in ipairs(M.METHODS) do LuaUserData.MakeMethodAccessible(desc, method) end
+        for _, prop in ipairs(M.PROPERTIES) do LuaUserData.MakePropertyAccessible(desc, prop) end
+        return true
+    end) == true
+    popup_ok = available and pcall(function() LuaUserData.MakeFieldAccessible(desc, M.POPUP_FIELD) end)
+    -- The tab's fields: a missing one shows when a Locate tries the tab (logged once there, the search kept).
+    if available then
+        for _, field in ipairs(M.TAB_FIELDS) do
+            pcall(function() LuaUserData.MakeFieldAccessible(desc, field) end)
+        end
+    end
+    status = available and "none" or "off"
+    pcall(function()
+        outline_on = Color(M.OUTLINE[1], M.OUTLINE[2], M.OUTLINE[3], M.OUTLINE[4])
+        outline_off = Color.Transparent
+    end)
+    return available
+end
+
+function M.is_available()
+    return available
+end
+
+-- Round end: the located row and the devices are forgotten (the next round's are new items).
+function M.reset()
+    located = nil
+    devices = {}
+    refresh_failed = {}
+    recompute()
+    bump()
+end
+
+-- The finder devices a complete scan found (manifest: pass.finders), then the status again.
+function M.set_devices(list)
+    devices = list or {}
+    recompute()
+end
+
+-- Per frame while a window is open: the located row stays located only while its device is there and its search
+-- is still the row's (typing in the device's bar, or another pick, drops it), and is dropped with its device's
+-- search cleared (so the plugin's marks do not come back with the power) when another character is controlled or
+-- the device can no longer search (power lost, finder mode off, the player off its sub). Cheap: nothing unless a
+-- row is located, then that one device.
+function M.check()
+    if located == nil then return end
+    local verdict = try("Locate.check", function()
+        if located.item.Removed == true then return "gone" end
+        local prefab = located.comp.searchedPrefab
+        if prefab == nil or tostring(prefab.Identifier) ~= located.pid then return "gone" end
+        local ctl = controlled()
+        if ctl == nil or ctl.ID ~= located.char_id or not is_usable(located, ctl) then return "clear" end
+        return "keep"
+    end)
+    if verdict ~= "keep" then drop_located(verdict == "clear") end
+end
+
+function M.version()
+    return version
+end
+
+-- The located row's item type, or nil.
+function M.located_pid()
+    return located ~= nil and located.pid or nil
+end
+
+-- How a row's button shows: "off" (no members), "located" (even when the crew has since picked up every copy, so it
+-- can still be cleared), "carried" (crew_only: the search skips character inventories), "none" (no usable device),
+-- "no_map" (no device whose map could be built), or "ready".
+function M.row_state(pid, crew_only)
+    if not available then return "off" end
+    if located ~= nil and located.pid == pid then return "located" end
+    if crew_only then return "carried" end
+    if status == "none" or status == "no_map" then return status end
+    return "ready"
+end
+
+-- Applies state to button (a GUIButton): enabled only when ready or located, selected and outlined when located,
+-- tooltip (a plain string).
+function M.apply(button, state, tooltip)
+    button.Enabled = state == "ready" or state == "located"
+    button.Selected = state == "located"
+    button.ToolTip = make_rich_string(tooltip, false)
+    pcall(function()
+        if state == "located" then
+            button.OutlineThickness = M.OUTLINE_THICKNESS
+            button.OutlineColor = outline_on
+        elseif outline_off ~= nil then
+            button.OutlineColor = outline_off
+        end
+    end)
+end
+
+-- A row's button clicked: the located row again clears its search; any other row is searched on the best device
+-- (candidates), its map built first when needed, after clearing the search of a row located on another device.
+-- A search that finds nothing leaves no row located. No device: the buttons say why (status).
+function M.click(pid, prefab)
+    if not available then return end
+    if located ~= nil and located.pid == pid then
+        local old = located
+        located = nil
+        bump()
+        try("Locate.clear", function() clear_search(old.comp) end)
+        return
+    end
+    local ctl = controlled()
+    if ctl ~= nil and prefab ~= nil then
+        for _, c in ipairs(candidates(ctl)) do
+            local dev = c.dev
+            if ensure_map(dev) then
+                local old = located
+                located = nil
+                if old ~= nil and old.id ~= dev.id then
+                    try("Locate.clear", function() clear_search(old.comp) end)
+                end
+                if try("Locate.search", function() return search(dev.comp, prefab) end) == true then
+                    located = { pid = pid, comp = dev.comp, item = dev.item, id = dev.id, char_id = ctl.ID, }
+                    try("Locate.tab", function() show_finder_tab(dev.comp) end)
+                end
+                bump()
+                recompute()
+                return
+            end
+        end
+    end
+    recompute()
+    bump()
+end
+
+return M
