@@ -760,8 +760,9 @@ end
 M.plan_once = plan_once
 
 -- The most plans one click makes while looking for a layout that repeats (see M.plan): of 6,000 random cabinets
--- (tests, OG41) all but 1 (packing off) and 5 (on) repeat within 5 plans, most within 2.
-M.MAX_PLANS = 5
+-- (tests, OG41), packing on and off, every one repeats within 7 plans, most within 2. The walk stops at the first
+-- repeat, so only the rare cabinets make more plans.
+M.MAX_PLANS = 8
 
 -- A layout's signature: how many of each kind (unit_key of the unit as the cabinet holds it) each slot holds, slot by
 -- slot; and how many slots it uses.

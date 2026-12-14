@@ -8539,6 +8539,7 @@ run_test("TX1 English.xml has this round's texts as the code says them when the 
         sellpartialsent = "Sale sent: [count] items for [money], then the sale stopped. See the console (F3).",
         sellnotsent = "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console "
             .. "(F3).",
+        selloffer = "The offer changed, so nothing was sold. Click Sell again.",
         sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left "
             .. "as they are; Clear empties the cart. Nothing is sold until you click Sell.",
         tabletlookupfailed = "Could not look for a Quartermaster Tablet. See the console (F3).",
@@ -11247,7 +11248,8 @@ run_test("OG41 packing, 6,000 random layouts: one plan with packing against one 
     end
     eq("OG41 no layout broke a rule", problems, 0)
     check("OG41 many layouts swapped", swapped > 500, "swapped " .. swapped)
-    -- Measured with M.MAX_PLANS = 5 over all 6,000: 1 layout off and 5 on need 6 or 7 plans to repeat; allowed: 0.5%.
+    -- Measured with a cap of 20 over all 6,000: the most plans any needed was 7 (1 layout, packing on), so none reaches
+    -- M.MAX_PLANS = 8 with no repeat; allowed: 0.5%.
     local walked = math.floor(layouts / 3)
     check("OG41 off: at most 0.5% of the layouts walked reached no repeat", walk[false].unsettled <= walked * 0.005,
         walk[false].unsettled)
@@ -11306,6 +11308,7 @@ run_test("OG51 no repeat within M.MAX_PLANS (forced: 1): the click carries out i
     .. "settled", function()
     local env, W, M = og_load()
     env.settings.OrganizePackSmall.Value = false
+    local max_plans = M.MAX_PLANS
     M.MAX_PLANS = 1
     local cab = og_cabinet_world(W)
     W.create_gui(cab)
@@ -11315,9 +11318,28 @@ run_test("OG51 no repeat within M.MAX_PLANS (forced: 1): the click carries out i
     eq("OG51 said not settled", og_logs(env, "not settled (a later click may move more)"), 1)
     check("OG51 at the line's end", env.logs[#env.logs]:find(" ms, not settled %(a later click may move more%)$") ~= nil,
         env.logs[#env.logs])
-    M.MAX_PLANS = 5
+    M.MAX_PLANS = max_plans
     W.mine(cab).organize.OnClicked()
     eq("OG51 with a repeat found: not said again", og_logs(env, "not settled"), 1)
+end)
+
+run_test("OG52 OG41's seeds 1872 and 20 (the second review's: they need more than 5 plans to repeat): settled, and a "
+    .. "second click moves nothing, packing on and off", function()
+    local _, _, M = og_load()
+    local plans = {}
+    for _, seed in ipairs({ 1872, 20, }) do
+        local st, keep, order = og_random_cabinet(M, seed)
+        for _, pack in ipairs({ false, true, }) do
+            local opts = { keep = keep, order = order, pack_small = pack, }
+            local plan = M.plan(st, opts)
+            local label = "OG52 seed " .. seed .. (pack and " on" or " off")
+            eq(label .. ": settled", plan.settled, true)
+            local after = og_after(st, plan)
+            eq(label .. ": a second click moves nothing", (og_moves(M, after, M.plan(after, opts))), 0)
+            plans[#plans + 1] = seed .. (pack and " on " or " off ") .. plan.plans
+        end
+    end
+    real_print("OG52 plans: " .. table.concat(plans, ", "))
 end)
 
 run_test("OG42 packing in the game: the switch on sends the small stack down and brings an extra up; off: today's "
@@ -12250,8 +12272,159 @@ run_test("SL5 stores (C): each line priced by the game per store, sold to the st
     eq("SL5 the box closed", box.Closed, true)
 end)
 
-run_test("SL6 the sale (D): the chosen copies sold, each quantity clamped to the copies sellable just before and to the "
-    .. "store's cash; the store screen's choices as they were; read again, cart emptied, a message", function()
+-- SL5's stores and cart (4 knives: 2 to the city at 60, 2 to the armory at 40; 2 revolvers left out), the yes/no box
+-- open on it; extra knives to add first. Returns env, W, armory, view, box, knives, revolvers.
+local function sl_quoted(extra_knives, armory_balance, opts)
+    local env = new_env({ multiplayer = opts ~= nil and opts.multiplayer or false, })
+    env.load_mod()
+    local W = sl_world(env, { balance = 130, })
+    if env.is_mp then Game.ServerSettings = { AllowRemoteCampaignInteractions = true, } end
+    local armory = env.new_store_info("merchantarmory", armory_balance or 1000)
+    armory.DisplayName = RawLString("Armory")
+    armory._prices = { divingknife = 40, revolver = 0, }
+    env.add_store(armory)
+    W.info._prices = { divingknife = 60, }
+    local knives, revolvers = {}, {}
+    for i = 1, 4 + (extra_knives or 0) do knives[i] = W.sellable(W.P.knife, 0) end
+    revolvers[1] = W.sellable(W.P.revolver, 0)
+    revolvers[2] = W.sellable(W.P.revolver, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_all")
+    sl_click(view, "revolver", 0, "qm_sell_all")
+    sl_settle(env, view)
+    view.sell.confirm.OnClicked()
+    return env, W, armory, view, env.message_boxes[#env.message_boxes], knives, revolvers
+end
+
+-- How many of a list of items were sold (removed).
+local function sl_removed(items)
+    local n = 0
+    for _, it in ipairs(items) do
+        if it.Removed then n = n + 1 end
+    end
+    return n
+end
+
+run_test("SL56 Yes sells what the box quoted: a line it left out is not sold and stays in the cart; a better offer at Yes "
+    .. "sells the same copies; a worse one (less cash, a lower price) sells nothing, keeps the cart and says so", function()
+    local tablet
+    -- The reviewer's case: the city's cash raised between the box and Yes, no read between. The 4 knives quoted sell,
+    -- the 2 revolvers the quote left out do not, and stay in the cart.
+    local env, W, _, _, box, knives, revolvers = sl_quoted()
+    tablet = Quartermaster.tablet
+    eq("SL56 the quote", box.text.SanitizedValue, "Sell 4 items for 200 mk?")
+    W.info.Balance = 1000
+    box.Buttons[1].OnClicked()
+    eq("SL56 cash raised: the 4 knives sold, no revolver", sl_removed(knives) .. "/" .. sl_removed(revolvers), "4/0")
+    -- The sale itself spreads the copies over the stores' cash at Yes (sell.sell), so the city now pays for all 4.
+    eq("SL56 cash raised: said", env.messages[#env.messages].text, "Sold 4 items for 240 mk.")
+    eq("SL56 cash raised: the revolvers stay in the cart, the knives left it", tostring(tablet.get_sell().cart[
+        sl_key("revolver", 0)]) .. "/" .. tostring(tablet.get_sell().cart[sl_key("divingknife", 0)]), "2/nil")
+    -- Raised and read again before Yes: the same copies, for more.
+    env, W, _, _, box, knives, revolvers = sl_quoted()
+    tablet = Quartermaster.tablet
+    W.info.Balance = 1000
+    env.now = env.now + tablet.sell.READ_INTERVAL + 0.1
+    sl_settle(env, sl_view(W))
+    box.Buttons[1].OnClicked()
+    eq("SL56 a better offer read: the same copies sold", sl_removed(knives) .. "/" .. sl_removed(revolvers), "4/0")
+    eq("SL56 a better offer read: for more", env.messages[#env.messages].text, "Sold 4 items for 240 mk.")
+    -- Worse, read before Yes: nothing sold, the cart kept, the new text.
+    local function worse(change)
+        local e, w, armory, _, b, kn, rv = sl_quoted()
+        change(w, armory)
+        e.now = e.now + Quartermaster.tablet.sell.READ_INTERVAL + 0.1
+        sl_settle(e, sl_view(w))
+        b.Buttons[1].OnClicked()
+        local cart = Quartermaster.tablet.get_sell().cart
+        return #w.sales .. "/" .. sl_removed(kn) .. "/" .. sl_removed(rv) .. "|" .. tostring(cart[sl_key("divingknife", 0)])
+            .. "/" .. tostring(cart[sl_key("revolver", 0)]) .. "|" .. tostring(b.Closed) .. "|" .. e.messages[#e.messages].text
+    end
+    local offer = "The offer changed, so nothing was sold. Click Sell again."
+    eq("SL56 the city's cash lowered", worse(function(w) w.info.Balance = 0 end), "0/0/0|4/2|true|" .. offer)
+    eq("SL56 the armory's price dropped", worse(function(_, armory) armory._prices.divingknife = 20 end),
+        "0/0/0|4/2|true|" .. offer)
+    -- A line partly left out: 5 knives, the armory's cash pays 2, so 4 are quoted; Yes sells those 4 and 1 stays.
+    _, _, _, _, box, knives = sl_quoted(1, 80)
+    tablet = Quartermaster.tablet
+    eq("SL56 partly left out: the quote", box.text.SanitizedValue, "Sell 4 items for 200 mk?")
+    box.Buttons[1].OnClicked()
+    eq("SL56 partly left out: 4 sold", sl_removed(knives), 4)
+    eq("SL56 partly left out: 1 stays in the cart", tablet.get_sell().cart[sl_key("divingknife", 0)], 1)
+end)
+
+run_test("SL57 the Sell switch off, or selling turned off by an error, stops a pending sale: the box closes the next "
+    .. "frame, with the window shown or not, and Yes sells nothing even with no frame between", function()
+    local function case(off, frame, window_closed)
+        local env, W, _, view, box, knives, revolvers = sl_quoted()
+        if window_closed then
+            qm_find(view.root, "qm_close").OnClicked()
+            qm_frame(env)
+            eq("SL57 the window closed, the box still open", tostring(view.closed) .. "/" .. tostring(box.Closed), "true/false")
+        end
+        off(env)
+        if frame then qm_frame(env) end
+        local closed = box.Closed
+        box.Buttons[1].OnClicked()
+        return #W.sales .. "/" .. sl_removed(knives) .. "/" .. sl_removed(revolvers) .. "/" .. W.w.campaign.BankBalance
+            .. "|" .. tostring(closed)
+    end
+    local switch_off = function(env) env.settings.SellFromWindow.Value = false end
+    eq("SL57 switch off, a frame: the box closed, nothing sold", case(switch_off, true), "0/0/0/0|true")
+    eq("SL57 switch off, no frame: nothing sold", case(switch_off, false), "0/0/0/0|false")
+    eq("SL57 selling turned off by an error, a frame: the box closed, nothing sold",
+        case(function() Quartermaster.tablet.sell.disable() end, true), "0/0/0/0|true")
+    eq("SL57 no window shown, switch off, a frame: the box closed, nothing sold", case(switch_off, true, true),
+        "0/0/0/0|true")
+    eq("SL57 no window shown, selling turned off, a frame: the box closed",
+        case(function() Quartermaster.tablet.sell.disable() end, true, true), "0/0/0/0|true")
+end)
+
+run_test("SL58 the offer is checked at Yes against the stores as they are then (no read between): less cash, or a lower "
+    .. "price too, or a copy gone sells nothing and keeps the cart; more pays more; in multiplayer a refused offer sends "
+    .. "nothing", function()
+    local offer = "The offer changed, so nothing was sold. Click Sell again."
+    local function yes(change, opts)
+        local env, W, armory, _, box, knives, revolvers = sl_quoted(nil, nil, opts)
+        local sends = 0
+        local real_send = env.send_campaign_state
+        env.send_campaign_state = function(...)
+            sends = sends + 1
+            return real_send(...)
+        end
+        change(W, armory, knives)
+        box.Buttons[1].OnClicked()
+        env.send_campaign_state = real_send
+        local cart = Quartermaster.tablet.get_sell().cart
+        return #W.sales .. "/" .. sl_removed(knives) .. "/" .. sl_removed(revolvers) .. "|" .. tostring(cart[sl_key(
+            "divingknife", 0)]) .. "/" .. tostring(cart[sl_key("revolver", 0)]) .. "|" .. env.messages[#env.messages].text
+            .. "|" .. tostring(Quartermaster.tablet.sell.is_available()), sends
+    end
+    -- The second review's repros: the city's cash to 0 (the armory pays 40 each: 160 for the 200 quoted); and the
+    -- armory's price to 10 as well (40).
+    eq("SL58 the city's cash to 0", (yes(function(W) W.info.Balance = 0 end)), "0/0/0|4/2|" .. offer .. "|true")
+    eq("SL58 and the armory's price to 10", (yes(function(W, armory)
+        W.info.Balance = 0
+        armory._prices.divingknife = 10
+    end)), "0/0/0|4/2|" .. offer .. "|true")
+    -- Better: the city pays for all 4 at 60.
+    eq("SL58 the city's cash raised: sold for more", (yes(function(W) W.info.Balance = 1000 end)),
+        "1/4/0|nil/2|Sold 4 items for 240 mk.|true")
+    -- A copy gone (the 1 removed below) and the armory's price up to 100: the armory would pay 300 for the 3 left, more
+    -- than the 200 quoted, but for 3 copies of the 4 quoted: nothing sold.
+    eq("SL58 a copy gone, more money: nothing sold", (yes(function(_, armory, knives)
+        knives[4].Removed = true
+        armory._prices.divingknife = 100
+    end)), "0/1/0|4/2|" .. offer .. "|true")
+    -- Multiplayer: refused, nothing sent and no SellItems.
+    local got, sends = yes(function(W) W.info.Balance = 0 end, { multiplayer = true, })
+    eq("SL58 multiplayer refused: nothing sold, nothing sent", got .. "|" .. sends, "0/0/0|4/2|" .. offer .. "|true|0")
+end)
+
+run_test("SL6 the sale (D): the chosen copies sold; the store screen's choices as they were; read again, what sold left "
+    .. "the cart, a message; a quick sell clamped to the copies sellable just before and to the store's cash", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local tablet = Quartermaster.tablet
@@ -12272,31 +12445,47 @@ run_test("SL6 the sale (D): the chosen copies sold, each quantity clamped to the
     sl_click(view, "divingknife", 0, "qm_sell_more")
     sl_click(view, "revolver", 0, "qm_sell_all")
     sl_settle(env, view)
-    -- Between the read and Yes: one revolver goes, and the store's cash drops to pay for 3 items.
-    r2.Removed = true
-    W.info.Balance = 170
     view.sell.confirm.OnClicked()
     env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
-    eq("SL6 one call, clamped to the copies and to the cash: the 2 knives, no room left for the revolver",
-        #W.sales .. ":" .. W.sales[1].items, "1:divingknife:2")
+    eq("SL6 one call: the 2 knives and the 2 revolvers", #W.sales, 1)
     eq("SL6 the Masterwork and a Normal knife sold, not the Good one", tostring(m1.Removed) .. "/"
         .. tostring(n1.Removed or n2.Removed) .. "/" .. tostring(g1.Removed), "true/true/false")
-    eq("SL6 the revolver left", r1.Removed, false)
-    eq("SL6 the store paid only what it could", W.info.Balance, 70)
+    eq("SL6 the revolvers sold", tostring(r1.Removed) .. "/" .. tostring(r2.Removed), "true/true")
+    eq("SL6 the store paid", W.info.Balance, 10000 - 100 - 240)
     eq("SL6 the store screen's choices as they were",
         tostring(Quartermaster.core.get_choices_for_tab_store(st, "sell_sub", "merchantcity").divingknife[1]), "1")
-    eq("SL6 the cart emptied", next(tablet.get_sell().cart), nil)
-    eq("SL6 a message: what was sold and for how much", env.messages[#env.messages].text, "Sold 2 items for 100 mk.")
+    eq("SL6 what sold left the cart", next(tablet.get_sell().cart), nil)
+    eq("SL6 a message: what was sold and for how much", env.messages[#env.messages].text, "Sold 4 items for 340 mk.")
     local reads = W.reads
     qm_frame(env)
     eq("SL6 read again at once", W.reads, reads + 1)
     sl_settle(env, view)
-    eq("SL6 the list after", sl_list(view), "h:divingknife,divingknife/0,divingknife/1,h:revolver,revolver/0")
+    eq("SL6 the list after", sl_list(view), "h:divingknife,divingknife/0,divingknife/1")
     -- A store-screen sale afterwards still follows the store screen's choice (the Good knife).
     W.w.modify_crate(W.w.cm_raw._sub_crate, "merchantcity", W.P.knife, 1)
     W.w.store_raw.SellItems(env.StoreTab.SellSub)
     eq("SL6 the store screen's sale: its own choice", g1.Removed, true)
+    -- Quick sell (no quote): between the read and the click one of 3 revolvers goes and the store's cash drops to pay
+    -- for 1; Sell all asks 3, the sale is clamped to the 2 found and then to the cash: 1 sold.
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    W = sl_world(env)
+    W.sellable(W.P.revolver, 0)
+    W.sellable(W.P.revolver, 0)
+    local r3 = W.sellable(W.P.revolver, 0)
+    env.settings.QuickSell.Value = true
+    qm_think(env)
+    view = sl_view(W)
+    sl_open(env, view)
+    sl_settle(env, view)
+    r3.Removed = true
+    W.info.Balance = 170
+    sl_line(view, "revolver", 0).FindChild("qm_sell_every", false).OnClicked()
+    eq("SL6 quick sell: one call, clamped to the copies and the cash", #W.sales .. ":" .. W.sales[1].items, "1:revolver:1")
+    eq("SL6 quick sell: the store paid what it could", W.info.Balance, 50)
+    eq("SL6 quick sell: said", env.messages[#env.messages].text, "Sold 1 items for 120 mk.")
 end)
+
 
 run_test("SL7 multiplayer (D, F): the campaign state sent at once after each store's sale; the message says the server "
     .. "confirms it; a sale the server rejects shows its copies again once the server says so", function()
@@ -14065,7 +14254,7 @@ run_test("SL37 a new read with fewer copies cuts the cart to them; a line gone l
     eq("SL37 the footer", sl_footer(view), "Cart: 2 items, 100 mk")
 end)
 
-run_test("SL38 a Confirm that sells nothing (the copies gone at Yes) keeps the cart and says nothing was sold", function()
+run_test("SL38 a Confirm whose copies are gone at Yes sells nothing, keeps the cart and says the offer changed", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local tablet = Quartermaster.tablet
@@ -14079,7 +14268,8 @@ run_test("SL38 a Confirm that sells nothing (the copies gone at Yes) keeps the c
     view.sell.confirm.OnClicked()
     k1.Removed, k2.Removed = true, true
     env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
-    eq("SL38 nothing sold, said", #W.sales .. "/" .. env.messages[#env.messages].text, "0/Nothing was sold.")
+    eq("SL38 nothing sold, said", #W.sales .. "/" .. env.messages[#env.messages].text,
+        "0/The offer changed, so nothing was sold. Click Sell again.")
     eq("SL38 the cart kept", tostring(tablet.get_sell().cart[sl_key("divingknife", 0)]), "2")
 end)
 

@@ -288,6 +288,7 @@ local function get_texts()
             sell_not_sent = text("quartermaster.sellnotsent",
                 "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console (F3)."),
             sell_changed = text("quartermaster.sellchanged", "The cart changed, so nothing was sold. Click Sell again."),
+            sell_offer = text("quartermaster.selloffer", "The offer changed, so nothing was sold. Click Sell again."),
             sell_suggest = text("quartermaster.sellsuggest", "Suggest"),
             sell_suggest_tooltip = text("quartermaster.sellsuggesttooltip",
                 "Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; "
@@ -1730,19 +1731,23 @@ local function say_why_unsold(texts)
     end
 end
 
--- Sells sale_cart (sell.sell) and says what was sold; empties: the cart is emptied once the sale sold something (a
--- sale from Confirm). A sale no longer allowed (sell.status not "ok": the merchant walked away from, the sub no longer
--- docked at the outpost) sells nothing, keeps the cart and says why; the tab shows it at once. So does a sale with no
--- read shown (say_why_unsold). A sale that sells nothing keeps the cart. The list is read again at once. An error is
--- logged once and turns selling off for this load (nothing more is sold); a sale that stopped part way says what sold
--- before the stop (and when the server was not told of it), and those lines leave the cart.
-local function do_sell(sale_cart, empties)
+-- Sells sale_cart (sell.sell) and says what was sold; empties: what sold leaves the cart (a sale from Confirm).
+-- Nothing at all with the SellFromWindow switch off (read now). quote (Confirm's: { count, total } the box named):
+-- handed to sell.sell, which sells nothing when the stores as they are at Yes no longer cover every copy quoted or
+-- pay less; the tablet then says the offer changed. A sale no longer allowed
+-- (sell.status not "ok": the merchant walked away from, the sub no longer docked at the outpost) sells nothing,
+-- keeps the cart and says why; the tab shows it at once. So does a sale with no read shown (say_why_unsold). A sale
+-- that sells nothing keeps the cart. The list is read again at once. An error is logged once and turns selling off for
+-- this load (nothing more is sold); a sale that stopped part way says what sold before the stop (and when the server
+-- was not told of it), and those lines leave the cart.
+local function do_sell(sale_cart, empties, quote)
+    if not switch_on(M.SELL_SETTING) then return end
     local texts = get_texts()
     if sell_result == nil then
         say_why_unsold(texts)
         return
     end
-    local ok, summary = pcall(sell.sell, sell_result.order, sale_cart, switch_on(M.SELL_MERCHANT_SETTING))
+    local ok, summary = pcall(sell.sell, sell_result.order, sale_cart, switch_on(M.SELL_MERCHANT_SETTING), quote)
     sell_read, sell_read_at, sell_checked = nil, nil, nil
     if not ok then
         log_error_once("Sell", summary)
@@ -1750,9 +1755,22 @@ local function do_sell(sale_cart, empties)
         say(texts.sell_failed)
         return
     end
+    if summary.state == "offer" then
+        say(texts.sell_offer)
+        return
+    end
     if summary.state ~= "ok" then
         say(texts.sell[summary.state] or texts.sell.unavailable)
         return
+    end
+    -- What sold leaves the cart (a line the box's quote left out, or copies not sold, stay).
+    local function take_sold()
+        if not empties then return end
+        for key, n in pairs(summary.sold) do
+            local left = (cart[key] or 0) - n
+            cart[key] = left > 0 and left or nil
+        end
+        cart_version = cart_version + 1
     end
     if summary.error ~= nil then
         log_error_once("Sell", summary.error)
@@ -1761,13 +1779,7 @@ local function do_sell(sale_cart, empties)
             say(texts.sell_failed)
             return
         end
-        if empties then
-            for key, n in pairs(summary.sold) do
-                local left = (cart[key] or 0) - n
-                cart[key] = left > 0 and left or nil
-            end
-            cart_version = cart_version + 1
-        end
+        take_sold()
         local template = summary.send_failed and texts.sell_not_sent
             or summary.multiplayer and texts.sell_partial_sent or texts.sell_partial
         say(fill(template, summary.count, format_money(summary.money)))
@@ -1777,8 +1789,8 @@ local function do_sell(sale_cart, empties)
         say(texts.sell_nothing)
         return
     end
-    if empties then cart = {} end
-    cart_version = cart_version + 1
+    take_sold()
+    if not empties then cart_version = cart_version + 1 end
     -- In multiplayer the server pays once it accepts the sale.
     local template = summary.multiplayer and texts.sell_sent or texts.sell_done
     say(fill(template, summary.count, format_money(summary.money)))
@@ -1820,7 +1832,9 @@ local function box_open(box)
 end
 
 -- Confirm: the game's yes/no box (as the store's Sell, Store.cs:2580-2592), naming the count and the total, one open
--- at a time. Yes sells the cart it was opened for; a cart changed since only closes the box and says so.
+-- at a time. Yes sells what the box quoted: of each line, the copies the stores could pay for when it opened (a line
+-- or part left out is not sold and stays in the cart), only if the stores at Yes offer no less (sell.sell); a cart
+-- changed since only closes the box and says so.
 local function confirm_sale()
     if sell_box ~= nil then
         local open, readable = box_open(sell_box.box)
@@ -1839,8 +1853,12 @@ local function confirm_sale()
     local alloc = current_alloc()
     if alloc == nil or alloc.count <= 0 then return end
     local texts = get_texts()
-    local sale_cart = {}
+    local sale_cart, confirmed = {}, {}
     for key, qty in pairs(cart) do sale_cart[key] = qty end
+    for key, line in pairs(alloc.lines) do
+        if line.qty > 0 then confirmed[key] = line.qty end
+    end
+    local quote = { count = alloc.count, total = alloc.total, }
     local box = GUI.MessageBox(make_rich_string(texts.sell_box_header, false),
         make_rich_string(fill(texts.sell_box_text, alloc.count, format_money(alloc.total)), false),
         { make_raw_lstring(texts.yes), make_raw_lstring(texts.no), })
@@ -1856,7 +1874,7 @@ local function confirm_sale()
         close()
         try("sell.Yes", function()
             if same_cart(sale_cart, cart) then
-                do_sell(sale_cart, true)
+                do_sell(confirmed, true, quote)
             else
                 say(texts.sell_changed)
             end
@@ -2917,6 +2935,9 @@ local function tick(dt)
     -- What Escape closes (on_escape).
     shown_views = open
 
+    -- A yes/no box open when selling is switched off or turned off (an error) is closed as No, with a window shown
+    -- or not.
+    if sell_box ~= nil and (not switch_on(M.SELL_SETTING) or not sell.is_available()) then sell_box.close() end
     if #open == 0 then
         -- Closed: no scanning. A pass in progress, finishing work included, is dropped, and so is a Sell read.
         pass = nil

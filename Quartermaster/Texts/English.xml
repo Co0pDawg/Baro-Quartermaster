@@ -61,6 +61,7 @@
   <quartermaster.sellpartialsent>Sale sent: [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartialsent>
   <quartermaster.sellnotsent>Sold [count] items for [money] here, but the sale could not be sent to the server. See the console (F3).</quartermaster.sellnotsent>
   <quartermaster.sellchanged>The cart changed, so nothing was sold. Click Sell again.</quartermaster.sellchanged>
+  <quartermaster.selloffer>The offer changed, so nothing was sold. Click Sell again.</quartermaster.selloffer>
   <quartermaster.sellsuggest>Suggest</quartermaster.sellsuggest>
   <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; Clear empties the cart. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
   <quartermaster.sellsuggestworking>Working out which materials the recipes use...</quartermaster.sellsuggestworking>

@@ -754,7 +754,10 @@ end
 -- asked of the stores that sold), multiplayer, state (status's when it was not "ok"), error (why the sale stopped part
 -- way, nil when it did not; what sold before is in the rest), send_failed (true when a sale the game counted could not
 -- be sent to the server) }; status raising raises (nothing sold). The caller logs an error once and sells nothing more.
-function M.sell(order, cart, needs_merchant)
+-- quote (optional, the yes/no box's: { count, total }): the cart spread over the stores as they are now (the first
+-- read, before any sale or send) must cover quote.count copies for quote.total or more, else nothing is sold and state
+-- is "offer".
+function M.sell(order, cart, needs_merchant, quote)
     local state, ctx = M.status(needs_merchant)
     local summary = { count = 0, money = 0, sold = {}, multiplayer = Game.IsMultiplayer == true, state = state,
         error = nil, }
@@ -786,6 +789,10 @@ function M.sell(order, cart, needs_merchant)
             stores[i] = entry
         end
         local plan = M.allocate(lines, stores)
+        if quote ~= nil and (plan.count < quote.count or plan.total < quote.total) then
+            summary.state = "offer"
+            return
+        end
         local by_id = {}
         for _, s in ipairs(stores) do by_id[s.id] = s end
         for n, store_id in ipairs(plan.store_order) do
