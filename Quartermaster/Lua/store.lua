@@ -8,6 +8,9 @@ local shared = SBQ.shared
 
 local M = {}
 
+-- The switch for this whole feature (Config/Settings.xml): off, the store is vanilla.
+M.LINES_SETTING = "StoreQualityLines"
+
 -- Constants ---------------------------------------------------------------------------------------
 
 local QUALITY_GROUP_TAG = "sbq_quality_group"
@@ -58,6 +61,8 @@ local round_epoch = 0 -- bumped by reset_round, so timers from an earlier round 
 local StoreTab = nil
 local SellOrigin = nil
 local InteractionType = nil
+local lines_setting = nil -- the StoreQualityLines setting (ISettingBase<bool>), nil when not found (then on)
+local lines_were_on = true -- the switch as the store's callbacks last read it
 
 -- Helpers -----------------------------------------------------------------------------------------
 
@@ -993,10 +998,59 @@ local function schedule_window_refresh()
     end, core.RECENT_SOLD_TTL * 1000 + WINDOW_REFRESH_MARGIN_MS)
 end
 
+-- The StoreQualityLines switch ------------------------------------------------------------------------
+-- Read live by every callback that shows quality lines or steers a sale: off, those do nothing, so the store is
+-- vanilla. The callbacks that finish what an earlier sale started (SellItems After, SendCampaignState After) and the
+-- multiplayer filter of copies this mod just sold run either way, so a sale begun while on is never paid twice. A
+-- change applies when the store next calls one of them (it builds its sell lists, such as when it opens): turned
+-- off, the lines are removed and the store rebuilds its lists; turned on, an open store rebuilds them.
+
+local strip_quality_lines -- remove_stale_quality_lines, below
+
+local function lines_enabled()
+    local on = true
+    if lines_setting ~= nil then
+        local ok, value = pcall(function() return lines_setting.Value end)
+        if ok then
+            on = value ~= false
+        else
+            log_error_once("reading " .. M.LINES_SETTING, value)
+        end
+    end
+    if on ~= lines_were_on then
+        lines_were_on = on
+        if on then
+            try("StoreQualityLines", function() request_store_refresh(find_campaign_store()) end)
+        else
+            strip_quality_lines()
+        end
+    end
+    return on
+end
+
+-- The setting, found once at install; one not found counts as on, said once (without LuaCs's mod settings the
+-- tablet says so).
+local function find_lines_setting()
+    if ConfigService == nil or SettingBase == nil or SBQ.Package == nil then return nil end
+    local ok, found, setting = pcall(function()
+        return ConfigService.TryGetConfig(SettingBase.Boolean, SBQ.Package, M.LINES_SETTING)
+    end)
+    if ok and found == true and setting ~= nil then return setting end
+    SBQ.log("setting not found: " .. M.LINES_SETTING .. "; treated as on.")
+    return nil
+end
+
 -- Patch callbacks ---------------------------------------------------------------------------------
 
 local function on_sell_items_before(instance, ptable)
     if not active then return end
+    -- Turned off with the store open, a sale that is the first callback to see it still sells what the lines on
+    -- screen chose (the lines are removed as it starts); the next sale is vanilla.
+    local was_on = lines_were_on
+    if not lines_enabled() and not was_on then
+        active_sale = nil
+        return
+    end
     try("SellItems.Before", function()
         local tab_key = tab_to_key(ptable["sellingMode"])
         if tab_key == nil then
@@ -1226,28 +1280,28 @@ local function on_send_campaign_state_after(_instance, _ptable)
 end
 
 local function on_refresh_sell_list_after(instance, _ptable)
-    if not active then return end
+    if not active or not lines_enabled() then return end
     try("RefreshStoreSellList", function()
         refresh_sell_tab_ui(instance, TAB_SELL)
     end)
 end
 
 local function on_refresh_sell_sub_list_after(instance, _ptable)
-    if not active then return end
+    if not active or not lines_enabled() then return end
     try("RefreshStoreSellFromSubList", function()
         refresh_sell_tab_ui(instance, TAB_SELL_SUB)
     end)
 end
 
 local function on_update_owned_items_after(instance, _ptable)
-    if not active then return end
+    if not active or not lines_enabled() then return end
     try("UpdateOwnedItems", function()
         refresh_owned_quality_counts(instance, false)
     end)
 end
 
 local function on_set_owned_text_after(instance, ptable)
-    if not active then return end
+    if not active or not lines_enabled() then return end
     try("SetOwnedText", function()
         local item_component = ptable["itemComponent"]
         local owned_label = ptable["ownedLabel"]
@@ -1256,7 +1310,7 @@ local function on_set_owned_text_after(instance, ptable)
 end
 
 local function on_refresh_crate_list_after(instance, ptable)
-    if not active then return end
+    if not active or not lines_enabled() then return end
     try("RefreshShoppingCrateList", function()
         local tab_key = tab_to_key(ptable["tab"])
         if tab_key == nil then return end
@@ -1368,6 +1422,8 @@ local function remove_stale_quality_lines()
         end
     end)
 end
+
+strip_quality_lines = remove_stale_quality_lines
 
 local function expose_properties(desc, type_name, props)
     for _, prop in ipairs(props) do
@@ -1644,6 +1700,8 @@ function M.install()
         if not ok then return fail(merr) end
     end
 
+    lines_setting = find_lines_setting()
+    lines_were_on = true
     active = true
 
     -- B2: after cl_reloadlua with the store open, the previous load's lines are still on screen with

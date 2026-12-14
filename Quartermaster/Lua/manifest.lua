@@ -10,6 +10,8 @@ local M = {}
 M.HOLDER_CREW = "crew"
 M.HOLDER_CONTAINER = "container"
 M.HOLDER_LOOSE = "loose"
+-- The Quartermaster Tablet's identifier (Items/quartermastertablet.xml): its finder is noted as a tablet's.
+M.TABLET_ID = "quartermastertablet"
 
 local KIND_ORDER = { crew = 1, container = 2, loose = 3, }
 
@@ -674,9 +676,9 @@ local function is_nested_gene(item, info)
 end
 
 -- Notes a finder device (an item with a MiniMap component, listed or not: a status monitor is a fixture) in
--- pass.finders, once per item: { item, comp (its MiniMap), id }. The component is found by its position, with
--- no type check.
-local function note_finder(pass, item, slot)
+-- pass.finders, once per item: { item, comp (its MiniMap), id, tablet (a Quartermaster Tablet's finder) }. The
+-- component is found by its position, with no type check.
+local function note_finder(pass, item, slot, pid)
     local id = item.ID
     if id ~= nil and pass.finder_ids[id] then return end
     local i = 0
@@ -684,7 +686,7 @@ local function note_finder(pass, item, slot)
         i = i + 1
         if i == slot then
             if id ~= nil then pass.finder_ids[id] = true end
-            pass.finders[#pass.finders + 1] = { item = item, comp = comp, id = id, }
+            pass.finders[#pass.finders + 1] = { item = item, comp = comp, id = id, tablet = pid == M.TABLET_ID, }
             return
         end
     end
@@ -699,7 +701,7 @@ function M.check_item(item, pass)
     local pid = prefab_id(item)
     if pid == nil then return nil end
     local info = prefab_flags(item, pid)
-    if info.finder_slot ~= nil and pass ~= nil then note_finder(pass, item, info.finder_slot) end
+    if info.finder_slot ~= nil and pass ~= nil then note_finder(pass, item, info.finder_slot, pid) end
     if not info.pickable or info.door then return nil end
     -- Only a Holdable or a Wire makes an item a fitting, so an item type with neither skips the component walk.
     if info.fittable and shared.is_fitting(item, info.kinds) then return nil end

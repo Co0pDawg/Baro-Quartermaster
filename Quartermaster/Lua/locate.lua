@@ -37,12 +37,13 @@ M.CHARACTER_CLASS = "Barotrauma.Character"
 local try = function(_, fn) return fn() end
 local available = false -- the private members were reached
 local popup_ok = false
--- Finder devices from the last complete scan: { item, comp (its MiniMap), id (item ID) }.
+-- Finder devices from the last complete scan: { item, comp (its MiniMap), id (item ID), tablet (a Quartermaster
+-- Tablet's finder) }.
 local devices = {}
 -- "off" (no members), "none" (no usable device), "no_map" (usable devices, none whose map could be built), "ok".
 local status = "off"
--- The located row: { pid, comp, item, id (device item ID), char_id (who located it), unusable_since (when its
--- device was first seen unable to search, nil while it can) }, or nil.
+-- The located row: { pid, comp, item, id (device item ID), tablet, char_id (who located it), unusable_since (when
+-- its device was first seen unable to search, nil while it can) }, or nil.
 local located = nil
 local refresh_failed = {} -- device item ID -> true: RefreshHUD threw or left the map unbuilt
 local version = 0 -- bumped whenever a row's button would show differently
@@ -58,16 +59,32 @@ local function controlled()
     return ctl
 end
 
+-- The own-sub rule of a Quartermaster Tablet's finder. Its MiniMap has isusableoutsideplayersub, so that it works
+-- while nobody holds the tablet (MiniMap.cs:168-187: a Pickable nobody holds has Picker == null); the flag also lets
+-- it work on outposts and wrecks, which the vanilla finder does not, so the mod keeps that limit itself: the finder
+-- counts only while the tablet is on a sub (Item.Submarine) of the controlled character's team. CharacterTeamType
+-- values are compared by name (manifest.lua's sub stage does the same). One rule for the window's Item Finder tab
+-- (tablet.lua) and for Locate's device check.
+function M.is_tablet_finder_allowed(item, ctl)
+    if item == nil or ctl == nil then return false end
+    local sub = item.Submarine
+    return sub ~= nil and tostring(sub.TeamID) == tostring(ctl.TeamID)
+end
+
 -- A device the search can run on for ctl, as the plugin also demands (on a sub, EnableItemFinder, HasPower,
--- IsPortableItemAllowed), on ctl's sub or a same-team sub docked to it (Submarine.IsEntityFoundOnThisSub).
--- EnableItemFinder is read from the item: a sub's editor can change it per instance.
+-- IsPortableItemAllowed), on ctl's sub or a same-team sub docked to it (Submarine.IsEntityFoundOnThisSub). A
+-- tablet's finder instead follows its own-sub rule alone (M.is_tablet_finder_allowed), wherever ctl stands: the
+-- hotkey's window shows it from a docked outpost or the water too. EnableItemFinder is read from the item: a sub's
+-- editor can change it per instance.
 local function is_usable(dev, ctl)
     local item = dev.item
     if item == nil or item.Removed == true or item.Submarine == nil then return false end
+    if dev.tablet and not M.is_tablet_finder_allowed(item, ctl) then return false end
     local comp = dev.comp
     if comp.EnableItemFinder ~= true or comp.HasPower ~= true or comp.IsPortableItemAllowed ~= true then
         return false
     end
+    if dev.tablet then return true end
     local ctl_sub = ctl.Submarine
     return ctl_sub ~= nil and ctl_sub.IsEntityFoundOnThisSub(item, true) == true
 end
@@ -338,21 +355,27 @@ function M.apply(button, state, tooltip)
     end)
 end
 
--- A row's button clicked: the located row again clears its search; any other row is searched on the best device
--- (candidates), its map built first when needed, after clearing the search of a row located on another device.
--- A search that finds nothing leaves no row located. No device: the buttons say why (status).
-function M.click(pid, prefab)
-    if not available then return end
+-- A row's button clicked: the located row again clears its search; any other row is searched on the best device,
+-- its map built first when needed, after clearing the search of a row located on another device. first (optional):
+-- the open window's own tablet finder ({ item, comp, id, tablet = true }), tried before the others (candidates)
+-- when it is usable. A search that finds nothing leaves no row located. No device: the buttons say why (status).
+-- Returns true when the search ran on first, so the window can show its Item Finder tab.
+function M.click(pid, prefab, first)
+    if not available then return false end
     if located ~= nil and located.pid == pid then
         local old = located
         located = nil
         bump()
         try("Locate.clear", function() clear_search(old.comp) end)
-        return
+        return false
     end
     local ctl = controlled()
     if ctl ~= nil and prefab ~= nil then
-        for _, c in ipairs(candidates(ctl)) do
+        local list = candidates(ctl)
+        if first ~= nil and try("Locate.device", function() return is_usable(first, ctl) end) == true then
+            table.insert(list, 1, { dev = first, })
+        end
+        for _, c in ipairs(list) do
             local dev = c.dev
             if ensure_map(dev) then
                 local old = located
@@ -361,17 +384,30 @@ function M.click(pid, prefab)
                     try("Locate.clear", function() clear_search(old.comp) end)
                 end
                 if try("Locate.search", function() return search(dev.comp, prefab) end) == true then
-                    located = { pid = pid, comp = dev.comp, item = dev.item, id = dev.id, char_id = ctl.ID, }
+                    located = { pid = pid, comp = dev.comp, item = dev.item, id = dev.id, tablet = dev.tablet == true,
+                        char_id = ctl.ID, }
                     try("Locate.tab", function() show_finder_tab(dev.comp) end)
                 end
                 bump()
                 recompute()
-                return
+                return dev == first
             end
         end
     end
     recompute()
     bump()
+    return false
+end
+
+-- The located row dropped with its device's search cleared (the Locate buttons were switched off), if there is one.
+function M.drop()
+    if located ~= nil then drop_located(true) end
+end
+
+-- The located row dropped with its search cleared when its device is a Quartermaster Tablet's finder (the Item Finder
+-- tab was switched off, so that finder is no longer shown). Cheap: nothing unless a row is located.
+function M.drop_tablet()
+    if located ~= nil and located.tablet then drop_located(true) end
 end
 
 return M

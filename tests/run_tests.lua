@@ -786,7 +786,8 @@ local function new_env(opts)
     GUI = {
         yScale = env.y_scale,
         Style = { SmallFont = stub_font, Font = stub_font, },
-        Anchor = { TopCenter = "TopCenter", Center = "Center", TopLeft = "TopLeft", CenterLeft = "CenterLeft", },
+        Anchor = { TopCenter = "TopCenter", Center = "Center", TopLeft = "TopLeft", CenterLeft = "CenterLeft",
+            TopRight = "TopRight", },
         Alignment = { Center = "Center", CenterLeft = "CenterLeft", CenterRight = "CenterRight", Left = "Left", },
         SoundType = { Cart = "Cart", },
         RectTransform = function(size, parent_rt, anchor)
@@ -866,6 +867,12 @@ local function new_env(opts)
         return handle
     end
     GUI.KeyboardDispatcher = { Subscriber = nil, }
+    -- GUI.AddMessage(string, Color) (GUI.cs:2647): the short message at the top of the screen; env.messages records
+    -- { text, color }.
+    env.messages = {}
+    GUI.AddMessage = function(text, color)
+        env.messages[#env.messages + 1] = { text = text, color = color, }
+    end
     GUI.DisableHUD = false
     -- GUI.InputBlockingMenuOpen: the pause menu, the settings menu, the console, the tab menu or the campaign
     -- interface is open.
@@ -900,6 +907,13 @@ local function new_env(opts)
     -- with its mode as UserData and Selected on the current tab's (MiniMap.cs:248-291); mm.mode_writes counts writes.
     -- Not mirrored: DisplayAsSameItem (prefabs match by identity only), sub membership (every listed item counts),
     -- the blips' positions (one per matched copy), the popup's list, the tab's zoom and offset.
+    -- opts_m.hud (a tablet's or a handheld finder's MiniMap, drawhudwhenequipped): DrawHudWhenEquipped and its own
+    -- GuiFrame (env.new_frame); UpdateHUD(character, dt, cam) (ItemComponent.UpdateHUD, public; recorded in
+    -- mm.hud_updates), which runs CreateGUI when mm.recreate_gui is set, as MiniMap.UpdateHUDComponentSpecific does
+    -- when its frame's size changed (MiniMap.cs:731-733): CreateGUI clears the frame's children (MiniMap.cs:225); and
+    -- AddToGUIUpdateList(order) (MiniMap.cs:497-505), which adds its frame when the frame is Visible
+    -- (GUIComponent.cs:589-601), recorded in mm.gui_adds. Not mirrored: the map's build, zoom, drag and drawing, the
+    -- room tooltip and the popup it also adds.
     local MINIMAP_CLASS = "Barotrauma.Items.Components.MiniMap"
     local MODE_NAMES = { [0] = "None", "HullStatus", "ElectricalView", "ItemFinder", }
     function env.new_minimap(opts_m)
@@ -936,6 +950,24 @@ local function new_env(opts)
             for i, b in ipairs(tab_buttons) do b.Selected = i == n end
         end
         function mm.mode() return MODE_NAMES[mode] end
+        if opts_m.hud then
+            mm.DrawHudWhenEquipped = true
+            mm.GuiFrame = env.new_frame()
+            mm.hud_updates = {}
+            mm.gui_adds = 0
+            mm.recreate_gui = false
+            function mm.UpdateHUD(character, dt, cam)
+                mm.hud_updates[#mm.hud_updates + 1] = { character = character, dt = dt, cam = cam, }
+                if mm.recreate_gui then
+                    mm.recreate_gui = false
+                    mm.GuiFrame.ClearChildren()
+                end
+            end
+            function mm.AddToGUIUpdateList(_order)
+                mm.gui_adds = mm.gui_adds + 1
+                if mm.GuiFrame.Visible then env.gui_update_list[#env.gui_update_list + 1] = mm.GuiFrame end
+            end
+        end
         local bar_block = { Text = RichString.Plain(RawLString("")), }
         local bar = setmetatable({ TextBlock = bar_block, deselects = 0, text_changes = 0, selected_once = false, }, {
             __index = function(_, key)
@@ -1068,14 +1100,20 @@ local function new_env(opts)
 
     -- LuaCs mod settings: ConfigService.TryGetConfig(type, package, name) returns (found, setting) for the
     -- settings Config/Settings.xml declares, when the type matches (SettingBase.Boolean: ISettingBase<bool>,
-    -- SettingControl: ISettingControl). The control's IsHit is true while env.settings.Hotkey.hit is.
+    -- SettingControl: ISettingControl), with the file's defaults. The control's IsHit is true while
+    -- env.settings.Hotkey.hit is. The feature switches: StoreQualityLines, HotkeyEnabled, HotkeyNeedsTablet,
+    -- FinderTab and LocateButton (bool, on).
     -- Organize's: OrganizeEnabled (bool), OrganizeKeepStacks (rangeInt: SettingRangeBase.Int32) and OrganizeSort
     -- (listString: SettingList.String); TrySetValue(v) sets a list's value when v is one of its options
     -- (ISettingBase<T>.TrySetValue, ISettingBase.cs:48), and ConfigService.SaveConfigValue records the save.
     env.package = { Name = "Quartermaster", }
     env.settings = {
-        HotkeyEnabled = { _kind = "bool", Value = false, },
+        StoreQualityLines = { _kind = "bool", Value = true, },
+        HotkeyEnabled = { _kind = "bool", Value = true, },
         Hotkey = { _kind = "control", hit = false, },
+        HotkeyNeedsTablet = { _kind = "bool", Value = true, },
+        FinderTab = { _kind = "bool", Value = true, },
+        LocateButton = { _kind = "bool", Value = true, },
         OrganizeEnabled = { _kind = "bool", Value = true, },
         OrganizeKeepStacks = { _kind = "rangeInt", Value = 1, },
         OrganizeSort = { _kind = "listString", Value = "Name",
@@ -5294,13 +5332,14 @@ run_test("QM16 changes inside collapsed rows redraw nothing; a count change rewr
     eq("QM16 the line is shown", qm_holder_texts(view, "divingknife")[1], "Loose in Cargo bay = 1 Excellent")
 end)
 
-run_test("QM17 hotkey: off by default; when on it opens and closes the window without the tablet, not while typing", function()
+run_test("QM17 hotkey: when on it opens and closes the window without holding the tablet, not while typing", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local W = qm_world(env)
     W.put_away(W.captain)
     local interval = Quartermaster.tablet.REFRESH_INTERVAL
-    -- Off by default: a press opens nothing and patches nothing.
+    -- Off: a press opens nothing and patches nothing (the setting is on by default, QM20).
+    env.settings.HotkeyEnabled.Value = false
     qm_press(env)
     qm_think(env)
     eq("QM17 off: no window", (Quartermaster.tablet.get_hotkey_view()), nil)
@@ -5500,10 +5539,18 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     end
     -- LuaCs reads the Value attribute with XMLExtensions.GetAttributeKeyOrMouse, which takes a Keys name
     -- (Enum.TryParse<Keys>, ignoring case): "F5" is Keys.F5.
-    eq("QM20 the hotkey settings: off by default, key F5; then Organize's: on, 1 stack, by name",
+    eq("QM20 the switches: store lines on; the hotkey on, key F5, needs a tablet; the Item Finder tab and Locate "
+        .. "on; then Organize's: on, 1 stack, by name",
         table.concat(declared, ","),
-        "HotkeyEnabled:bool=false,Hotkey:control=F5,OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
+        "StoreQualityLines:bool=true,HotkeyEnabled:bool=true,Hotkey:control=F5,HotkeyNeedsTablet:bool=true,"
+        .. "FinderTab:bool=true,LocateButton:bool=true,OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
         .. "OrganizeSort:listString=Name")
+    -- The test settings (env.settings) mirror the file's.
+    local stub_settings = new_env({}).settings
+    for name, kind, value in settings:gmatch('<Setting Name="([^"]+)" Type="([^"]+)" Value="([^"]*)"') do
+        local stub = stub_settings[name]
+        if kind == "bool" then eq("QM20 the stub's default for " .. name, stub and stub.Value, value == "true") end
+    end
     -- OG20: the keep slider runs 1 to 5, one step each; the sort list offers the five orders, in organize.ORDERS'
     -- order.
     check("OG20 keep slider 1 to 5", settings:find('Name="OrganizeKeepStacks" Type="rangeInt" Value="1" Min="1" '
@@ -5513,7 +5560,8 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     for v in sort_block:gmatch('<Value Value="([^"]+)"') do options[#options + 1] = v end
     eq("OG20 sort orders", table.concat(options, ","), "Name,Category,Quantity,Quality,Condition")
     local english = read(mod_dir .. "/Texts/English.xml")
-    for _, name in ipairs({ "HotkeyEnabled", "Hotkey", "OrganizeEnabled", "OrganizeKeepStacks", "OrganizeSort", }) do
+    for _, name in ipairs({ "StoreQualityLines", "HotkeyEnabled", "Hotkey", "HotkeyNeedsTablet", "FinderTab", "LocateButton",
+        "OrganizeEnabled", "OrganizeKeepStacks", "OrganizeSort", }) do
         for _, field in ipairs({ "DisplayName", "Description", "Tooltip", "DisplayCategory", }) do
             local tag = ("Quartermaster." .. name .. "." .. field):gsub("%.", "%%.")
             check("QM20 text " .. name .. "." .. field, english:find("<" .. tag .. ">[^<]+</" .. tag .. ">") ~= nil)
@@ -6033,7 +6081,8 @@ run_test("QM33 the tablet's XML: identifier, the window the game shows while hel
     for id, level in (fab_body or ""):gmatch('<RequiredSkill%s+identifier="([^"]+)"%s+level="([^"]+)"') do
         skills[#skills + 1] = id .. "=" .. level
     end
-    eq("QM33 the recipe", table.concat(items, ","), "fpgacircuit,plastic")
+    -- A: built from a Handheld Itemfinder (assistant_talent_items.xml:61) and an FPGA circuit, the skills as before.
+    eq("QM33 the recipe", table.concat(items, ","), "handhelditemfinder,fpgacircuit")
     eq("QM33 the skills", table.concat(skills, ","), "mechanical=20,electrical=20")
     eq("QM33 no Price, so no store sells it", xml:find("<Price", 1, true), nil)
     local tf = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
@@ -7713,6 +7762,769 @@ run_test("QM64 Locate: a row dropped because the player typed in, or searched on
     eq("QM64 searched: the bar not written", bar.text_changes, changes)
     eq("QM64 searched: no search run by the mod", #comp.searches, searches)
     eq("QM64 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+-- =================================================================================================
+-- The tablet as an item finder: its Item Finder tab, Locate on it, the switches and the hotkey's tablet
+-- =================================================================================================
+
+-- Gives a tablet the item finder Items/quartermastertablet.xml now defines: a MiniMap after its ItemComponent,
+-- drawhudwhenequipped, with its own GuiFrame (env.new_minimap's hud), its map built. Done before the first scan,
+-- since a prefab's components are read once (manifest.lua's prefab_cache). Returns the MiniMap.
+local function qm_finder_tablet(env, W, it)
+    local mm = env.new_minimap({ hud = true, framed = true, items = function() return W.sub_items end, })
+    mm.Item = it
+    it._components[#it._components + 1] = mm
+    return mm
+end
+
+-- The locate world with the captain's tablet made a finder tablet.
+local function qm_tf_world(env)
+    local W = qm_locate_world(env)
+    return W, qm_finder_tablet(env, W, W.tablet)
+end
+
+-- Another finder tablet, loose on the main sub at x. Returns the item and its MiniMap.
+local function qm_new_tablet(env, W, x)
+    local holdable = { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, }, }
+    local it = W.item(W.P.tablet, { holdable,
+        { _clr_type = QM_COMP .. "ItemComponent", DrawHudWhenEquipped = true, GuiFrame = env.new_frame(), }, },
+        { hull = W.hulls.cargo, })
+    it.Submarine = W.sub
+    it.WorldPosition = { X = x or 0, Y = 0, }
+    return it, qm_finder_tablet(env, W, it)
+end
+
+local function qm_drop_from(ch, it)
+    for i = #ch._items, 1, -1 do
+        if ch._items[i] == it then table.remove(ch._items, i) end
+    end
+end
+
+-- The captain's tablet put away into the armory cabinet (no longer held or carried).
+local function qm_stow(W)
+    W.put_away(W.captain)
+    qm_drop_from(W.captain, W.tablet)
+    W.in_cabinet(W.tablet)
+end
+
+-- A tablet gone from the ship: in no list the scan or the hotkey reads.
+local function qm_unlist(W, it)
+    W.put_away(W.captain)
+    qm_drop_from(W.captain, it)
+    for i = #W.sub_items, 1, -1 do
+        if W.sub_items[i] == it then table.remove(W.sub_items, i) end
+    end
+end
+
+local function qm_finder_group(mm)
+    return mm.GuiFrame.FindChild("qm_finder_tabs", false)
+end
+
+local QM_FINDER_TIPS = {
+    ok = "Show this tablet's Item Finder.",
+    away = "The Item Finder works only while the tablet is aboard your crew's sub.",
+    off = "The Item Finder tab is turned off in the mod settings.",
+    none = "No Quartermaster Tablet aboard to use as an Item Finder.",
+}
+
+-- Which frame shows (the manifest's or the finder's, by Visible) and the tab buttons' look on both frames: "manifest"
+-- or "finder" when everything agrees with that tab, else what disagrees.
+local function qm_tab_look(view, mm)
+    local tab = view.tab
+    local want_manifest = tab == "manifest"
+    if view.frame.Visible ~= want_manifest then return "manifest frame Visible " .. tostring(view.frame.Visible) end
+    if mm ~= nil and mm.GuiFrame.Visible == want_manifest then return "finder frame Visible " .. tostring(mm.GuiFrame.Visible) end
+    local sets = { header = view.tab_buttons, }
+    local group = mm ~= nil and qm_finder_group(mm) or nil
+    if group ~= nil then
+        sets.finder = { manifest = group.FindChild("qm_tab:manifest", false), finder = group.FindChild("qm_tab:finder", false), }
+    end
+    for name, set in pairs(sets) do
+        if set.manifest.Selected ~= want_manifest or set.finder.Selected == want_manifest then
+            return name .. " buttons not selected for " .. tab
+        end
+    end
+    return tab
+end
+
+run_test("TF1 the tablet's XML: built from a Handheld Itemfinder and an FPGA circuit and back to the itemfinder; an "
+    .. "item finder set up like the Handheld Itemfinder's, in the manifest window's frame, both overlapping", function()
+    local f = assert(io.open(mod_dir .. "/Items/quartermastertablet.xml", "rb"))
+    local xml = f:read("*a"):gsub("<!%-%-.-%-%->", "")
+    f:close()
+    local decon = xml:match("<Deconstruct[^>]*>(.-)</Deconstruct>") or ""
+    local out = {}
+    for id in decon:gmatch('<Item%s+identifier="([^"]+)"') do out[#out + 1] = id end
+    eq("TF1 deconstructs to the itemfinder", table.concat(out, ","), "handhelditemfinder")
+    eq("TF1 one of it", decon:find("amount", 1, true), nil)
+    local comp_attrs, comp_body = xml:match("<ItemComponent%s+([^>]-)>(.-)</ItemComponent>")
+    local mm_attrs, mm_body = xml:match("<MiniMap%s+([^>]-)>(.-)</MiniMap>")
+    check("TF1 a MiniMap", mm_attrs ~= nil)
+    mm_attrs, mm_body = mm_attrs or "", mm_body or ""
+    -- The Handheld Itemfinder's MiniMap (assistant_talent_items.xml:83): the item finder only, drawn while held;
+    -- plus isusableoutsideplayersub, so it searches while nobody holds it (MiniMap.cs:168-187).
+    for _, kv in ipairs({ { "enableitemfinder", "true", }, { "enablehullcondition", "false", },
+        { "EnableElectricalView", "false", }, { "EnableHullStatus", "false", }, { "drawhudwhenequipped", "true", },
+        { "displaybordersize", "-0.1", }, { "characterusable", "false", }, { "allowuioverlap", "true", },
+        { "isusableoutsideplayersub", "true", }, }) do
+        eq("TF1 MiniMap " .. kv[1], mm_attrs:match("%f[%w]" .. kv[1] .. '="([^"]+)"'), kv[2])
+    end
+    eq("TF1 no power drawn (Powered.Voltage is 1 with no consumption)", mm_attrs:lower():find("powerconsumption", 1, true), nil)
+    eq("TF1 the manifest window may overlap it", comp_attrs and comp_attrs:match('allowuioverlap="([^"]+)"'), "true")
+    local frame = comp_body and comp_body:match("<GuiFrame%s+([^>]-)/>")
+    check("TF1 the manifest's frame", frame ~= nil)
+    eq("TF1 the finder's frame: the same size and place", mm_body:match("<GuiFrame%s+([^>]-)/>"), frame)
+    check("TF1 the ItemComponent stays before the MiniMap", (xml:find("<ItemComponent", 1, true) or 1e9)
+        < (xml:find("<MiniMap", 1, true) or 0))
+end)
+
+run_test("TF2 the tablet's finder counts only on a sub of the player's team: the rule, the tab and Locate's device "
+    .. "check (a tablet at an outpost is neither)", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local allowed = Quartermaster.tablet.locate.is_tablet_finder_allowed
+    local ctl = { TeamID = "Team1", }
+    eq("TF2 on the player's team's sub", allowed({ Submarine = { TeamID = "Team1", }, }, ctl), true)
+    eq("TF2 on no sub", allowed({ Submarine = nil, }, ctl), false)
+    eq("TF2 on another team's sub", allowed({ Submarine = { TeamID = "FriendlyNPC", }, }, ctl), false)
+    eq("TF2 teams as numbers (an enum not registered)", allowed({ Submarine = { TeamID = 1, }, }, { TeamID = 1, }), true)
+    eq("TF2 no tablet", allowed(nil, ctl), false)
+    eq("TF2 no character", allowed({ Submarine = { TeamID = "Team1", }, }, nil), false)
+
+    -- The captain at an outpost, holding the tablet: its finder could search there (isusableoutsideplayersub) and
+    -- the outpost finds it, but the rule refuses it, for the tab and for Locate.
+    local W, mm = qm_tf_world(env)
+    local outpost = { _clr_type = "Barotrauma.Submarine", TeamID = "FriendlyNPC", }
+    function outpost.IsEntityFoundOnThisSub(entity) return entity.Submarine == outpost end
+    W.captain.Submarine = outpost
+    W.tablet.Submarine = outpost
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    eq("TF2 outpost: the tab greyed", view.tab_buttons.finder.Enabled, false)
+    eq("TF2 outpost: why", qm_tip(view.tab_buttons.finder), QM_FINDER_TIPS.away)
+    eq("TF2 outpost: no device for Locate", qm_locate_look(view, "revolver"), "none")
+    qm_click_locate(env, view, "revolver")
+    eq("TF2 outpost: the tablet's finder not searched", #mm.searches, 0)
+    eq("TF2 outpost: the window stays on the Manifest", qm_tab_look(view, mm), "manifest")
+
+    -- Back aboard: both.
+    W.captain.Submarine = W.sub
+    W.tablet.Submarine = W.sub
+    qm_refresh(env)
+    eq("TF2 aboard: the tab live", view.tab_buttons.finder.Enabled, true)
+    eq("TF2 aboard: its tooltip", qm_tip(view.tab_buttons.finder), QM_FINDER_TIPS.ok)
+    eq("TF2 aboard: Locate ready", qm_locate_look(view, "revolver"), "ready")
+    qm_click_locate(env, view, "revolver")
+    eq("TF2 aboard: the tablet's finder searched", #mm.searches, 1)
+    eq("TF2 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF3 a held tablet's window: Manifest and Item Finder tabs; one frame shown at a time, at the same place; the "
+    .. "finder's tab buttons back after its GUI is rebuilt; greyed with why; opens on the Manifest", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    eq("TF3 the manifest in the ItemComponent's frame", view.frame, W.frame)
+    eq("TF3 not in the finder's", qm_roots(mm.GuiFrame), 0)
+    local tabs = view.tab_buttons
+    eq("TF3 header tab: Manifest", tabs.manifest.UserData, "qm_tab:manifest")
+    eq("TF3 header tab: Item Finder", tabs.finder.UserData, "qm_tab:finder")
+    eq("TF3 the tab style", tabs.finder.Style, "GUITabButton")
+    eq("TF3 the tab texts", tabs.manifest.Text.Value .. "|" .. tabs.finder.Text.Value, "Manifest|Item Finder")
+    eq("TF3 opens on the Manifest, the finder hidden", qm_tab_look(view, mm), "manifest")
+    eq("TF3 the Item Finder tab live", tabs.finder.Enabled, true)
+    eq("TF3 its tooltip", qm_tip(tabs.finder), QM_FINDER_TIPS.ok)
+    local group = qm_finder_group(mm)
+    check("TF3 the finder's frame carries the tab buttons", group ~= nil)
+    eq("TF3 top right", group.RectTransform.Anchor, "TopRight")
+
+    -- To the Item Finder: the manifest hidden, the finder shown where the manifest was.
+    W.frame.RectTransform.ScreenSpaceOffset = { X = 40, Y = -20, }
+    eq("TF3 a tab click is handled", tabs.finder.OnClicked(), true)
+    qm_frame(env)
+    eq("TF3 the Item Finder shown", qm_tab_look(view, mm), "finder")
+    eq("TF3 at the manifest's place", mm.GuiFrame.RectTransform.ScreenSpaceOffset.X, 40)
+    -- The finder's GUI built again (MiniMap.cs:223-225, :731-733): its children cleared; the next frame puts the
+    -- same buttons back.
+    mm.GuiFrame.ClearChildren()
+    qm_frame(env)
+    eq("TF3 the tab buttons back on the rebuilt finder", qm_finder_group(mm), group)
+    eq("TF3 once", #mm.GuiFrame._children, 1)
+    eq("TF3 still on the Item Finder", qm_tab_look(view, mm), "finder")
+    -- Back with the finder's own Manifest button, the manifest where the finder was dragged to.
+    mm.GuiFrame.RectTransform.ScreenSpaceOffset = { X = 5, Y = 6, }
+    local deselects = mm.priv.searchBar.deselects
+    group.FindChild("qm_tab:manifest", false).OnClicked()
+    qm_frame(env)
+    eq("TF3 the Manifest from the finder's button", qm_tab_look(view, mm), "manifest")
+    eq("TF3 at the finder's place", W.frame.RectTransform.ScreenSpaceOffset.Y, 6)
+    check("TF3 the finder's search bar let go", mm.priv.searchBar.deselects > deselects)
+
+    -- The tablet off the crew's sub: greyed with why, and an open Item Finder tab goes back to the Manifest.
+    tabs.finder.OnClicked()
+    W.tablet.Submarine = W.other_sub
+    qm_frame(env)
+    eq("TF3 away: back on the Manifest", qm_tab_look(view, mm), "manifest")
+    eq("TF3 away: greyed", tabs.finder.Enabled, false)
+    eq("TF3 away: the finder's own button greyed too", group.FindChild("qm_tab:finder", false).Enabled, false)
+    eq("TF3 away: why", qm_tip(tabs.finder), QM_FINDER_TIPS.away)
+    tabs.finder.OnClicked()
+    eq("TF3 away: a click changes nothing", qm_tab_look(view, mm), "manifest")
+    W.tablet.Submarine = W.sub
+    qm_frame(env)
+    eq("TF3 aboard again: live", tabs.finder.Enabled, true)
+
+    -- The switch off: greyed with why, back on the Manifest.
+    tabs.finder.OnClicked()
+    env.settings.FinderTab.Value = false
+    qm_frame(env)
+    eq("TF3 off: back on the Manifest", qm_tab_look(view, mm), "manifest")
+    eq("TF3 off: greyed", tabs.finder.Enabled, false)
+    eq("TF3 off: why", qm_tip(tabs.finder), QM_FINDER_TIPS.off)
+    env.settings.FinderTab.Value = true
+    qm_frame(env)
+    eq("TF3 on again: live", tabs.finder.Enabled, true)
+
+    -- The close button hides both; put away and held again it opens on the Manifest.
+    tabs.finder.OnClicked()
+    qm_find(view.root, "qm_close").OnClicked()
+    eq("TF3 closed: the manifest hidden", W.frame.Visible, false)
+    eq("TF3 closed: the finder hidden", mm.GuiFrame.Visible, false)
+    W.put_away(W.captain)
+    qm_frame(env)
+    W.hold(W.captain, W.tablet)
+    qm_frame(env)
+    eq("TF3 held again: on the Manifest", qm_tab_look(view, mm), "manifest")
+    tabs.finder.OnClicked()
+    W.put_away(W.captain)
+    qm_frame(env)
+    W.hold(W.captain, W.tablet)
+    qm_frame(env)
+    eq("TF3 put away on the Item Finder, held again: on the Manifest", qm_tab_look(view, mm), "manifest")
+
+    -- A tablet with no finder (made by an older version of the mod, or redefined): greyed, nothing logged.
+    local env2 = new_env({ multiplayer = false, })
+    env2.load_mod()
+    local W2 = qm_locate_world(env2)
+    qm_think(env2)
+    local view2 = qm_tablet_view(W2)
+    eq("TF3 no finder: greyed", view2.tab_buttons.finder.Enabled, false)
+    eq("TF3 no finder: why", qm_tip(view2.tab_buttons.finder), QM_FINDER_TIPS.none)
+    view2.tab_buttons.finder.OnClicked()
+    eq("TF3 no finder: stays on the Manifest", qm_tab_look(view2, nil), "manifest")
+    eq("TF3 nothing logged", #qm_tablet_logs(env) + #qm_tablet_logs(env2), 0)
+end)
+
+run_test("TF4 the hotkey's window on the Item Finder tab: its tablet's finder added and updated each frame by the mod "
+    .. "(UpdateHUD with the player, the frame's time and the game's camera), its tab buttons put back, opens on the Manifest",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    qm_stow(W)
+    local cam = { _clr_type = "Barotrauma.Camera", }
+    Game.GameScreen = { Cam = cam, }
+    qm_press(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_hotkey_view()
+    check("TF4 open", view ~= nil and qm_hotkey_open() == true)
+    eq("TF4 the window's tablet: the one in the cabinet", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+    eq("TF4 on the Manifest", qm_tab_look(view, mm), "manifest")
+    check("TF4 the manifest drawn", qm_shown(env, view.frame))
+    eq("TF4 the finder not added", mm.gui_adds, 0)
+    eq("TF4 nor updated", #mm.hud_updates, 0)
+
+    view.tab_buttons.finder.OnClicked()
+    qm_frame(env)
+    eq("TF4 the Item Finder tab", qm_tab_look(view, mm), "finder")
+    check("TF4 the finder drawn", qm_shown(env, mm.GuiFrame))
+    check("TF4 the manifest not drawn", not qm_shown(env, view.frame))
+    eq("TF4 updated once this frame", #mm.hud_updates, 1)
+    local u = mm.hud_updates[1]
+    eq("TF4 for the player", u.character, W.captain)
+    eq("TF4 with the game screen's camera", u.cam, cam)
+    eq("TF4 a frame's time when the think hook gives none", u.dt, Quartermaster.tablet.DEFAULT_DT)
+    env.gui_update_list = {}
+    env.call_patched("Barotrauma.GameScreen", "AddToGUIUpdateList", { _clr_type = "Barotrauma.GameScreen", }, {},
+        function() return nil end)
+    env.hooks.think["Quartermaster.tablet"](0.05)
+    eq("TF4 the think hook's frame time", mm.hud_updates[2].dt, 0.05)
+    for _ = 1, 5 do qm_frame(env) end
+    eq("TF4 once a frame", #mm.hud_updates, 7)
+    eq("TF4 added once a frame", mm.gui_adds, 7)
+
+    -- The finder builds its GUI again (its frame's size changed, MiniMap.cs:731-733) inside UpdateHUD: the tab
+    -- buttons are back on the same frame.
+    local group = qm_finder_group(mm)
+    mm.recreate_gui = true
+    qm_frame(env)
+    eq("TF4 rebuilt: the tab buttons back the same frame", qm_finder_group(mm), group)
+    group.FindChild("qm_tab:manifest", false).OnClicked()
+    qm_frame(env)
+    eq("TF4 back on the Manifest", qm_tab_look(view, mm), "manifest")
+    check("TF4 the manifest drawn again", qm_shown(env, view.frame) and not qm_shown(env, mm.GuiFrame))
+    local updates = #mm.hud_updates
+    for _ = 1, 3 do qm_frame(env) end
+    eq("TF4 not updated on the Manifest", #mm.hud_updates, updates)
+
+    -- Closed on the Item Finder, it opens again on the Manifest.
+    view.tab_buttons.finder.OnClicked()
+    qm_frame(env)
+    qm_press(env)
+    eq("TF4 closed", qm_hotkey_open(), false)
+    eq("TF4 closed: the finder hidden", mm.GuiFrame.Visible, false)
+    qm_press(env)
+    eq("TF4 reopened on the Manifest", qm_tab_look(view, mm), "manifest")
+    eq("TF4 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF5 Locate uses the window's own tablet finder first and shows its Item Finder tab; else as before", function()
+    -- A held tablet, with an item finder the captain also carries and a status monitor.
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    local _, carried = W.finder(W.captain, 0, { framed = true, })
+    local _, monitor = W.monitor(0, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    eq("TF5 held: the click handled", qm_click_locate(env, view, "revolver"), true)
+    eq("TF5 held: the tablet's finder searched", table.concat(mm.searches, ","), "Revolver")
+    eq("TF5 held: not the carried finder", #carried.searches, 0)
+    eq("TF5 held: nor the monitor", #monitor.searches, 0)
+    eq("TF5 held: the Item Finder tab shown", qm_tab_look(view, mm), "finder")
+    eq("TF5 held: located", Quartermaster.tablet.locate.located_pid(), "revolver")
+
+    -- The hotkey's window: its tablet in the cabinet comes before the monitor.
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    W, mm = qm_tf_world(env)
+    qm_stow(W)
+    _, monitor = W.monitor(0, { framed = true, })
+    qm_press(env)
+    qm_think(env)
+    local hv = Quartermaster.tablet.get_hotkey_view()
+    qm_click_locate(env, hv, "divingknife")
+    eq("TF5 hotkey: its tablet's finder searched", table.concat(mm.searches, ","), "Diving Knife")
+    eq("TF5 hotkey: not the monitor", #monitor.searches, 0)
+    eq("TF5 hotkey: the Item Finder tab", qm_tab_look(hv, mm), "finder")
+    qm_frame(env)
+    check("TF5 hotkey: the finder drawn", qm_shown(env, mm.GuiFrame))
+
+    -- No tablet finder (an older tablet): the monitor, the tab unchanged.
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    W = qm_locate_world(env)
+    _, monitor = W.monitor(0, { framed = true, })
+    qm_think(env)
+    view = qm_tablet_view(W)
+    qm_click_locate(env, view, "revolver")
+    eq("TF5 no tablet finder: the monitor searched", #monitor.searches, 1)
+    eq("TF5 no tablet finder: on the Manifest", view.tab, "manifest")
+
+    -- The Item Finder tab off: the tablet's finder is never searched (it would not be seen).
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    env.settings.FinderTab.Value = false
+    W, mm = qm_tf_world(env)
+    _, monitor = W.monitor(0, { framed = true, })
+    qm_think(env)
+    view = qm_tablet_view(W)
+    qm_click_locate(env, view, "revolver")
+    eq("TF5 tab off: the monitor searched", #monitor.searches, 1)
+    eq("TF5 tab off: not the tablet's finder", #mm.searches, 0)
+    eq("TF5 tab off: on the Manifest", qm_tab_look(view, mm), "manifest")
+    eq("TF5 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF6 the switches, read live: LocateButton hides the column (its width back to the split); FinderTab off "
+    .. "reads no tablet; StoreQualityLines off leaves the store as vanilla", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    W.monitor(500, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    -- Locate on the monitor (the Item Finder tab off for the click), then the Locate switch off.
+    env.settings.FinderTab.Value = false
+    qm_frame(env)
+    qm_click_locate(env, view, "divingknife")
+    env.settings.FinderTab.Value = true
+    eq("TF6 located", Quartermaster.tablet.locate.located_pid(), "divingknife")
+    local locate = Quartermaster.tablet.locate
+    local real_check, checks = locate.check, 0
+    locate.check = function(...) checks = checks + 1 return real_check(...) end
+    env.settings.LocateButton.Value = false
+    qm_frame(env)
+    eq("TF6 Locate off: no button", qm_locate_button(view, "revolver"), nil)
+    local row = qm_find(view.list.Content, "qm_row:revolver")
+    local width = row._children[1].RectTransform.NonScaledSize.X
+    eq("TF6 Locate off: the split takes its width", row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
+        math.floor(width * 0.44))
+    eq("TF6 Locate off: the located row dropped", locate.located_pid(), nil)
+    checks = 0
+    for _ = 1, 5 do qm_frame(env) end
+    eq("TF6 Locate off: not checked per frame", checks, 0)
+    env.settings.LocateButton.Value = true
+    qm_frame(env)
+    eq("TF6 Locate on again: the buttons back", qm_locate_look(view, "revolver"), "ready")
+    locate.check = real_check
+
+    -- FinderTab off: no tablet read per frame.
+    local real_allowed, reads = locate.is_tablet_finder_allowed, 0
+    locate.is_tablet_finder_allowed = function(...) reads = reads + 1 return real_allowed(...) end
+    for _ = 1, 5 do qm_frame(env) end
+    check("TF6 FinderTab on: read each frame", reads >= 5, reads)
+    env.settings.FinderTab.Value = false
+    qm_frame(env)
+    reads = 0
+    for _ = 1, 5 do qm_frame(env) end
+    eq("TF6 FinderTab off: no tablet read", reads, 0)
+    eq("TF6 FinderTab off: greyed", view.tab_buttons.finder.Enabled, false)
+    locate.is_tablet_finder_allowed = real_allowed
+    eq("TF6 the finder hidden", mm.GuiFrame.Visible, false)
+
+    -- StoreQualityLines: off, the sell list has no quality lines and the sale is not steered; on, both come back.
+    local function store_case(lines_on)
+        local e = new_env({ multiplayer = false, start_time = 100, })
+        e.load_mod()
+        local knife = e.new_prefab("divingknife", 29, false)
+        local store_info = e.new_store_info("merchant_tf6", 5000)
+        local w = e.new_world(store_info, {
+            e.new_item(knife, { id = 351, quality = 0, condition = 100, }),
+            e.new_item(knife, { id = 352, quality = 3, condition = 95, }),
+        }, {})
+        w.store_raw.RefreshStoreSellList()
+        local r = find_row(w.store_raw.storeSellList.Content, knife)
+        -- The Masterwork chosen while the lines are on.
+        r.FindChild("sbq_quality_group", false)._children[2].FindChild("sbq_q_plus", false).OnClicked()
+        e.settings.StoreQualityLines.Value = lines_on
+        w.store_raw.UpdateOwnedItems()
+        w.store_raw.RefreshStoreSellList()
+        r = find_row(w.store_raw.storeSellList.Content, knife)
+        local group = r.FindChild("sbq_quality_group", false)
+        local owned = r.FindChild("owned", true).Text.SanitizedValue
+        w.store_raw.SellItems(e.StoreTab.Sell)
+        return group, owned, e.removed_queue[1] and e.removed_queue[1].ID
+    end
+    local group, owned, sold = store_case(false)
+    eq("TF6 lines off: no quality lines", group, nil)
+    eq("TF6 lines off: the vanilla owned text", owned, "Owned: 2")
+    eq("TF6 lines off: the sale as vanilla (first copy)", sold, 351)
+    group, owned, sold = store_case(true)
+    check("TF6 lines on: the quality lines", group ~= nil)
+    eq("TF6 lines on: the split owned text", owned, "Owned: 2 (1 Normal, 1 Masterwork)")
+    eq("TF6 lines on: the chosen Masterwork sold", sold, 352)
+    eq("TF6 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF7 the hotkey needs a tablet aboard: in a cabinet, on a docked same-team sub, or carried anywhere; the "
+    .. "player's own first, else the nearest; a message once per press without one; closes when it goes; no walk per frame",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    local patches = env.count_patches()
+    -- No tablet aboard.
+    qm_unlist(W, W.tablet)
+    qm_press(env)
+    check("TF7 none: no window", qm_hotkey_open() ~= true)
+    eq("TF7 none: no patch", env.count_patches(), patches)
+    eq("TF7 none: one message", #env.messages, 1)
+    eq("TF7 none: its text", env.messages[1] and env.messages[1].text, "A Quartermaster Tablet is needed aboard.")
+    local c = env.messages[1] and env.messages[1].color or {}
+    eq("TF7 none: the game's red (GUIStyle.Red)", table.concat({ c.R, c.G, c.B, c.A, }, ","), "245,105,105,255")
+    for _ = 1, 3 do qm_frame(env) end
+    eq("TF7 none: once per press", #env.messages, 1)
+    qm_press(env)
+    eq("TF7 none: a second press, a second message", #env.messages, 2)
+
+    -- On another team's sub: not aboard.
+    W.sub_items[#W.sub_items + 1] = W.tablet
+    W.in_cabinet(W.tablet)
+    W.tablet.Submarine = W.other_sub
+    qm_press(env)
+    check("TF7 another team's sub: no window", qm_hotkey_open() ~= true)
+    eq("TF7 another team's sub: the message", #env.messages, 3)
+    -- On a docked sub of the same team: aboard (as Locate counts it).
+    W.tablet.Submarine = W.docked_sub
+    W.docked_items[#W.docked_items + 1] = W.tablet
+    for i = #W.sub_items, 1, -1 do
+        if W.sub_items[i] == W.tablet then table.remove(W.sub_items, i) end
+    end
+    qm_press(env)
+    eq("TF7 docked same-team sub: open", qm_hotkey_open(), true)
+    eq("TF7 docked: its tablet", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+    eq("TF7 opened: no message", #env.messages, 3)
+    qm_press(env)
+
+    -- The nearest of two in cabinets; the one the captain carries before both.
+    W.docked_items = {}
+    W.sub_items[#W.sub_items + 1] = W.tablet
+    W.tablet.Submarine = W.sub
+    W.tablet.WorldPosition = { X = 900, Y = 0, }
+    local near = qm_new_tablet(env, W, 100)
+    W.in_cabinet(near)
+    near.WorldPosition = { X = 100, Y = 0, }
+    qm_press(env)
+    eq("TF7 the nearest", Quartermaster.tablet.get_hotkey_tablet(), near)
+    qm_press(env)
+    W.give(W.captain, W.tablet)
+    qm_press(env)
+    eq("TF7 the player's own first", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+    qm_press(env)
+    -- Carried, it counts off the sub too.
+    W.captain.Submarine = nil
+    qm_press(env)
+    eq("TF7 carried while outside: open", qm_hotkey_open(), true)
+    qm_press(env)
+    W.captain.Submarine = W.sub
+    qm_drop_from(W.captain, W.tablet)
+    W.in_cabinet(W.tablet)
+
+    -- Open: no item walk per frame; the tablet checked at most once a second.
+    qm_unlist(W, near)
+    qm_press(env)
+    qm_think(env)
+    eq("TF7 open on the cabinet's tablet", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+    local scans, owner_reads = W.sub_scans, 0
+    local finds = 0
+    local real_find = W.captain.Inventory.FindAllItems
+    W.captain.Inventory.FindAllItems = function(...) finds = finds + 1 return real_find(...) end
+    local real_owner = W.tablet.GetRootInventoryOwner
+    W.tablet.GetRootInventoryOwner = function() owner_reads = owner_reads + 1 return real_owner() end
+    for _ = 1, 30 do qm_frame(env) end
+    eq("TF7 open: no sub walk per frame", W.sub_scans, scans)
+    eq("TF7 open: no inventory walk per frame", finds, 0)
+    eq("TF7 open: the tablet not checked within the second", owner_reads, 0)
+    env.advance(env.now + Quartermaster.tablet.TABLET_CHECK_INTERVAL)
+    qm_frame(env)
+    check("TF7 open: checked after a second", owner_reads >= 1, owner_reads)
+    W.tablet.GetRootInventoryOwner = real_owner
+    W.captain.Inventory.FindAllItems = real_find
+
+    -- Leaving the sub closes it within a second; removed closes it at once.
+    W.tablet.Submarine = W.other_sub
+    qm_frame(env)
+    eq("TF7 left the sub: open until checked", qm_hotkey_open(), true)
+    env.advance(env.now + Quartermaster.tablet.TABLET_CHECK_INTERVAL)
+    qm_frame(env)
+    eq("TF7 left the sub: closed within a second", qm_hotkey_open(), false)
+    W.tablet.Submarine = W.sub
+    qm_press(env)
+    eq("TF7 back: open", qm_hotkey_open(), true)
+    W.tablet.Removed = true
+    qm_frame(env)
+    eq("TF7 removed: closed at once", qm_hotkey_open(), false)
+    W.tablet.Removed = false
+
+    -- HotkeyNeedsTablet off: opens with no tablet, the Item Finder greyed; a tablet the count finds later makes it live.
+    env.settings.HotkeyNeedsTablet.Value = false
+    qm_unlist(W, W.tablet)
+    local messages = #env.messages
+    qm_press(env)
+    qm_think(env)
+    eq("TF7 needs off: open without a tablet", qm_hotkey_open(), true)
+    eq("TF7 needs off: no message", #env.messages, messages)
+    local hv = Quartermaster.tablet.get_hotkey_view()
+    eq("TF7 needs off: the Item Finder greyed", hv.tab_buttons.finder.Enabled, false)
+    eq("TF7 needs off: why", qm_tip(hv.tab_buttons.finder), QM_FINDER_TIPS.none)
+    W.sub_items[#W.sub_items + 1] = W.tablet
+    qm_refresh(env)
+    qm_frame(env)
+    eq("TF7 needs off: the tablet the count found", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+    eq("TF7 needs off: the Item Finder live", hv.tab_buttons.finder.Enabled, true)
+    hv.tab_buttons.finder.OnClicked()
+    qm_frame(env)
+    check("TF7 needs off: the finder drawn", qm_shown(env, mm.GuiFrame))
+    eq("TF7 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF8 the Item Finder tab turned off drops at once a row located on a tablet's finder, its search cleared; a row "
+    .. "located on a status monitor stays", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    local _, monitor = W.monitor(0, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    qm_click_locate(env, view, "revolver")
+    eq("TF8 located on the tablet's finder", #mm.searches, 1)
+    eq("TF8 located", Quartermaster.tablet.locate.located_pid(), "revolver")
+    env.settings.FinderTab.Value = false
+    qm_frame(env)
+    eq("TF8 off: the row dropped at once", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("TF8 off: the tablet's search cleared", mm.priv.searchedPrefab, nil)
+    check("TF8 off: the row no longer shows located", qm_locate_look(view, "revolver") ~= "located")
+    -- A row located on the monitor is not the tablet's: it stays.
+    qm_refresh(env)
+    qm_click_locate(env, view, "divingknife")
+    eq("TF8 off: located on the monitor", #monitor.searches, 1)
+    for _ = 1, 3 do qm_frame(env) end
+    eq("TF8 off: the monitor's row stays", Quartermaster.tablet.locate.located_pid(), "divingknife")
+    eq("TF8 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF9 the hotkey's window on a tablet the player holds: the game already updates that finder (an equipped "
+    .. "item's HUD, GameScreen.cs:762-778), so the mod does not update it again; put away, the mod does", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    qm_think(env)
+    -- The held tablet's window closed with its close button, then the hotkey: its tablet is the held one.
+    qm_find(qm_tablet_view(W).root, "qm_close").OnClicked()
+    qm_press(env)
+    qm_think(env)
+    local hv = Quartermaster.tablet.get_hotkey_view()
+    eq("TF9 open on the held tablet", qm_hotkey_open() and Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+    hv.tab_buttons.finder.OnClicked()
+    for _ = 1, 4 do qm_frame(env) end
+    eq("TF9 held: the Item Finder tab", qm_tab_look(hv, mm), "finder")
+    check("TF9 held: added (the game's list keeps one copy, GUI.cs:809-822)", qm_shown(env, mm.GuiFrame))
+    eq("TF9 held: not updated by the mod", #mm.hud_updates, 0)
+    W.put_away(W.captain)
+    for _ = 1, 3 do qm_frame(env) end
+    eq("TF9 put away: updated by the mod once a frame", #mm.hud_updates, 3)
+    eq("TF9 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF10 the hotkey's tablet counts from the crew's sub, wherever the player is; not one an enemy carries, nor for "
+    .. "a character of another team", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_tf_world(env)
+    qm_stow(W)
+    -- The player on a docked outpost, the tablet in the crew's cabinet: opens, and stays open.
+    local outpost = { _clr_type = "Barotrauma.Submarine", TeamID = "FriendlyNPC", }
+    function outpost.IsEntityFoundOnThisSub(entity) return entity.Submarine == outpost end
+    W.captain.Submarine = outpost
+    qm_press(env)
+    eq("TF10 on the outpost: open", qm_hotkey_open(), true)
+    eq("TF10 on the outpost: the cabinet's tablet", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+    for _ = 1, 3 do
+        env.advance(env.now + Quartermaster.tablet.TABLET_CHECK_INTERVAL)
+        qm_frame(env)
+    end
+    eq("TF10 on the outpost: stays open", qm_hotkey_open(), true)
+    W.captain.Submarine = nil
+    env.advance(env.now + Quartermaster.tablet.TABLET_CHECK_INTERVAL)
+    qm_frame(env)
+    eq("TF10 outside in the water: stays open", qm_hotkey_open(), true)
+    qm_press(env)
+    W.captain.Submarine = W.sub
+
+    -- An enemy boarder carries the tablet aboard: not the crew's.
+    W.outsider.TeamID = "Team2"
+    W.tablet.Container = nil
+    W.give(W.outsider, W.tablet)
+    local messages = #env.messages
+    qm_press(env)
+    check("TF10 an enemy carries it: no window", qm_hotkey_open() ~= true)
+    eq("TF10 an enemy carries it: the message", #env.messages, messages + 1)
+    qm_drop_from(W.outsider, W.tablet)
+    W.in_cabinet(W.tablet)
+    qm_press(env)
+    eq("TF10 back in the cabinet: open", qm_hotkey_open(), true)
+    qm_press(env)
+
+    -- Controlling a character of another team aboard the crew's sub: the crew's tablet does not count for them.
+    Character.Controlled = W.outsider
+    qm_press(env)
+    check("TF10 another team's character: no window", qm_hotkey_open() ~= true)
+    Character.Controlled = W.captain
+    eq("TF10 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF14 from a docked outpost the hotkey window's Locate runs on its tablet's finder and stays located", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    qm_stow(W)
+    local outpost = { _clr_type = "Barotrauma.Submarine", TeamID = "FriendlyNPC", }
+    function outpost.IsEntityFoundOnThisSub(entity) return entity.Submarine == outpost end
+    W.captain.Submarine = outpost
+    qm_press(env)
+    qm_think(env)
+    local hv = Quartermaster.tablet.get_hotkey_view()
+    qm_click_locate(env, hv, "divingknife")
+    eq("TF14 its tablet's finder searched", table.concat(mm.searches, ","), "Diving Knife")
+    eq("TF14 located", Quartermaster.tablet.locate.located_pid(), "divingknife")
+    env.advance(env.now + 0.6)
+    qm_frame(env)
+    eq("TF14 still located after the grace time", Quartermaster.tablet.locate.located_pid(), "divingknife")
+    eq("TF14 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("TF11 the no-tablet message failing is logged once and leaves the hotkey on", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_tf_world(env)
+    qm_unlist(W, W.tablet)
+    local real = GUI.AddMessage
+    GUI.AddMessage = function() error("simulated AddMessage failure") end
+    qm_press(env)
+    qm_press(env)
+    GUI.AddMessage = real
+    eq("TF11 logged once", qm_count_logs(env, "simulated AddMessage failure"), 1)
+    W.sub_items[#W.sub_items + 1] = W.tablet
+    W.in_cabinet(W.tablet)
+    qm_press(env)
+    eq("TF11 the hotkey still works", qm_hotkey_open(), true)
+end)
+
+run_test("TF12 the hotkey window's tablet found later by the count: one the player carries before a nearer one", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    env.settings.HotkeyNeedsTablet.Value = false
+    local W = qm_tf_world(env)
+    qm_unlist(W, W.tablet)
+    qm_press(env)
+    qm_think(env)
+    eq("TF12 open with no tablet", Quartermaster.tablet.get_hotkey_tablet(), nil)
+    local near = qm_new_tablet(env, W, 0)
+    W.in_cabinet(near)
+    W.sub_items[#W.sub_items + 1] = W.tablet
+    W.give(W.captain, W.tablet)
+    W.tablet.WorldPosition = { X = 900, Y = 0, }
+    W.captain.WorldPosition = { X = 0, Y = 0, }
+    qm_refresh(env)
+    qm_frame(env)
+    eq("TF12 the carried one", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+end)
+
+run_test("TF13 StoreQualityLines: turned off with choices on screen, a sale that is the first to notice is still the one "
+    .. "shown (then the lines go); turned on again, an open store rebuilds its lists", function()
+    local env = new_env({ multiplayer = false, start_time = 100, })
+    env.load_mod()
+    local knife = env.new_prefab("divingknife", 29, false)
+    local store_info = env.new_store_info("merchant_tf13", 5000)
+    local w = env.new_world(store_info, {
+        env.new_item(knife, { id = 361, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 362, quality = 3, condition = 95, }),
+        env.new_item(knife, { id = 363, quality = 0, condition = 100, }),
+        env.new_item(knife, { id = 364, quality = 3, condition = 95, }),
+    }, {})
+    w.store_raw.RefreshStoreSellList()
+    local row = find_row(w.store_raw.storeSellList.Content, knife)
+    row.FindChild("sbq_quality_group", false)._children[2].FindChild("sbq_q_plus", false).OnClicked()
+    env.settings.StoreQualityLines.Value = false
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    eq("TF13 the sale on screen: the chosen Masterwork", env.removed_queue[1] and env.removed_queue[1].ID, 362)
+    eq("TF13 the lines gone after it", row.FindChild("sbq_quality_group", false), nil)
+    -- The next sale is vanilla.
+    w.store_raw.ModifySellQuantity(env.new_purchased_item(knife, 1), 1)
+    w.store_raw.SellItems(env.StoreTab.Sell)
+    eq("TF13 the next sale: vanilla (first copy)", env.removed_queue[2] and env.removed_queue[2].ID, 361)
+    -- On again: the first callback to notice asks an open store to rebuild its lists.
+    w.store_raw.needsRefresh, w.store_raw.needsItemsToSellRefresh = false, false
+    w.store_raw.UpdateOwnedItems()
+    eq("TF13 still off: no rebuild asked", w.store_raw.needsRefresh, false)
+    env.settings.StoreQualityLines.Value = true
+    w.store_raw.UpdateOwnedItems()
+    eq("TF13 on: a rebuild asked", w.store_raw.needsRefresh, true)
+    eq("TF13 on: the sell lists too", w.store_raw.needsItemsToSellRefresh, true)
 end)
 
 -- =================================================================================================

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <infotexts language="English" nowhitespace="false" translatedname="English">
   <entityname.quartermastertablet>Quartermaster Tablet</entityname.quartermastertablet>
-  <entitydescription.quartermastertablet>Hold it to see every item aboard and on the crew: how many, of which quality, and who or what holds them.</entitydescription.quartermastertablet>
+  <entitydescription.quartermastertablet>Hold it to see every item aboard and on the crew: how many, of which quality, and who or what holds them. It is an item finder too, and while it is aboard, the hotkey opens its window for any crew member.</entitydescription.quartermastertablet>
   <quartermaster.title>Quartermaster</quartermaster.title>
   <quartermaster.loose>Loose in [room]</quartermaster.loose>
   <quartermaster.outside>Outside</quartermaster.outside>
@@ -22,14 +22,37 @@
   <quartermaster.locatenomap>Open a status monitor or hold an item finder once.</quartermaster.locatenomap>
   <quartermaster.locatecarried>The Item Finder cannot show items the crew carries.</quartermaster.locatecarried>
   <quartermaster.locateoff>Locating is not available. See the console (F3).</quartermaster.locateoff>
+  <quartermaster.tabmanifest>Manifest</quartermaster.tabmanifest>
+  <quartermaster.tabfinder>Item Finder</quartermaster.tabfinder>
+  <quartermaster.findertab>Show this tablet's Item Finder.</quartermaster.findertab>
+  <quartermaster.findernotaboard>The Item Finder works only while the tablet is aboard your crew's sub.</quartermaster.findernotaboard>
+  <quartermaster.finderoff>The Item Finder tab is turned off in the mod settings.</quartermaster.finderoff>
+  <quartermaster.findernotablet>No Quartermaster Tablet aboard to use as an Item Finder.</quartermaster.findernotablet>
+  <quartermaster.needtablet>A Quartermaster Tablet is needed aboard.</quartermaster.needtablet>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
-  <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without the tablet.</Quartermaster.HotkeyEnabled.Description>
-  <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window at any time during a round, without holding the tablet. The tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>
+  <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>
+  <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window during a round, for whichever crew member you control, without holding the tablet. With "Hotkey needs a tablet aboard" on, a Quartermaster Tablet must be aboard. A held tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>
   <Quartermaster.HotkeyEnabled.DisplayCategory>Quartermaster</Quartermaster.HotkeyEnabled.DisplayCategory>
   <Quartermaster.Hotkey.DisplayName>Manifest hotkey</Quartermaster.Hotkey.DisplayName>
   <Quartermaster.Hotkey.Description>The key that opens and closes the Quartermaster window.</Quartermaster.Hotkey.Description>
   <Quartermaster.Hotkey.Tooltip>Opens and closes the Quartermaster window when the hotkey setting is on. It does nothing while you type in the chat, the console or a text box.</Quartermaster.Hotkey.Tooltip>
   <Quartermaster.Hotkey.DisplayCategory>Quartermaster</Quartermaster.Hotkey.DisplayCategory>
+  <Quartermaster.HotkeyNeedsTablet.DisplayName>Hotkey needs a tablet aboard</Quartermaster.HotkeyNeedsTablet.DisplayName>
+  <Quartermaster.HotkeyNeedsTablet.Description>The hotkey opens the window only while a Quartermaster Tablet is aboard.</Quartermaster.HotkeyNeedsTablet.Description>
+  <Quartermaster.HotkeyNeedsTablet.Tooltip>When on, the hotkey opens the window only while a Quartermaster Tablet is aboard your sub (in a cabinet, on the floor or on any crew member) or carried by you; that tablet's Item Finder is the window's, and the window closes when the tablet leaves. When off, the hotkey works without a tablet, and the Item Finder tab works only once a tablet is found aboard.</Quartermaster.HotkeyNeedsTablet.Tooltip>
+  <Quartermaster.HotkeyNeedsTablet.DisplayCategory>Quartermaster</Quartermaster.HotkeyNeedsTablet.DisplayCategory>
+  <Quartermaster.FinderTab.DisplayName>Item Finder tab in the window</Quartermaster.FinderTab.DisplayName>
+  <Quartermaster.FinderTab.Description>Adds an Item Finder tab, the tablet's own item finder, to the Quartermaster window.</Quartermaster.FinderTab.Description>
+  <Quartermaster.FinderTab.Tooltip>When on, the window has an Item Finder tab that shows the tablet's own item finder, and Locate uses that finder first. It works only while the tablet is aboard your crew's sub. When off, the tab is greyed and Locate uses status monitors and item finders as before.</Quartermaster.FinderTab.Tooltip>
+  <Quartermaster.FinderTab.DisplayCategory>Quartermaster</Quartermaster.FinderTab.DisplayCategory>
+  <Quartermaster.LocateButton.DisplayName>Locate buttons on the list</Quartermaster.LocateButton.DisplayName>
+  <Quartermaster.LocateButton.Description>Adds a Locate button to each row of the Quartermaster window.</Quartermaster.LocateButton.Description>
+  <Quartermaster.LocateButton.Tooltip>When on, each row ends with a Locate button that shows where those items are on the Item Finder. When off, the column is gone and the quality split gets its width.</Quartermaster.LocateButton.Tooltip>
+  <Quartermaster.LocateButton.DisplayCategory>Quartermaster</Quartermaster.LocateButton.DisplayCategory>
+  <Quartermaster.StoreQualityLines.DisplayName>Quality lines in the store</Quartermaster.StoreQualityLines.DisplayName>
+  <Quartermaster.StoreQualityLines.Description>Lets you choose how many copies of each quality to sell at an outpost store.</Quartermaster.StoreQualityLines.Description>
+  <Quartermaster.StoreQualityLines.Tooltip>When on, the store's two sell tabs list each item's qualities (and clean or tainted genetic material) on lines of their own, so you choose which copies are sold. Turning it on or off applies the next time the store builds its sell lists, such as when you open the store again.</Quartermaster.StoreQualityLines.Tooltip>
+  <Quartermaster.StoreQualityLines.DisplayCategory>Quartermaster</Quartermaster.StoreQualityLines.DisplayCategory>
   <quartermaster.organize>Organize: keep the best stack of each item here, put the extras in the containers in the bottom slots, and sort by [order].</quartermaster.organize>
   <quartermaster.organizesort>Sort order: [order]. Click for the next order; sorts this cabinet again at once.</quartermaster.organizesort>
   <quartermaster.sortby.name>name</quartermaster.sortby.name>
