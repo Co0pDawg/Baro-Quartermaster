@@ -525,9 +525,12 @@ local function get_texts()
     if texts_cache == nil then
         texts_cache = {
             organize = text("quartermaster.organize",
-                "Organize: keep the best of each item here, put the extras in the containers in the bottom slots, "
-                .. "and sort by [order]."),
-            sort = text("quartermaster.organizesort", "Sort order: [order]. Click for the next one; sorts again at once."),
+                "Organize: keep the best stack of each item here, put the extras in the containers in the bottom "
+                .. "slots, and sort by [order]."),
+            sort = text("quartermaster.organizesort",
+                "Sort order: [order]. Click for the next order; sorts this cabinet again at once."),
+            floor = text("quartermaster.organizefloor",
+                "Organize: [count] items could not be put back and are on the floor. See the console (F3)."),
             orders = {},
         }
         for _, o in ipairs(M.ORDERS) do
@@ -535,6 +538,16 @@ local function get_texts()
         end
     end
     return texts_cache
+end
+
+-- The on-screen message when items are left on the floor (GUI.AddMessage(string, Color), GUI.cs:2647, as tablet.lua
+-- says its messages), in GUIStyle.Red (GUIStyle.cs:273).
+local function say_floor(count)
+    if count <= 0 then return end
+    pcall(function()
+        local msg = get_texts().floor:gsub("%[count%]", tostring(count))
+        GUI.AddMessage(msg, Color(245, 105, 105, 255))
+    end)
 end
 
 local function with_order(s, order)
@@ -546,12 +559,14 @@ end
 
 -- Settings ------------------------------------------------------------------------------------------------------
 
+-- The setting, or nil and the lookup's error when it threw.
 local function find_setting(kind, name)
-    if kind == nil then return nil end
+    if not kind then return nil end
     local ok, found, setting = pcall(function()
         return ConfigService.TryGetConfig(kind, SBQ.Package, name)
     end)
     if ok and found == true and setting ~= nil then return setting end
+    if not ok then return nil, (tostring(found):match("^[^\r\n]*") or "") end
     return nil
 end
 
@@ -564,18 +579,27 @@ local function find_settings()
     -- The statics wrap ISettingBase<bool>, ISettingRangeBase<int> and ISettingList<string>
     -- (LuaScriptManagementService.cs:274-316); TryGetConfig matches the setting by `is T` (ConfigService.cs:643-668).
     -- A range or list setting is also an ISettingBase<int> / <string>, tried second.
+    -- A lookup that throws is said with its error (the last one tried), not as a setting not found.
     local base = SettingBase or {}
-    local found = {
-        enabled = find_setting(base.Boolean, M.ENABLED_SETTING),
-        keep = find_setting(SettingRangeBase ~= nil and SettingRangeBase.Int32 or nil, M.KEEP_SETTING)
-            or find_setting(base.Int32, M.KEEP_SETTING),
-        sort = find_setting(SettingList ~= nil and SettingList.String or nil, M.SORT_SETTING)
-            or find_setting(base.String, M.SORT_SETTING),
-    }
-    local missing = {}
-    if found.enabled == nil then missing[#missing + 1] = M.ENABLED_SETTING end
-    if found.keep == nil then missing[#missing + 1] = M.KEEP_SETTING end
-    if found.sort == nil then missing[#missing + 1] = M.SORT_SETTING end
+    local found, missing = {}, {}
+    local function look(key, name, first, second)
+        local setting, err = find_setting(first, name)
+        if setting == nil then
+            local err2
+            setting, err2 = find_setting(second, name)
+            err = err2 or err
+        end
+        found[key] = setting
+        if setting ~= nil then return end
+        if err ~= nil then
+            SBQ.log("reading the organize setting " .. name .. " failed (" .. err .. "); using the default.")
+        else
+            missing[#missing + 1] = name
+        end
+    end
+    look("enabled", M.ENABLED_SETTING, base.Boolean, nil)
+    look("keep", M.KEEP_SETTING, SettingRangeBase ~= nil and SettingRangeBase.Int32 or nil, base.Int32)
+    look("sort", M.SORT_SETTING, SettingList ~= nil and SettingList.String or nil, base.String)
     if #missing > 0 then
         SBQ.log("organize setting not found: " .. table.concat(missing, ", ") .. "; using the default.")
     end
@@ -644,11 +668,7 @@ end
 
 -- Reading the cabinet (game side) ------------------------------------------------------------------------------
 
-local function controlled()
-    local ctl = Character ~= nil and Character.Controlled or nil
-    if ctl == nil or ctl.Removed == true or ctl.IsDead == true then return nil end
-    return ctl
-end
+local controlled = shared.controlled_character
 
 local function can_access(ctl, inv)
     return ctl.CanAccessInventory(inv) == true
@@ -889,8 +909,8 @@ local function restore(st, moving)
     return lost
 end
 
--- Moves the units the plan moves; returns how many moved and how many are left out (0 unless the game refused even
--- the way back).
+-- Moves the units the plan moves; returns how many moved, how many are left out (0 unless the game refused even
+-- the way back) and how many went to another free slot than planned.
 local function execute(st, plan)
     local moving = {}
     for c, slots in pairs(plan.layout) do
@@ -910,11 +930,11 @@ local function execute(st, plan)
     end)
     st.touched = {}
     st.moving = moving
-    if #moving == 0 then return 0, 0 end
+    if #moving == 0 then return 0, 0, 0 end
     for _, u in ipairs(moving) do
         touch(st, u.c)
-        lift(u.item)
         u.lifted = true
+        lift(u.item)
     end
     local failed = {}
     for _, u in ipairs(moving) do
@@ -924,8 +944,9 @@ local function execute(st, plan)
             failed[#failed + 1] = u
         end
     end
+    local elsewhere = 0
     for _, u in ipairs(failed) do
-        place_anywhere(st, u)
+        if place_anywhere(st, u) then elsewhere = elsewhere + 1 end
         touch(st, where(st, u.item))
     end
     local out = 0
@@ -933,10 +954,15 @@ local function execute(st, plan)
         if where(st, u.item) == nil then out = out + 1 end
     end
     if out > 0 then
-        SBQ.log("organize: " .. out .. " items found no slot; everything moved goes back where it was.")
-        out = restore(st, moving)
+        SBQ.log("organize: " .. out .. " items found no slot; putting everything moved back where it was.")
+        local lost = restore(st, moving)
+        if lost > 0 then
+            SBQ.log("organize: " .. lost .. " items could not be put back and are on the floor.")
+            say_floor(lost)
+        end
+        return #moving, lost, 0
     end
-    return #moving, out
+    return #moving, 0, elsewhere
 end
 
 -- The click's inventories that changed get a network event each, the inner containers first (in single player the
@@ -947,20 +973,33 @@ local function send_events(st)
     end
 end
 
--- After a failure part way: every lifted item still out goes back (its own slot, else any free slot).
+-- After a failure part way: every lifted item still out goes back (its own slot, else any free slot); the ones that
+-- cannot are counted, logged and said on screen. Returns whether anything was lifted (multiplayer then checks the
+-- floor as after a click).
 local function rescue(st)
-    if st == nil or st.moving == nil then return end
+    if st == nil or st.moving == nil then return false end
+    local lifted, lost = false, 0
     for _, u in ipairs(st.moving) do
         if u.lifted then
-            pcall(function()
+            lifted = true
+            local ok, back = pcall(function()
                 if u.item.ParentInventory == nil and u.item.Removed ~= true then
-                    if not put_at(st.containers[u.c].inv, u.item, u.s - 1) then place_anywhere(st, u) end
+                    if not put_at(st.containers[u.c].inv, u.item, u.s - 1) and not place_anywhere(st, u) then
+                        return false
+                    end
                 end
                 touch(st, where(st, u.item))
+                return true
             end)
+            if not (ok and back) then lost = lost + 1 end
         end
     end
     pcall(send_events, st)
+    if lost > 0 then
+        SBQ.log("organize: after the error " .. lost .. " items could not be put back and are on the floor.")
+        say_floor(lost)
+    end
+    return lifted
 end
 
 -- Multiplayer: the server applies each inventory's event on its own, dropping to the floor an item missing from
@@ -972,21 +1011,48 @@ local function run_check(st)
     local back, lost = 0, 0
     for _, u in ipairs(st.units) do
         local item = u.item
-        if u.tc ~= nil and item.Removed ~= true and item.ParentInventory == nil then
-            local c, s = u.tc, u.ts
-            if put_at(st.containers[c].inv, item, s - 1) or place_anywhere(st, u) then
-                back = back + 1
+        -- Each item on its own: one that throws counts as lost, and the others' events are still sent.
+        local ok, put = pcall(function()
+            if u.tc == nil or item.Removed == true or item.ParentInventory ~= nil then return nil end
+            if put_at(st.containers[u.tc].inv, item, u.ts - 1) or place_anywhere(st, u) then
                 touch(st, where(st, item))
-            else
-                lost = lost + 1
+                return true
             end
+            return false
+        end)
+        if not ok then
+            log_error_once("the check after the click", put)
+            lost = lost + 1
+        elseif put == true then
+            back = back + 1
+        elseif put == false then
+            lost = lost + 1
         end
     end
     if back + lost > 0 then
         send_events(st)
         SBQ.log("organize: " .. back .. " items the server left on the floor were put back"
-            .. (lost > 0 and ("; " .. lost .. " could not be") or "") .. ".")
+            .. (lost > 0 and ("; " .. lost .. " could not be and are on the floor") or "") .. ".")
+        say_floor(lost)
     end
+end
+
+-- Runs every pending multiplayer check now (M.stop: the Lua stopping or reloading would drop them).
+local function run_pending_checks()
+    local pending = checks or {}
+    checks = {}
+    for _, check in ipairs(pending) do
+        local ok, err = pcall(run_check, check.st)
+        if not ok then log_error_once("the check after the click", err) end
+    end
+end
+
+-- Multiplayer: the two checks of a click that moved items (run_check).
+local function schedule_checks(st)
+    if Game == nil or Game.IsMultiplayer ~= true then return end
+    local now = get_time()
+    checks[#checks + 1] = { at = now + M.CHECK_DELAY, st = st, blocking = true, }
+    checks[#checks + 1] = { at = now + M.LATE_CHECK_DELAY, st = st, blocking = false, }
 end
 
 -- Whether a multiplayer click's first check is still to come (clicks wait for it).
@@ -1009,20 +1075,17 @@ local function click(comp, main_only)
     local ok, err = pcall(function()
         st = read_state(comp, ctl)
         local plan = M.plan(st, { keep = keep_count(), order = current_order(), main_only = main_only, })
-        local moved, out = execute(st, plan)
+        local moved, out, elsewhere = execute(st, plan)
         send_events(st)
-        if Game ~= nil and Game.IsMultiplayer == true and moved > 0 then
-            local now = get_time()
-            checks[#checks + 1] = { at = now + M.CHECK_DELAY, st = st, blocking = true, }
-            checks[#checks + 1] = { at = now + M.LATE_CHECK_DELAY, st = st, blocking = false, }
-        end
-        SBQ.log(string.format("organize: %d items, %d moved (%s plan)%s, %.1f ms", #st.units, moved, plan.mode,
+        if moved > 0 then schedule_checks(st) end
+        SBQ.log(string.format("organize: %d items, %d moved (%s plan)%s%s, %.1f ms", #st.units, moved, plan.mode,
+            elsewhere > 0 and (", " .. elsewhere .. " in another free slot") or "",
             out > 0 and (", " .. out .. " left out") or "", (M.clock() - started) * 1000))
     end)
     busy = false
     if not ok then
         log_error_once(main_only and "sort" or "organize", err)
-        rescue(st)
+        if rescue(st) then pcall(schedule_checks, st) end
     end
 end
 
@@ -1358,15 +1421,17 @@ local function remove_patch()
     patched = false
 end
 
--- The Lua stopping (cl_reloadlua, LuaCs unloading; "stop", LuaCsSetup.cs:788): no button stays bound to this load.
+-- The Lua stopping (cl_reloadlua, LuaCs unloading; "stop", LuaCsSetup.cs:788): pending multiplayer checks run now
+-- (the next load starts with none), and no button stays bound to this load.
 function M.stop()
+    run_pending_checks()
     remove_all()
     remove_patch()
     active = false
 end
 
--- Registers the patch and the per-frame check. Re-running it (cl_reloadlua) replaces both under the same names; a
--- bar's buttons from an earlier load are replaced the next time it is built or opened.
+-- Registers the patch and the per-frame check. Re-running it (cl_reloadlua) replaces both under the same names, and
+-- every window already built gets this load's buttons at once (an earlier load's are replaced).
 function M.install()
     active = false
     logged_errors = {}

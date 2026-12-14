@@ -946,18 +946,31 @@ local function new_env(opts)
     -- GUI.MessageBox (LuaCs's static of GUIMessageBox: its constructor, GUIMessageBox.cs:146, with a header, a text and
     -- the buttons' texts): env.message_boxes records { header, text, buttons (their texts), Buttons, Closed }. Buttons
     -- reaches Lua as a 1-based table (an unregistered List<GUIButton>, MoonSharp's IList conversion); Close closes it
-    -- (Closed: GUIMessageBox.cs:89).
+    -- (Closed: GUIMessageBox.cs:89). The static's MessageBoxes (GUIMessageBox.cs:23, the boxes the game shows; a new box
+    -- joins it, :499, Close leaves it, :710-724) reaches Lua as a table; env.close_all_boxes is GUIMessageBox.CloseAll
+    -- (:734-736), which empties it and leaves each box's Closed as it was.
     env.message_boxes = {}
-    GUI.MessageBox = function(header, text, buttons)
+    local open_boxes = {}
+    GUI.MessageBox = setmetatable({ MessageBoxes = open_boxes, }, { __call = function(_, header, text, buttons)
         local box = { header = header, text = text, buttons = {}, Buttons = {}, Closed = false, }
         for i, label in ipairs(buttons or {}) do
             box.buttons[i] = type(label) == "table" and label.Value or tostring(label)
             box.Buttons[i] = { Text = label, OnClicked = nil, }
         end
-        function box.Close() box.Closed = true end
+        function box.Close()
+            for i = #open_boxes, 1, -1 do
+                if open_boxes[i] == box then table.remove(open_boxes, i) end
+            end
+            box.Closed = true
+        end
         env.message_boxes[#env.message_boxes + 1] = box
+        open_boxes[#open_boxes + 1] = box
         return box
+    end, })
+    function env.close_all_boxes()
+        for i = #open_boxes, 1, -1 do open_boxes[i] = nil end
     end
+    env.open_boxes = open_boxes
     GUI.DisableHUD = false
     -- GUI.InputBlockingMenuOpen: the pause menu, the settings menu, the console, the tab menu or the campaign
     -- interface is open.
@@ -2267,7 +2280,7 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
         "Quartermaster.organize.roundEnd,Quartermaster.tablet.roundEnd")
     eq("one clear log line, then the tablet-only load line", #env.logs, 2)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
-    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.2.0), tablet only.")
+    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.2.0): tablet, organize; disabled: store.")
 end)
 
 run_test("S4: missing StoreInfo.Identifier rolls back cleanly to pure vanilla", function()
@@ -3121,7 +3134,7 @@ local function mp_sub_world(env, store_id)
     }
     local w = env.new_world(store_info, {}, sub)
     w.store_raw.RefreshStoreSellFromSubList()
-    return w, find_row(w.store_raw.storeSellFromSubList.Content, knife)
+    return w, find_row(w.store_raw.storeSellFromSubList.Content, knife), knife
 end
 
 run_test("M1 MP SellSub: a second sale before the server's reply pays each copy once", function()
@@ -6145,7 +6158,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store.lua fails: logged", qm_count_logs(env, "store disabled", "simulated error loading store.lua"), 1)
     eq("QM30 store.lua fails: no store", Quartermaster.store, nil)
     eq("QM30 store.lua fails: no store patch", env.count_patches(), 0)
-    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0), tablet only.")
+    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0): tablet, organize; disabled: store.")
     local W = qm_world(env)
     qm_think(env)
     eq("QM30 store.lua fails: the tablet works",
@@ -6159,7 +6172,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 tablet.lua fails: logged", qm_count_logs(env, "tablet disabled", "simulated error loading tablet.lua"), 1)
     eq("QM30 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
     eq("QM30 tablet.lua fails: no tablet think hook", env.hooks.think["Quartermaster.tablet"], nil)
-    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0), store only.")
+    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0): store, organize; disabled: tablet.")
 
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6172,11 +6185,46 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store install throws: logged", qm_count_logs(env, "store disabled", "simulated store install failure"), 1)
     eq("QM30 store install throws: no store roundEnd hook", env.hooks.roundEnd["Quartermaster.roundEnd"], nil)
     eq("QM30 store install throws: the tablet on", Quartermaster.tablet.is_active(), true)
-    eq("QM30 store install throws: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0), tablet only.")
+    eq("QM30 store install throws: the load line", env.logs[#env.logs],
+        "[Quartermaster] loaded (v0.2.0): tablet, organize; disabled: store.")
 
     env = new_env({ multiplayer = false, })
     env.load_mod()
-    eq("QM30 both load: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0).")
+    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0).")
+
+    -- Organize's file fails to load, or its install throws (finding 28): logged, the others work, the line names it.
+    env = new_env({ multiplayer = false, })
+    load_with(env, function(path)
+        if is_feature(path, "organize") then error("simulated error loading organize.lua") end
+        return real_dofile(path)
+    end)
+    eq("QM30 organize.lua fails: logged", qm_count_logs(env, "organize disabled", "simulated error loading organize.lua"),
+        1)
+    eq("QM30 organize.lua fails: no organize think hook", env.hooks.think["Quartermaster.organize"], nil)
+    eq("QM30 organize.lua fails: the store and the tablet on", tostring(Quartermaster.store.is_active()) .. "/"
+        .. tostring(Quartermaster.tablet.is_active()), "true/true")
+    eq("QM30 organize.lua fails: the load line", env.logs[#env.logs],
+        "[Quartermaster] loaded (v0.2.0): store, tablet; disabled: organize.")
+    env = new_env({ multiplayer = false, })
+    load_with(env, function(path)
+        local feature = real_dofile(path)
+        if is_feature(path, "organize") then
+            feature.install = function() error("simulated organize install failure") end
+        end
+        return feature
+    end)
+    eq("QM30 organize install throws: logged", qm_count_logs(env, "organize disabled",
+        "simulated organize install failure"), 1)
+    eq("QM30 organize install throws: the load line", env.logs[#env.logs],
+        "[Quartermaster] loaded (v0.2.0): store, tablet; disabled: organize.")
+    -- Only organize loads: still a load line.
+    env = new_env({ multiplayer = false, })
+    load_with(env, function(path)
+        if is_feature(path, "store") or is_feature(path, "tablet") then error("simulated error", 0) end
+        return real_dofile(path)
+    end)
+    eq("QM30 organize only: the load line", env.logs[#env.logs],
+        "[Quartermaster] loaded (v0.2.0): organize; disabled: store, tablet.")
 end)
 
 run_test("QM31 a new list width builds the rows again at that width; a zero width uses the window's", function()
@@ -7117,6 +7165,22 @@ run_test("QM51 a text too long for its column is cut to the column's width with 
         "2 Masterwork · 1 Masterwork (empty) · 1 Good (low) · 1 Normal (partial)")
 end)
 
+run_test("QM51b a cut keeps a letter above 127 (é) at the cut; only spaces and the separator are dropped before the "
+    .. "...", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_world(env)
+    local name = "Ammo " .. string.rep("\195\169", 40)
+    W.item(W.prefab("eacutebox", name, QM_CAT.Weapon), { { _clr_type = QM_COMP .. "Pickable", }, },
+        { hull = W.hulls.armory, })
+    qm_think(env)
+    local view = Quartermaster.tablet.get_views()[W.tablet.ID]
+    local row = qm_find(view.list.Content, "qm_row:eacutebox")
+    local text = row.FindChild("qm_name", true).Text.SanitizedValue
+    check("QM51b the é before the ... kept", text:match("^Ammo (.+)%.%.%.$") ~= nil
+        and text:match("^Ammo (.+)%.%.%.$"):gsub("\195\169", "") == "", text)
+end)
+
 run_test("QM52 the cut uses the column's real width: padding is left out and the text's scale counts", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
@@ -7229,7 +7293,8 @@ end
 local QM_LOCATE_TIPS = {
     ready = "Show where these are on the Item Finder.",
     located = "Shown on the Item Finder. Click again to clear.",
-    none = "Needs a powered status monitor on this sub, or an item finder you carry.",
+    none = "Needs a powered status monitor on this sub, an item finder you carry, or a Quartermaster "
+        .. "Tablet aboard with its Item Finder tab on.",
     no_map = "Open a status monitor or hold an item finder once.",
     carried = "The Item Finder cannot show items the crew carries.",
     off = "Locating is not available. See the console (F3).",
@@ -8405,6 +8470,42 @@ run_test("TF6 the switches, read live: LocateButton hides the column (its width 
     eq("TF6 nothing logged", #qm_tablet_logs(env), 0)
 end)
 
+run_test("TX1 English.xml has this round's texts as the code says them when the file has none", function()
+    local tf = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
+    local english = tf:read("*a")
+    tf:close()
+    local want = {
+        selloutpost = "Selling works only while the sub is docked at a friendly outpost with a store.",
+        sellreadfailed = "Could not read what can be sold. See the console (F3).",
+        sellpartial = "Sold [count] items for [money], then the sale stopped. See the console (F3).",
+        sellpartialsent = "Sale sent: [count] items for [money], then the sale stopped. See the console (F3).",
+        tabletlookupfailed = "Could not look for a Quartermaster Tablet. See the console (F3).",
+        organizefloor = "Organize: [count] items could not be put back and are on the floor. See the console (F3).",
+        locatenodevice = "Needs a powered status monitor on this sub, an item finder you carry, or a Quartermaster "
+            .. "Tablet aboard with its Item Finder tab on.",
+        organize = "Organize: keep the best stack of each item here, put the extras in the containers in the bottom "
+            .. "slots, and sort by [order].",
+        organizesort = "Sort order: [order]. Click for the next order; sorts this cabinet again at once.",
+    }
+    for tag, text in pairs(want) do
+        eq("TX1 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), text)
+    end
+end)
+
+run_test("TF7b a tablet lookup that throws is logged once and said as such, not as no tablet aboard", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_tf_world(env)
+    qm_unlist(W, W.tablet)
+    local main = Submarine.MainSub
+    main.GetItems = function() error("simulated lookup failure", 0) end
+    qm_press(env)
+    check("TF7b no window", qm_hotkey_open() ~= true)
+    eq("TF7b said", env.messages[#env.messages] and env.messages[#env.messages].text,
+        "Could not look for a Quartermaster Tablet. See the console (F3).")
+    eq("TF7b logged once", qm_count_logs(env, "hotkey tablet", "simulated lookup failure"), 1)
+end)
+
 run_test("TF7 the hotkey needs a tablet aboard: in a cabinet, on a docked same-team sub, or carried anywhere; the "
     .. "player's own first, else the nearest; a message once per press without one; closes when it goes; no walk per frame",
     function()
@@ -8710,6 +8811,29 @@ run_test("TF13 StoreQualityLines: turned off with choices on screen, a sale that
     w.store_raw.UpdateOwnedItems()
     eq("TF13 on: a rebuild asked", w.store_raw.needsRefresh, true)
     eq("TF13 on: the sell lists too", w.store_raw.needsItemsToSellRefresh, true)
+end)
+
+run_test("TF14b multiplayer StoreQualityLines turned off with a choice on screen: that sale sells the chosen copy, "
+    .. "is paid once on every later send, and later vanilla sales never take a copy just sold", function()
+    local env = new_env({ multiplayer = true, start_time = 100, server_model = true, })
+    env.load_mod()
+    local w, row, knife = mp_sub_world(env, "merchant_tf14b")
+    plus_on(row, 2).OnClicked()
+    env.settings.StoreQualityLines.Value = false
+    w.store_raw.SellItems(env.StoreTab.SellSub)
+    eq("TF14b the first sale sends the chosen Masterwork", env.all_sends[#env.all_sends].merchant_tf14b[1].id, 404)
+    eq("TF14b the server took it", env.server.removed_items[1] and env.server.removed_items[1].ID, 404)
+    eq("TF14b paid once", env.server.wallet, 29)
+    env.send_campaign_state()
+    eq("TF14b a later send pays nothing more", env.server.wallet, 29)
+    -- Off now: a vanilla sale of two copies before the server's reply never takes 404 again.
+    env.now = 101
+    w.cm_raw.SellItems("merchant_tf14b", { env.new_purchased_item(knife, 2), }, env.StoreTab.SellSub)
+    env.send_campaign_state()
+    local ids = {}
+    for _, it in ipairs(env.server.removed_items) do ids[#ids + 1] = it.ID end
+    eq("TF14b each copy taken once", table.concat(ids, ","), "404,401,402")
+    eq("TF14b one payout per copy", env.server.wallet, 29 * #env.server.removed_items)
 end)
 
 -- =================================================================================================
@@ -9911,7 +10035,7 @@ run_test("OG12 a put refused everywhere and its own slot taken: every moved item
     eq("OG12 nothing on the floor", next(W.floor), nil)
     eq("OG12 wire back", W.where(wire[1], { cab, }), "c1:1")
     eq("OG12 best back", W.where(best, { cab, }), "c1:3")
-    eq("OG12 said so", og_logs(env, "everything moved goes back where it was"), 1)
+    eq("OG12 said so", og_logs(env, "putting everything moved back where it was"), 1)
 end)
 
 run_test("OG13 a refused put that fits its own slot stays there; the rest stays organized", function()
@@ -10249,7 +10373,7 @@ run_test("OG28 full restore: an item its own slot refuses on the way back goes t
         return it == best and og_logs(env, "found no slot") > 0 and i <= 2
     end
     W.mine(cab).organize.OnClicked()
-    eq("OG28 restore ran", og_logs(env, "everything moved goes back where it was"), 1)
+    eq("OG28 restore ran", og_logs(env, "putting everything moved back where it was"), 1)
     eq("OG28 best in the first free slot", W.where(best, { cab, }), "c1:4")
     eq("OG28 wire back", W.where(wire[1], { cab, }), "c1:1")
     eq("OG28 odd back", W.where(odd, { cab, }), "c1:2")
@@ -10283,7 +10407,7 @@ run_test("OG30 full restore lifts first: two items that swapped slots both get t
     -- The plan swaps the bandage and the best revolver and gives the wire odd's slot, the only one odd goes in.
     W.refuse = function(it, inv, i) return it == odd and not (inv == cab.Inventory and i == 2) end
     W.mine(cab).organize.OnClicked()
-    eq("OG30 restore ran", og_logs(env, "everything moved goes back where it was"), 1)
+    eq("OG30 restore ran", og_logs(env, "putting everything moved back where it was"), 1)
     eq("OG30 best back", W.where(best, { cab, }), "c1:1")
     eq("OG30 bandage back", W.where(band, { cab, }), "c1:2")
     eq("OG30 odd back", W.where(odd, { cab, }), "c1:3")
@@ -10308,6 +10432,232 @@ run_test("OG31 multiplayer checks put back only items the click moved; one the p
     W.tick()
     eq("OG31 the player's drop stays on the floor", W.where(rev, { cab, }), "floor")
     eq("OG31 the moved wire is put back", W.where(wire[1], { cab, }), "c1:2")
+end)
+
+-- The on-screen messages that say items were left on the floor.
+local function og_floor_said(env)
+    local n = 0
+    for _, m in ipairs(env.messages) do
+        if m.text:find("could not be put back and are on the floor", 1, true) then n = n + 1 end
+    end
+    return n
+end
+
+local function og_on_floor(W)
+    local n = 0
+    for _ in pairs(W.floor) do n = n + 1 end
+    return n
+end
+
+run_test("OG32 an error part way: an item whose Drop threw after taking it out is put back too; one that cannot be "
+    .. "put back is counted, logged and said on screen; multiplayer checks the floor after the rescue", function()
+    local env, W, organize = og_load({ multiplayer = true, })
+    local cab, boxes = og_cabinet_world(W)
+    W.create_gui(cab)
+    local items = W.all_items(cab, boxes)
+    -- The second item lifted: out of its slot, then the call throws.
+    local drops, victim = 0, nil
+    for _, it in ipairs(items) do
+        local real = it.Drop
+        it.Drop = function(...)
+            drops = drops + 1
+            real(...)
+            if drops == 2 then
+                victim = it
+                error("simulated drop failure", 0)
+            end
+        end
+    end
+    W.mine(cab).organize.OnClicked()
+    check("OG32 the drop failed", victim ~= nil)
+    eq("OG32 logged once", og_logs(env, "simulated drop failure"), 1)
+    eq("OG32 the item whose Drop threw is back", victim ~= nil and W.where(victim, { cab, boxes[1], boxes[2], }) ~= "floor",
+        true)
+    eq("OG32 nothing on the floor", og_on_floor(W), 0)
+    eq("OG32 multiplayer: the floor check pending", organize.is_pending(), true)
+    -- A rescue that cannot put an item back: counted, logged, said.
+    env, W = og_load()
+    cab, boxes = og_cabinet_world(W)
+    W.create_gui(cab)
+    local real_put = boxes[2].Inventory.TryPutItem
+    local puts, put_failed = 0, false
+    boxes[2].Inventory.TryPutItem = function(...)
+        puts = puts + 1
+        if puts == 2 then
+            put_failed = true
+            error("simulated put failure", 0)
+        end
+        return real_put(...)
+    end
+    W.refuse = function() return put_failed end
+    W.mine(cab).organize.OnClicked()
+    local out = og_on_floor(W)
+    check("OG32 some items stay out", out > 0)
+    eq("OG32 the count logged", og_logs(env, "after the error " .. out .. " items could not be put back"), 1)
+    eq("OG32 said on screen", og_floor_said(env), 1)
+    eq("OG32 the message", env.messages[#env.messages].text,
+        "Organize: " .. out .. " items could not be put back and are on the floor. See the console (F3).")
+end)
+
+run_test("OG33 multiplayer check: one item whose put-back throws is counted as lost; the others are put back and "
+    .. "their events sent; said on screen", function()
+    local env, W = og_load({ multiplayer = true, })
+    local cab = W.cabinet(6, 1)
+    W.with_boxes(cab, 1)
+    local a = W.fill(cab, 3, W.P.revolver, 1, { quality = 3, })[1]
+    local b = W.fill(cab, 4, W.P.wire, 8)[1]
+    W.create_gui(cab)
+    local start = env.now
+    W.mine(cab).organize.OnClicked()
+    eq("OG33 both moved", W.where(a, { cab, }) .. "/" .. W.where(b, { cab, }), "c1:1/c1:2")
+    a.Drop(nil, false, false, false)
+    b.Drop(nil, false, false, false)
+    local real_put = cab.Inventory.TryPutItem
+    cab.Inventory.TryPutItem = function(it, ...)
+        if it == a then error("simulated check failure", 0) end
+        return real_put(it, ...)
+    end
+    local events = #W.events
+    env.now = start + 1.5
+    W.tick()
+    eq("OG33 the other put back", W.where(b, { cab, }), "c1:2")
+    eq("OG33 its event sent", #W.events - events, 1)
+    eq("OG33 logged", og_logs(env, "1 items the server left on the floor were put back; 1 could not be and are on "
+        .. "the floor"), 1)
+    eq("OG33 the error logged", og_logs(env, "simulated check failure"), 1)
+    eq("OG33 said on screen", og_floor_said(env), 1)
+end)
+
+run_test("OG34 a full restore that cannot put an item back: logged after the restore ran, and said on screen",
+    function()
+    local env, W = og_load()
+    local cab = W.cabinet(6, 1)
+    W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.wire, 32)
+    local odd = W.fill(cab, 2, W.P.revolver, 1, { quality = 1, })[1]
+    W.fill(cab, 3, W.P.revolver, 1, { quality = 3, })
+    W.create_gui(cab)
+    -- The q1 revolver goes nowhere once lifted, its own slot included.
+    local lifted = false
+    local real_drop = odd.Drop
+    odd.Drop = function(...)
+        lifted = true
+        return real_drop(...)
+    end
+    W.refuse = function(it) return it == odd and lifted end
+    W.mine(cab).organize.OnClicked()
+    eq("OG34 on the floor", W.where(odd, { cab, }), "floor")
+    local first, second = nil, nil
+    for i, line in ipairs(env.logs) do
+        if line:find("putting everything moved back where it was", 1, true) then first = i end
+        if line:find("1 items could not be put back and are on the floor", 1, true) then second = i end
+    end
+    check("OG34 the restore said, then what it could not do", first ~= nil and second ~= nil and first < second)
+    eq("OG34 said on screen", og_floor_said(env), 1)
+    eq("OG34 the click's line: 1 left out", og_logs(env, ", 1 left out"), 1)
+end)
+
+run_test("OG35 multiplayer: the Lua stopping (a reload or unload) runs the pending checks first", function()
+    local env, W, organize = og_load({ multiplayer = true, })
+    local cab = W.cabinet(4, 1)
+    W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })
+    local wire = W.fill(cab, 3, W.P.wire, 32)
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    wire[1].Drop(nil, false, false, false)
+    eq("OG35 pending", organize.is_pending(), true)
+    env.hooks.stop["Quartermaster.organize.stop"]()
+    eq("OG35 put back at stop", W.where(wire[1], { cab, }), "c1:2")
+    eq("OG35 logged", og_logs(env, "1 items the server left on the floor were put back"), 1)
+    eq("OG35 none pending", organize.is_pending(), false)
+end)
+
+run_test("OG36b the buttons' tooltips without English.xml texts: as English.xml says them", function()
+    local _, W = og_load()
+    local cab = W.cabinet()
+    W.create_gui(cab)
+    local tip = function(b) return b.ToolTip ~= nil and (b.ToolTip.SanitizedValue or b.ToolTip.Value or b.ToolTip) end
+    eq("OG36b Organize", tip(W.mine(cab).organize), "Organize: keep the best stack of each item here, put the extras in "
+        .. "the containers in the bottom slots, and sort by name.")
+    eq("OG36b sort order", tip(W.mine(cab).sort), "Sort order: name. Click for the next order; sorts this cabinet "
+        .. "again at once.")
+end)
+
+run_test("OG36 a fallback to another free slot is in the click's line", function()
+    local env, W = og_load()
+    local cab = W.cabinet(6, 1)
+    local boxes = W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.wire, 32)
+    W.fill(cab, 2, W.P.wire, 8)
+    W.create_gui(cab)
+    W.refuse = function(it, inv) return inv == boxes[1].Inventory and it.Prefab == W.P.wire end
+    W.mine(cab).organize.OnClicked()
+    eq("OG36 said", og_logs(env, " in another free slot"), 1)
+end)
+
+run_test("OG37 settings and install failures: a lookup that throws is said with its error; no ConfigService, a sort "
+    .. "save that throws, a check that throws, and no CreateGUI patch each logged once, Organize still working",
+    function()
+    local env = new_env()
+    local W = og_world(env)
+    local real_try = ConfigService.TryGetConfig
+    ConfigService.TryGetConfig = function(kind, package, name)
+        if name == "OrganizeKeepStacks" then error("config store broken", 0) end
+        return real_try(kind, package, name)
+    end
+    env.load_mod()
+    eq("OG37 the lookup's error said", og_logs(env, "reading the organize setting OrganizeKeepStacks failed (config "
+        .. "store broken); using the default."), 1)
+    eq("OG37 not called missing", og_logs(env, "organize setting not found"), 0)
+    local cab = W.cabinet()
+    W.create_gui(cab)
+    eq("OG37 the buttons still come", W.mine(cab).n, 2)
+    -- No ConfigService: the defaults, said once.
+    env = new_env()
+    W = og_world(env)
+    ConfigService = nil
+    env.load_mod()
+    eq("OG37 no ConfigService: said", og_logs(env, "organize settings not found (needs Lua For Barotrauma"), 1)
+    cab = W.cabinet()
+    W.create_gui(cab)
+    eq("OG37 no ConfigService: buttons", W.mine(cab).n, 2)
+    -- A sort setting whose write throws: logged once, the order still changes for this load.
+    env, W = og_load()
+    env.settings.OrganizeSort.TrySetValue = function() error("simulated write failure", 0) end
+    cab = W.cabinet()
+    W.create_gui(cab)
+    W.mine(cab).sort.OnClicked()
+    W.mine(cab).sort.OnClicked()
+    eq("OG37 the write's error logged once", og_logs(env, "simulated write failure"), 1)
+    eq("OG37 the order went on locally", Quartermaster.organize.get_entries()[cab.Item.ID] ~= nil, true)
+    -- A multiplayer check that throws outright: logged once, the next tick runs.
+    local organize
+    env, W, organize = og_load({ multiplayer = true, })
+    cab = og_cabinet_world(W)
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    local real_events = cab.Inventory.CreateNetworkEvent
+    cab.Inventory._slots[4][1].Drop(nil, false, false, false)
+    cab.Inventory.CreateNetworkEvent = function() error("simulated event failure", 0) end
+    env.now = env.now + 1.5
+    W.tick()
+    cab.Inventory.CreateNetworkEvent = real_events
+    eq("OG37 the check's error logged", og_logs(env, "simulated event failure"), 1)
+    eq("OG37 clicks run again", organize.is_pending(), false)
+    -- The CreateGUI patch refused: logged once; the open window still gets the buttons.
+    env = new_env()
+    W = og_world(env)
+    env.fail_patch = "CreateGUI"
+    env.load_mod()
+    eq("OG37 the patch's failure logged", og_logs(env, "Hook.Patch(ItemContainer.CreateGUI)"), 1)
+    eq("OG37 not patched", Quartermaster.organize.is_patched(), false)
+    cab = W.cabinet()
+    W.create_gui(cab)
+    eq("OG37 no buttons at build", W.mine(cab).n, 0)
+    W.open(cab)
+    W.tick()
+    eq("OG37 the open window gets them", W.mine(cab).n, 2)
 end)
 
 -- Sell tab ----------------------------------------------------------------------------------------
@@ -10517,6 +10867,48 @@ local function sl_world(env, opts)
     env.level.IsLoadedFriendlyOutpost = opts.outpost ~= false
     W.P.revolver._price, W.P.knife._price, W.P.wire._price = 120, 50, 10
     W.w, W.info, W.sub = w, info, sub
+    -- Docking: the level's outposts (Level.Loaded.StartOutpost and EndOutpost, Level.cs:488-490) and the subs each sub
+    -- is docked to (_docked, Submarine.DockedTo, Submarine.cs:180); GetConnectedSubs gives the sub and every sub docked
+    -- to it, directly or through others (Submarine.cs:1436-1458). Docked to the start outpost unless opts.docked is
+    -- false. W.dock(a, b) and W.undock(a, b) change it.
+    local function connected_subs(s)
+        return function()
+            local set, list = {}, {}
+            local function walk(x)
+                if set[x] then return end
+                set[x] = true
+                list[#list + 1] = x
+                for _, d in ipairs(x._docked) do walk(d) end
+            end
+            walk(s)
+            return make_iter(list)
+        end
+    end
+    local main = Submarine.MainSub
+    main.ID = 1
+    main._docked = {}
+    main.GetConnectedSubs = connected_subs(main)
+    local function new_sub(id)
+        local s = { _clr_type = "Barotrauma.Submarine", ID = id, _docked = {}, }
+        s.GetConnectedSubs = connected_subs(s)
+        return s
+    end
+    W.new_sub = new_sub
+    W.outpost = new_sub(900)
+    env.level.Loaded = { _clr_type = "Barotrauma.Level", StartOutpost = W.outpost, EndOutpost = nil, }
+    function W.dock(a, b)
+        a._docked[#a._docked + 1] = b
+        b._docked[#b._docked + 1] = a
+    end
+    function W.undock(a, b)
+        for _, pair in ipairs({ { a, b, }, { b, a, }, }) do
+            local list = pair[1]._docked
+            for i = #list, 1, -1 do
+                if list[i] == pair[2] then table.remove(list, i) end
+            end
+        end
+    end
+    if opts.docked ~= false then W.dock(main, W.outpost) end
     function W.sellable(p, q, extra)
         local it = W.item(p, { { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, }, }, },
             { quality = q or 0, hull = W.hulls.cargo, })
@@ -10630,7 +11022,8 @@ run_test("SL3 the Sell tab (A): a third tab on both frames and in the hotkey's w
     local finder_sell = group ~= nil and group.FindChild("qm_tab:sell", false) or nil
     check("SL3 and on the finder's frame", finder_sell ~= nil)
     eq("SL3 not at an outpost: shown, greyed", tostring(button.Visible) .. "/" .. tostring(button.Enabled), "true/false")
-    eq("SL3 why", button.ToolTip.SanitizedValue, "Selling works only while the sub is at a friendly outpost with a store.")
+    eq("SL3 why", button.ToolTip.SanitizedValue,
+        "Selling works only while the sub is docked at a friendly outpost with a store.")
     eq("SL3 the finder's button too", tostring(finder_sell.Visible) .. "/" .. tostring(finder_sell.Enabled), "true/false")
     eq("SL3 greyed: nothing read", W.reads, 0)
     -- A click on the greyed button shows nothing.
@@ -11449,8 +11842,9 @@ run_test("SL17 fail closed: a tablet sale that cannot be steered never runs unst
     eq("SL17 no Before patch: the console says it went unsteered, and why", qm_count_logs(r.env,
         "a sale from the tablet went through unsteered (the store's SellItems patch did not run)"), 1)
     eq("SL17 no Before patch: logged once", qm_count_logs(r.env, "Sell", "unsteered: the store's SellItems patch did not run"), 1)
+    -- It sold (unsteered): said with what sold, then the stop (finding 1).
     eq("SL17 no Before patch: said, selling off", r.said .. "/" .. r.greyed .. "/" .. r.more_sales,
-        "The sale stopped. See the console (F3)./false/manifest/0")
+        "Sold 2 items for 100 mk, then the sale stopped. See the console (F3)./false/manifest/0")
     -- The copies were not put in the order picked (no GetSellableItemsFromSub patch): said the same way.
     r = sl_fail_closed(function(env)
         env.patches["Barotrauma.CargoManager.GetSellableItemsFromSub.After"] = nil
@@ -11625,11 +12019,11 @@ run_test("SL12 timing: a Sell-tab frame against a Manifest frame, and one read o
     -- The worst frame of each phase of the read, without the mirror.
     local phase_worst = {}
     local real_step = tablet.sell.read_step
-    tablet.sell.read_step = function(r, a, b)
+    tablet.sell.read_step = function(r, ...)
         local phase = r.phase
         local stub_before = W.read_clock
         local ts = clock()
-        local done = real_step(r, a, b)
+        local done = real_step(r, ...)
         local ms = (clock() - ts - (W.read_clock - stub_before)) * 1000
         if ms > (phase_worst[phase] or 0) then phase_worst[phase] = ms end
         return done
@@ -11644,6 +12038,933 @@ run_test("SL12 timing: a Sell-tab frame against a Manifest frame, and one read o
         phase_worst.list or 0, phase_worst.records or 0, phase_worst.prices or 0))
     eq("SL12 every copy read", #read.result.order, 12)
     check("SL12 read spread over frames", frames > 3000 / tablet.sell.ITEMS_PER_FRAME, tostring(frames))
+end)
+
+-- A big Sell world: 3,000 sellable items of 75 item types in 4 qualities (300 lines), and two stores that both buy
+-- every type, the city store at 100 each with cash for 1,500, the armory at 80; a cart of everything splits over both.
+local function sl_big_world(env)
+    local W = sl_world(env, { balance = 150000, })
+    local armory = env.new_store_info("merchantarmory", 1000000)
+    armory.DisplayName = RawLString("Armory")
+    env.add_store(armory)
+    W.armory = armory
+    W.big = {}
+    for t = 1, 75 do
+        local id = string.format("bigitem%02d", t)
+        local p = W.prefab(id, string.format("Big Item %02d", t), QM_CAT.Equipment)
+        p._price = 100
+        armory._prices[id] = 80
+        W.big[t] = p
+    end
+    for i = 0, 2999 do W.sellable(W.big[i % 75 + 1], math.floor(i / 75) % 4) end
+    return W
+end
+
+run_test("SL20 timing at 300 lines and two stores: Sell-tab frames (read and redraw apart), a picker click, a row's All, "
+    .. "and one Confirm of everything (the re-count, SellItems, the read after)", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local sell = tablet.sell
+    local W = sl_big_world(env)
+    local clock = os.clock
+    -- Per frame: the whole frame, the GetSellableItemsFromSub mirror (C# in the game), and read_step's own work.
+    local read_work = 0
+    local real_step = sell.read_step
+    sell.read_step = function(r, ...)
+        local stub0, t0 = W.read_clock, clock()
+        local done = real_step(r, ...)
+        read_work = read_work + (clock() - t0) - (W.read_clock - stub0)
+        return done
+    end
+    local function frames(n, until_settled, view)
+        local f = { n = 0, total = 0, worst = 0, worst_read = 0, worst_other = 0, mirror = 0, }
+        local i = 0
+        while true do
+            i = i + 1
+            env.now = env.now + 1 / 60
+            local stub0, rw0, t0 = W.read_clock, read_work, clock()
+            qm_frame(env)
+            local ms = (clock() - t0) * 1000
+            local mirror = (W.read_clock - stub0) * 1000
+            local read = (read_work - rw0) * 1000
+            local lua_ms = ms - mirror
+            f.n, f.total, f.mirror = f.n + 1, f.total + ms, f.mirror + mirror
+            if lua_ms > f.worst then f.worst = lua_ms end
+            if read > f.worst_read then f.worst_read = read end
+            if lua_ms - read > f.worst_other then f.worst_other = lua_ms - read end
+            if until_settled then
+                local s = tablet.get_sell()
+                if not s.reading and s.result ~= nil and not view.sell.dirty then break end
+                assert(i < 3000, "never settled")
+            elseif i >= n then
+                break
+            end
+        end
+        return f
+    end
+    local function fmt(f)
+        return string.format("%d frames %.1f ms (mirror %.1f ms), worst without the mirror %.2f ms (read %.2f, other %.2f)",
+            f.n, f.total, f.mirror, f.worst, f.worst_read, f.worst_other)
+    end
+    qm_think(env)
+    local view = sl_view(W)
+    view.tab_buttons.sell.OnClicked()
+    local open = frames(nil, true, view)
+    eq("SL20 300 lines", #tablet.get_sell().result.order, 300)
+    local steady = frames(600)
+    -- A line's more, then the frames until the list is drawn again; the time spent there in the cart's allocation
+    -- over the stores (sell.clamp_lines, alloc_stores, allocate) and in formatting money (TextManager.FormatCurrency).
+    local alloc_ms, money_ms = 0, 0
+    -- The results passed through as they are (no table.pack: on MoonSharp, unpacking none gives a nil, which a patch
+    -- runner reads as a new return value).
+    local function timed(fn, add)
+        return function(...)
+            local s0 = clock()
+            local function done(...)
+                add((clock() - s0) * 1000)
+                return ...
+            end
+            return done(fn(...))
+        end
+    end
+    local real_alloc = { clamp_lines = sell.clamp_lines, alloc_stores = sell.alloc_stores, allocate = sell.allocate, }
+    for name, fn in pairs(real_alloc) do sell[name] = timed(fn, function(ms) alloc_ms = alloc_ms + ms end) end
+    local real_fc = TextManager.FormatCurrency
+    TextManager.FormatCurrency = timed(real_fc, function(ms) money_ms = money_ms + ms end)
+    local t0 = clock()
+    sl_click(view, "bigitem01", 0, "qm_sell_more")
+    local click_ms = (clock() - t0) * 1000
+    local after_click = frames(nil, true, view)
+    local click_alloc, click_money = alloc_ms, money_ms
+    alloc_ms, money_ms = 0, 0
+    t0 = clock()
+    sl_row_click(view, "bigitem02", "qm_sell_row_all")
+    local all_ms = (clock() - t0) * 1000
+    local after_all = frames(nil, true, view)
+    local all_alloc, all_money = alloc_ms, money_ms
+    for name, fn in pairs(real_alloc) do sell[name] = fn end
+    TextManager.FormatCurrency = real_fc
+    -- Everything in the cart, then Confirm and Yes.
+    for t = 1, 75 do sl_row_click(view, W.big[t].Identifier, "qm_sell_row_all") end
+    frames(nil, true, view)
+    eq("SL20 the cart: every copy", sl_footer(view):match("Cart: (%d+) items"), "3000")
+    local sell_ms, mirror_in_sell = 0, 0
+    local inner = W.w.cm_raw.SellItems
+    W.w.cm_raw.SellItems = function(...)
+        local m0, s0 = W.read_clock, clock()
+        local out = inner(...)
+        sell_ms = sell_ms + (clock() - s0) * 1000
+        mirror_in_sell = mirror_in_sell + (W.read_clock - m0) * 1000
+        return out
+    end
+    -- The mod's patches on the game's CargoManager calls (the store's ordering of the copies, inside SellItems).
+    local patch_ms = 0
+    local saved_patches = {}
+    for key, cbs in pairs(env.patches) do
+        if key:find("Barotrauma.CargoManager.", 1, true) == 1 then
+            saved_patches[key] = cbs
+            local wrapped = {}
+            for id, cb in pairs(cbs) do wrapped[id] = timed(cb, function(ms) patch_ms = patch_ms + ms end) end
+            env.patches[key] = wrapped
+        end
+    end
+    view.sell.confirm.OnClicked()
+    local m0 = W.read_clock
+    t0 = clock()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    local yes_ms = (clock() - t0) * 1000
+    local sell_mirror = (W.read_clock - m0) * 1000 - mirror_in_sell
+    W.w.cm_raw.SellItems = inner
+    for key, cbs in pairs(saved_patches) do env.patches[key] = cbs end
+    local after_sale = frames(nil, true, view)
+    sell.read_step = real_step
+    real_print(string.format("SL20 timing: 3000 sellable items, 300 lines, two stores: open: %s; steady 600 frames: avg "
+        .. "%.2f ms, %s; line more: click %.2f ms, then %s (allocation %.1f ms, money texts %.1f ms); row All: click "
+        .. "%.2f ms, then %s (allocation %.1f ms, money texts %.1f ms); Confirm Yes %.1f ms: re-count and planning (Lua, "
+        .. "outside SellItems) %.1f ms + its list mirror %.1f ms, SellItems stand-in %.1f ms (%.1f ms of it the list "
+        .. "mirror; the mod's patches on CargoManager %.1f ms in all) in %d calls; the read after: %s",
+        fmt(open), steady.total / steady.n, fmt(steady), click_ms, fmt(after_click), click_alloc, click_money, all_ms,
+        fmt(after_all), all_alloc, all_money, yes_ms, yes_ms - sell_ms - sell_mirror, sell_mirror, sell_ms,
+        mirror_in_sell, patch_ms, #W.sales, fmt(after_sale)))
+    eq("SL20 sold over both stores", #W.sales, 2)
+    eq("SL20 everything sold", env.messages[#env.messages].text:match("^Sold (%d+) items"), "3000")
+end)
+
+-- Fix round: the Sell tab's frame cost, the docked rule, the read's failures ------------------------------------
+
+-- Counts writes to the GUI components under root (every field set, the same value included) and the components built
+-- since: returns a function giving the count so far.
+local function sl_count_writes(env, root)
+    local writes = 0
+    local seen = {}
+    local function watch(c)
+        if seen[c] then return end
+        seen[c] = true
+        local shadow = {}
+        for k, v in pairs(c) do
+            if type(k) == "string" and type(v) ~= "function" and k:sub(1, 1) ~= "_" and k ~= "RectTransform" then
+                shadow[k] = v
+            end
+        end
+        for k in pairs(shadow) do rawset(c, k, nil) end
+        local old = getmetatable(c)
+        local old_index = old ~= nil and old.__index or nil
+        setmetatable(c, {
+            __index = function(t, k)
+                local v = shadow[k]
+                if v ~= nil then return v end
+                if type(old_index) == "function" then return old_index(t, k) end
+                return nil
+            end,
+            __newindex = function(_, k, v)
+                writes = writes + 1
+                shadow[k] = v
+            end,
+        })
+        for _, child in ipairs(c._children or {}) do watch(child) end
+    end
+    watch(root)
+    local built = env.gui_created
+    return function() return writes + (env.gui_created - built) end
+end
+
+-- An item whose quality cannot be read (its reads throw), so its record fails.
+local function sl_unreadable(it)
+    rawset(it, "Quality", nil)
+    local mt = getmetatable(it)
+    local index = mt.__index
+    mt.__index = function(t, k)
+        if k == "Quality" then error("simulated unreadable item", 0) end
+        return index(t, k)
+    end
+    return it
+end
+
+run_test("SL21 a read's work a frame is bounded by the mod's clock: it stops once READ_BUDGET has passed, reading one "
+    .. "item at least", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local sell = tablet.sell
+    local W = sl_world(env)
+    for _ = 1, 300 do W.sellable(W.P.knife, 0) end
+    qm_think(env)
+    local view = sl_view(W)
+    local fast = sl_open(env, view)
+    check("SL21 the real clock: a few frames (ITEMS_PER_FRAME a frame at most)", fast <= 300 / sell.ITEMS_PER_FRAME + 4,
+        tostring(fast))
+    -- A slow mod: each reading of its clock 0.5 ms after the last, so about four items fit in 2 ms.
+    local t = 0
+    sell.clock = function()
+        t = t + 0.0005
+        return t
+    end
+    env.now = env.now + 100
+    local slow = sl_settle(env, view)
+    check("SL21 about READ_BUDGET a frame: many more frames", slow >= 300 / 5, tostring(slow))
+    -- Slower still (5 ms between readings): one item a frame, and the read still ends.
+    sell.clock = function()
+        t = t + 0.005
+        return t
+    end
+    env.now = env.now + 100
+    local slowest = sl_settle(env, view)
+    check("SL21 one item a frame at least", slowest >= 300 and slowest < 340, tostring(slowest))
+    eq("SL21 every copy read", tablet.get_sell().result.order[1].count, 300)
+end)
+
+run_test("SL22 the game's list call: once per read and timed; the next periodic read no sooner than READ_INTERVAL and "
+    .. "50 times its duration after the last; at once after a sale; a slow one said once per load", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local sell = tablet.sell
+    local W = sl_world(env)
+    for _ = 1, 5 do W.sellable(W.P.knife, 0) end
+    -- The mod's clock, moved on 100 ms by each list call (the game's list taking that long).
+    local t = 0
+    sell.clock = function() return t end
+    local real = W.w.cm_raw.GetSellableItemsFromSub
+    W.w.cm_raw.GetSellableItemsFromSub = function(...)
+        t = t + 0.1
+        return real(...)
+    end
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    eq("SL22 shown: read at once, one list call", W.reads, 1)
+    for _ = 1, 4 do
+        env.now = env.now + 1
+        qm_frame(env)
+    end
+    eq("SL22 4 s later (READ_INTERVAL passed): no read yet, 50 x 100 ms is 5 s", W.reads, 1)
+    env.now = env.now + 1.01
+    sl_settle(env, view)
+    eq("SL22 5 s later: read", W.reads, 2)
+    eq("SL22 a slow list said, with its numbers", qm_count_logs(env, "the game's list of sellable items took 100.0 ms",
+        "5 items", "frames"), 1)
+    env.now = env.now + 5.01
+    sl_settle(env, view)
+    eq("SL22 the next: read", W.reads, 3)
+    eq("SL22 said once per load", qm_count_logs(env, "the game's list of sellable items took"), 1)
+    -- A sale: the list read again at once.
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    local reads = W.reads
+    qm_frame(env)
+    eq("SL22 after a sale: read at once", W.reads, reads + 1)
+    -- The window closed and opened: at once too.
+    sl_settle(env, view)
+    W.put_away(W.captain)
+    qm_frame(env)
+    W.hold(W.captain, W.tablet)
+    reads = W.reads
+    qm_frame(env)
+    view.tab_buttons.sell.OnClicked()
+    qm_frame(env)
+    eq("SL22 opened again: read at once", W.reads, reads + 1)
+end)
+
+run_test("SL23 a periodic read that finds what is shown changes nothing on screen: no row built, no field written, no "
+    .. "redraw; a change is shown", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local sell = tablet.sell
+    local W = sl_world(env)
+    for _ = 1, 3 do W.sellable(W.P.knife, 0) end
+    W.sellable(W.P.knife, 3)
+    W.sellable(W.P.revolver, 1)
+    W.sellable(W.P.wire, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    local writes = sl_count_writes(env, view.sell.panel)
+    local formats = 0
+    local real_fc = TextManager.FormatCurrency
+    TextManager.FormatCurrency = function(...)
+        formats = formats + 1
+        return real_fc(...)
+    end
+    local reads = W.reads
+    for _ = 1, 5 do
+        env.now = env.now + sell.READ_INTERVAL + 0.1
+        sl_settle(env, view)
+    end
+    eq("SL23 five periodic reads", W.reads - reads, 5)
+    eq("SL23 nothing written or built", writes(), 0)
+    eq("SL23 no redraw (no price formatted)", formats, 0)
+    -- A copy more: shown.
+    W.sellable(W.P.knife, 0)
+    env.now = env.now + sell.READ_INTERVAL + 0.1
+    sl_settle(env, view)
+    TextManager.FormatCurrency = real_fc
+    check("SL23 a change: written", writes() > 0)
+    eq("SL23 the change shown", sl_line_text(view, "divingknife", 0), "Normal|4|50 mk|City store|1|50 mk")
+end)
+
+run_test("SL24 docked rule: the Sell tab is live only while the crew's sub is docked to the level's outpost (start or "
+    .. "end), directly or through docked craft; undocked it is greyed with why and nothing sells, a confirmed sale "
+    .. "included", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sl_world(env, { docked = false, })
+    local k = W.sellable(W.P.knife, 0)
+    local main = Submarine.MainSub
+    qm_think(env)
+    local view = sl_view(W)
+    local button = view.tab_buttons.sell
+    local why = "Selling works only while the sub is docked at a friendly outpost with a store."
+    local function step()
+        env.now = env.now + tablet.SELL_STATUS_INTERVAL
+        qm_frame(env)
+    end
+    eq("SL24 undocked on the outpost level: greyed, why", tostring(button.Enabled) .. "/" .. button.ToolTip.SanitizedValue,
+        "false/" .. why)
+    eq("SL24 undocked: nothing read", W.reads, 0)
+    W.dock(main, W.outpost)
+    step()
+    eq("SL24 docked: live", button.Enabled, true)
+    W.undock(main, W.outpost)
+    local shuttle = W.new_sub(500)
+    W.dock(main, shuttle)
+    step()
+    eq("SL24 docked to a shuttle that is not docked: greyed", button.Enabled, false)
+    W.dock(shuttle, W.outpost)
+    step()
+    eq("SL24 docked through the shuttle: live", button.Enabled, true)
+    W.undock(shuttle, W.outpost)
+    W.undock(main, shuttle)
+    local end_outpost = W.new_sub(901)
+    env.level.Loaded.EndOutpost = end_outpost
+    W.dock(main, end_outpost)
+    step()
+    eq("SL24 docked to the level's end outpost: live", button.Enabled, true)
+    -- Confirmed, then undocked before Yes: nothing sold, the cart kept, why said; the tab greys.
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    view.sell.confirm.OnClicked()
+    W.undock(main, end_outpost)
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL24 undocked at Yes: nothing sold", #W.sales .. "/" .. tostring(k.Removed), "0/false")
+    eq("SL24 undocked at Yes: said why", env.messages[#env.messages].text, why)
+    eq("SL24 undocked at Yes: the cart kept", tostring(tablet.get_sell().cart[sl_key("divingknife", 0)]), "1")
+    qm_frame(env)
+    eq("SL24 undocked: back to the Manifest, greyed", view.tab .. "/" .. tostring(button.Enabled), "manifest/false")
+end)
+
+run_test("SL25 sellable items that cannot be read: left out of the Sell list with the partial note; never \"nothing "
+    .. "can be sold\" when some were left out", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sl_world(env)
+    W.sellable(W.P.knife, 0)
+    W.sellable(W.P.knife, 0)
+    sl_unreadable(W.sellable(W.P.revolver, 0))
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    eq("SL25 the note above the rows", sl_list(view), "qm_partial,h:divingknife,divingknife/0")
+    eq("SL25 its text", qm_block_text(view.sell.list.Content.FindChild("qm_partial", false), false),
+        "1 items could not be read, so totals may be short.")
+    -- Every item unreadable: the note, not "Nothing aboard can be sold here."
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    W = sl_world(env)
+    sl_unreadable(W.sellable(W.P.knife, 0))
+    sl_unreadable(W.sellable(W.P.knife, 0))
+    qm_think(env)
+    view = sl_view(W)
+    sl_open(env, view)
+    eq("SL25 all unreadable: the note only", sl_list(view), "qm_partial")
+    eq("SL25 all unreadable: its text", qm_block_text(view.sell.list.Content.FindChild("qm_partial", false), false),
+        "2 items could not be read, so totals may be short.")
+end)
+
+run_test("SL26 a read that fails: logged once, the list replaced by a could-not-read line (Confirm greyed), tried "
+    .. "again after the interval; a read that works again brings the list back", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local sell = tablet.sell
+    local W = sl_world(env)
+    W.sellable(W.P.knife, 0)
+    local real = W.w.cm_raw.GetSellableItemsFromSub
+    local calls = 0
+    W.w.cm_raw.GetSellableItemsFromSub = function(...)
+        calls = calls + 1
+        if W.fail_list then error("simulated list failure", 0) end
+        return real(...)
+    end
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    W.fail_list = true
+    env.now = env.now + sell.READ_INTERVAL + 0.1
+    qm_frame(env)
+    qm_frame(env)
+    eq("SL26 logged once", qm_count_logs(env, "Sell.read", "simulated list failure"), 1)
+    eq("SL26 the list: the could-not-read line", sl_list(view), "qm_sell_read_failed")
+    eq("SL26 its text", qm_block_text(view.sell.list.Content.FindChild("qm_sell_read_failed", false), false),
+        "Could not read what can be sold. See the console (F3).")
+    eq("SL26 Confirm greyed", view.sell.confirm.Enabled, false)
+    local reads = calls
+    for _ = 1, 10 do qm_frame(env) end
+    eq("SL26 not tried every frame", calls, reads)
+    env.now = env.now + sell.READ_INTERVAL + 0.1
+    qm_frame(env)
+    eq("SL26 tried again after the interval, still logged once", (calls - reads) .. "/"
+        .. qm_count_logs(env, "Sell.read", "simulated list failure"), "1/1")
+    W.fail_list = false
+    env.now = env.now + sell.READ_INTERVAL + 0.1
+    sl_settle(env, view)
+    eq("SL26 works again: the list back, the cart kept", sl_list(view) .. "|" .. sl_footer(view),
+        "h:divingknife,divingknife/0|Cart: 1 items, 50 mk")
+end)
+
+run_test("SL27 the Sell tab's state: round end forgets the read, the cart and the yes/no box; another merchant's store "
+    .. "drops the read shown; a status check that throws is logged once and greys the tab", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sl_world(env)
+    W.sellable(W.P.knife, 0)
+    W.sellable(W.P.knife, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    view.sell.confirm.OnClicked()
+    local box = env.message_boxes[#env.message_boxes]
+    env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+    local s = tablet.get_sell()
+    eq("SL27 round end: no read, no cart", tostring(s.result) .. "/" .. tostring(next(s.cart)) .. "/"
+        .. tostring(s.reading), "nil/nil/false")
+    -- The box from before: Yes sells nothing, Confirm opens a new one.
+    box.Buttons[1].OnClicked()
+    eq("SL27 round end: the old box's Yes sells nothing", #W.sales, 0)
+    -- Another merchant's store: the read shown is dropped.
+    env = new_env({ multiplayer = false, })
+    env.load_mod()
+    W = sl_world(env)
+    local armory = env.new_store_info("merchantarmory", 1000)
+    armory.DisplayName = RawLString("Armory")
+    env.add_store(armory)
+    W.sellable(W.P.knife, 0)
+    local merchant = { _clr_type = "Barotrauma.Character", ID = 50, CampaignInteractionType = env.InteractionType.Store,
+        MerchantIdentifier = "merchantcity", WorldPosition = { X = 10, Y = 0, }, }
+    W.captain.WorldPosition = { X = 0, Y = 0, }
+    W.captain.CanInteractWith = function(c) return c == merchant end
+    Character.CharacterList = { W.captain, W.security, merchant, }
+    env.settings.SellNeedsMerchant.Value = true
+    qm_think(env)
+    view = sl_view(W)
+    sl_open(env, view)
+    eq("SL27 the city merchant: its store", sl_line_text(view, "divingknife", 0), "Normal|1|50 mk|City store|0|0 mk")
+    merchant.MerchantIdentifier = "merchantarmory"
+    env.now = env.now + tablet.SELL_STATUS_INTERVAL
+    qm_frame(env)
+    eq("SL27 another merchant's store: the read dropped", tostring(tablet.get_sell().result), "nil")
+    sl_settle(env, view)
+    eq("SL27 read again for that store", sl_line_text(view, "divingknife", 0), "Normal|1|50 mk|Armory|0|0 mk")
+    -- status throws: logged once, greyed.
+    Quartermaster.tablet.sell.status = function() error("simulated status failure", 0) end
+    for _ = 1, 3 do
+        env.now = env.now + tablet.SELL_STATUS_INTERVAL
+        qm_frame(env)
+    end
+    eq("SL27 status throws: logged once", qm_count_logs(env, "Sell.status", "simulated status failure"), 1)
+    eq("SL27 status throws: greyed, back to the Manifest", tostring(view.tab_buttons.sell.Enabled) .. "/" .. view.tab,
+        "false/manifest")
+end)
+
+run_test("SL28 the merchant rule picks the nearest live merchant in reach; a dead or removed one is skipped; a merchant "
+    .. "whose store is not here greys the tab", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sl_world(env)
+    local armory = env.new_store_info("merchantarmory", 1000)
+    armory.DisplayName = RawLString("Armory")
+    env.add_store(armory)
+    W.sellable(W.P.knife, 0)
+    local function merchant(id, store, x)
+        return { _clr_type = "Barotrauma.Character", ID = id, CampaignInteractionType = env.InteractionType.Store,
+            MerchantIdentifier = store, WorldPosition = { X = x, Y = 0, }, }
+    end
+    local near = merchant(50, "merchantarmory", 10)
+    local far = merchant(51, "merchantcity", 100)
+    W.captain.WorldPosition = { X = 0, Y = 0, }
+    W.captain.CanInteractWith = function(c) return c == near or c == far end
+    Character.CharacterList = { W.captain, far, near, }
+    env.settings.SellNeedsMerchant.Value = true
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    eq("SL28 two in reach: the nearer one's store", sl_line_text(view, "divingknife", 0), "Normal|1|50 mk|Armory|0|0 mk")
+    local function store_shown()
+        env.now = env.now + tablet.SELL_STATUS_INTERVAL
+        qm_frame(env)
+        sl_settle(env, view)
+        local line = sl_line_text(view, "divingknife", 0)
+        return line ~= nil and line:match("^[^|]*|[^|]*|[^|]*|([^|]*)") or view.tab
+    end
+    near.IsDead = true
+    eq("SL28 the nearer one dead: the other's store", store_shown(), "City store")
+    near.IsDead, near.Removed = false, true
+    eq("SL28 the nearer one removed: the other's store", store_shown(), "City store")
+    near.Removed = false
+    eq("SL28 back: the nearer one's", store_shown(), "Armory")
+    near.MerchantIdentifier, far.MerchantIdentifier = "merchantnowhere", "merchantnowhere"
+    env.now = env.now + tablet.SELL_STATUS_INTERVAL
+    qm_frame(env)
+    eq("SL28 the merchant's store not here: greyed, why", view.tab .. "/" .. tostring(view.tab_buttons.sell.Enabled) .. "/"
+        .. view.tab_buttons.sell.ToolTip.SanitizedValue, "manifest/false/Stand next to a merchant to sell.")
+end)
+
+run_test("SL29 the yes/no box's Buttons as a 0-based list (its type registered): Yes is the first", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sl_world(env)
+    W.sellable(W.P.knife, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    -- The box's Buttons made a 0-based list that is not a Lua table, as a registered List<GUIButton> is (userdata).
+    local zero_based, list = nil, nil
+    local real_box = getmetatable(GUI.MessageBox).__call
+    getmetatable(GUI.MessageBox).__call = function(...)
+        local box = real_box(...)
+        zero_based = { [0] = box.Buttons[1], [1] = box.Buttons[2], }
+        list = setmetatable({}, { __index = function(_, i) return zero_based[i] end, })
+        box.Buttons = list
+        return box
+    end
+    local real_type = type
+    type = function(v) -- luacheck: ignore 121
+        if v == list then return "userdata" end
+        return real_type(v)
+    end
+    local ok, err = pcall(function() view.sell.confirm.OnClicked() end)
+    type = real_type -- luacheck: ignore 121
+    getmetatable(GUI.MessageBox).__call = real_box
+    check("SL29 Confirm ran", ok, tostring(err))
+    zero_based[0].OnClicked()
+    eq("SL29 Yes (Buttons[0]) sold", #W.sales, 1)
+end)
+
+run_test("SL30 the yes/no box: one closed by GUIMessageBox.CloseAll (still not Closed) does not block Confirm; one whose "
+    .. "Closed cannot be read is closed before a new one opens, never two", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sl_world(env)
+    W.sellable(W.P.knife, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    view.sell.confirm.OnClicked()
+    local first = env.message_boxes[#env.message_boxes]
+    env.close_all_boxes()
+    eq("SL30 CloseAll: the box is gone but not Closed", tostring(first.Closed) .. "/" .. #env.open_boxes, "false/0")
+    view.sell.confirm.OnClicked()
+    eq("SL30 Confirm opens a new box", #env.message_boxes .. "/" .. #env.open_boxes, "2/1")
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL30 its Yes sells", #W.sales, 1)
+    sl_settle(env, view)
+    -- Closed cannot be read.
+    W.sellable(W.P.knife, 0)
+    env.now = env.now + 10
+    sl_settle(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    view.sell.confirm.OnClicked()
+    local bad = env.message_boxes[#env.message_boxes]
+    rawset(bad, "Closed", nil)
+    setmetatable(bad, { __index = function(_, k)
+        if k == "Closed" then error("simulated Closed failure", 0) end
+        return nil
+    end, })
+    view.sell.confirm.OnClicked()
+    eq("SL30 Closed unreadable: one box open, the new one", #env.open_boxes .. "/" .. tostring(env.open_boxes[1] ~= bad),
+        "1/true")
+end)
+
+-- Two stores, each buying one item type only: the armory knives at 40 (sold first: stores go by identifier), the
+-- city store revolvers at 120. 3 knives and 2 revolvers, all in the cart, the Sell tab open.
+local function sl_two_stores(opts)
+    local env = new_env({ multiplayer = opts ~= nil and opts.multiplayer == true, })
+    env.load_mod()
+    local W = sl_world(env)
+    if env.is_mp then Game.ServerSettings = { AllowRemoteCampaignInteractions = true, } end
+    local armory = env.new_store_info("merchantarmory", 1000)
+    armory.DisplayName = RawLString("Armory")
+    armory._prices = { divingknife = 40, revolver = 0, }
+    env.add_store(armory)
+    W.info._prices = { divingknife = 0, }
+    W.armory = armory
+    W.knives, W.revolvers = {}, {}
+    for i = 1, 3 do W.knives[i] = W.sellable(W.P.knife, 0) end
+    for i = 1, 2 do W.revolvers[i] = W.sellable(W.P.revolver, 0) end
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_all")
+    sl_click(view, "revolver", 0, "qm_sell_all")
+    sl_settle(env, view)
+    return env, W, view
+end
+
+-- Makes W's SellItems mirror throw on its nth call (before the game sells anything).
+local function sl_fail_call(W, n)
+    local inner = W.w.cm_raw.SellItems
+    local calls = 0
+    W.w.cm_raw.SellItems = function(...)
+        calls = calls + 1
+        if calls == n then error("simulated failure on call " .. n, 0) end
+        return inner(...)
+    end
+end
+
+run_test("SL31 a sale that stops part way says what sold before the stop: the count and the money, then that it "
+    .. "stopped; the sold lines leave the cart; selling stays off", function()
+    local env, W, view = sl_two_stores()
+    local tablet = Quartermaster.tablet
+    sl_fail_call(W, 2)
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL31 the first store's part sold", W.sales[1].store .. ":" .. W.sales[1].items .. "/" .. W.armory.Balance,
+        "merchantarmory:divingknife:3/880")
+    eq("SL31 said: what sold, then the stop", env.messages[#env.messages].text,
+        "Sold 3 items for 120 mk, then the sale stopped. See the console (F3).")
+    eq("SL31 logged once", qm_count_logs(env, "Sell", "simulated failure on call 2"), 1)
+    local cart = tablet.get_sell().cart
+    eq("SL31 the sold line left the cart; the other kept", tostring(cart[sl_key("divingknife", 0)]) .. "/"
+        .. tostring(cart[sl_key("revolver", 0)]), "nil/2")
+    qm_frame(env)
+    eq("SL31 selling off", tostring(view.tab_buttons.sell.Enabled) .. "/" .. view.tab, "false/manifest")
+    -- A failure before anything sold: the plain message, the cart kept.
+    env, W, view = sl_two_stores()
+    tablet = Quartermaster.tablet
+    sl_fail_call(W, 1)
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL31 nothing sold: the plain message", env.messages[#env.messages].text, "The sale stopped. See the console (F3).")
+    eq("SL31 nothing sold: the cart kept", tostring(tablet.get_sell().cart[sl_key("divingknife", 0)]), "3")
+end)
+
+run_test("SL32 multiplayer: a sale whose copies did not all get their ID is unsteered: one campaign-state send for it, "
+    .. "then nothing more that frame (no crate put back, no further store); said and logged", function()
+    -- A fourth knife, not in the cart, and 2 knives in the store screen's crate for the armory: after the sale 1 is
+    -- still sellable, so 1 would be put back.
+    local function with_crate(env, W, view)
+        W.sellable(W.P.knife, 0)
+        W.w.modify_crate(W.w.cm_raw._sub_crate, "merchantarmory", W.P.knife, 2)
+        env.now = env.now + 10
+        sl_settle(env, view)
+    end
+    local env, W, view = sl_two_stores({ multiplayer = true, })
+    local function crate()
+        local pi = W.w.cm_raw.GetSubCrateItem("merchantarmory", W.P.knife)
+        return pi ~= nil and pi.Quantity or 0
+    end
+    with_crate(env, W, view)
+    env.fail_set_item_id = true
+    local sends = #env.all_sends
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL32 one store's SellItems only", #W.sales .. ":" .. W.sales[1].store, "1:merchantarmory")
+    eq("SL32 exactly one send", #env.all_sends - sends, 1)
+    eq("SL32 the crate not put back", crate(), 0)
+    eq("SL32 the console: unsteered, why", qm_count_logs(env, "went through unsteered", "not all marked"), 1)
+    eq("SL32 said: sent, then the stop", env.messages[#env.messages].text,
+        "Sale sent: 3 items for 120 mk, then the sale stopped. See the console (F3).")
+    qm_frame(env)
+    eq("SL32 selling off", view.tab_buttons.sell.Enabled, false)
+    -- Every copy marked (the normal path): steered, the crate put back and sent again, the second store sells.
+    env, W, view = sl_two_stores({ multiplayer = true, })
+    with_crate(env, W, view)
+    sends = #env.all_sends
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL32 marked: both stores, sends after each and the crate", #W.sales .. "/" .. (#env.all_sends - sends), "2/3")
+end)
+
+run_test("SL33 before SellItems the copies' order is tried on the records just read (no extra game call): one that "
+    .. "throws sells nothing for that store and says so", function()
+    local env, W, view = sl_two_stores()
+    local qm_core = Quartermaster.core
+    local real = qm_core.order_items_for_sale
+    local tried = nil
+    qm_core.order_items_for_sale = function(records, targets, choices)
+        if targets.revolver ~= nil then
+            local pids = {}
+            for _, rec in ipairs(records) do pids[#pids + 1] = rec.prefab_id end
+            tried = table.concat(pids, ",")
+            error("simulated ordering failure", 0)
+        end
+        return real(records, targets, choices)
+    end
+    -- One knife left out of the cart, so the city part's read still holds a knife.
+    sl_click(view, "divingknife", 0, "qm_sell_less")
+    sl_settle(env, view)
+    local reads = W.reads
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    qm_core.order_items_for_sale = real
+    eq("SL33 the armory sold, the city store nothing (no SellItems)", #W.sales .. ":" .. W.sales[1].store, "1:merchantarmory")
+    eq("SL33 no revolver sold", tostring(W.revolvers[1].Removed) .. "/" .. tostring(W.revolvers[2].Removed) .. "/"
+        .. W.info.Balance, "false/false/10000")
+    eq("SL33 logged once, why", qm_count_logs(env, "Sell", "could not be put in the order picked",
+        "simulated ordering failure"), 1)
+    eq("SL33 said", env.messages[#env.messages].text,
+        "Sold 2 items for 80 mk, then the sale stopped. See the console (F3).")
+    -- Reads: one before each store's part, one inside the armory's SellItems; none for the dry run.
+    eq("SL33 no extra list call", W.reads - reads, 3)
+    eq("SL33 the dry run had the city part's copies only", tried, "revolver,revolver")
+end)
+
+run_test("SL34 multiplayer: a crate put-back that fails part way still sends the campaign state for what it put back",
+    function()
+    local env = new_env({ multiplayer = true, })
+    env.load_mod()
+    local W = sl_world(env)
+    Game.ServerSettings = { AllowRemoteCampaignInteractions = true, }
+    for _ = 1, 3 do W.sellable(W.P.knife, 0) end
+    for _ = 1, 3 do W.sellable(W.P.wire, 0) end
+    W.w.modify_crate(W.w.cm_raw._sub_crate, "merchantcity", W.P.knife, 2)
+    W.w.modify_crate(W.w.cm_raw._sub_crate, "merchantcity", W.P.wire, 2)
+    local real = W.w.cm_raw.ModifyItemQuantityInSubSellCrate
+    local calls = 0
+    W.w.cm_raw.ModifyItemQuantityInSubSellCrate = function(...)
+        calls = calls + 1
+        if calls == 2 then error("simulated crate failure", 0) end
+        return real(...)
+    end
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_click(view, "wire", 0, "qm_sell_more")
+    sl_settle(env, view)
+    local sends = #env.all_sends
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL34 the put-back failed part way", calls .. "/" .. qm_count_logs(env, "Sell.crate", "simulated crate failure"),
+        "2/1")
+    eq("SL34 sent after the sale and after the part put back", #env.all_sends - sends, 2)
+    eq("SL34 the sale kept", env.messages[#env.messages].text, "Sale sent: 2 items for 60 mk. The server confirms it.")
+end)
+
+run_test("SL35 multiplayer: a sale that went through unsteered is still sent, once", function()
+    local env = new_env({ multiplayer = true, })
+    env.load_mod()
+    local W = sl_world(env)
+    Game.ServerSettings = { AllowRemoteCampaignInteractions = true, }
+    for _ = 1, 3 do W.sellable(W.P.knife, 0) end
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    env.patches["Barotrauma.CargoManager.SellItems.Before"] = nil
+    local sends = #env.all_sends
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL35 sold unsteered, sent once", #W.sales .. "/" .. (#env.all_sends - sends), "1/1")
+    eq("SL35 said", env.messages[#env.messages].text,
+        "Sale sent: 1 items for 50 mk, then the sale stopped. See the console (F3).")
+end)
+
+run_test("SL36 two stores at equal prices: everything to the store listed first (by identifier) while it can pay",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sl_world(env)
+    local armory = env.new_store_info("merchantarmory", 1000)
+    armory.DisplayName = RawLString("Armory")
+    env.add_store(armory)
+    for _ = 1, 3 do W.sellable(W.P.knife, 0) end
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_all")
+    sl_settle(env, view)
+    eq("SL36 shown: the first store", sl_line_text(view, "divingknife", 0), "Normal|3|50 mk|Armory|3|150 mk")
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL36 sold there", #W.sales .. ":" .. W.sales[1].store .. ":" .. W.sales[1].items, "1:merchantarmory:divingknife:3")
+end)
+
+run_test("SL37 a new read with fewer copies cuts the cart to them; a line gone leaves it", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sl_world(env)
+    local k1 = W.sellable(W.P.knife, 0)
+    for _ = 2, 3 do W.sellable(W.P.knife, 0) end
+    local r = W.sellable(W.P.revolver, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_all")
+    sl_click(view, "revolver", 0, "qm_sell_all")
+    sl_settle(env, view)
+    k1.Removed, r.Removed = true, true
+    env.now = env.now + 10
+    sl_settle(env, view)
+    local cart = tablet.get_sell().cart
+    eq("SL37 cut to 2; the revolver's line gone", tostring(cart[sl_key("divingknife", 0)]) .. "/"
+        .. tostring(cart[sl_key("revolver", 0)]), "2/nil")
+    eq("SL37 the footer", sl_footer(view), "Cart: 2 items, 100 mk")
+end)
+
+run_test("SL38 a Confirm that sells nothing (the copies gone at Yes) keeps the cart and says nothing was sold", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sl_world(env)
+    local k1, k2 = W.sellable(W.P.knife, 0), W.sellable(W.P.knife, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_all")
+    sl_settle(env, view)
+    view.sell.confirm.OnClicked()
+    k1.Removed, k2.Removed = true, true
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    eq("SL38 nothing sold, said", #W.sales .. "/" .. env.messages[#env.messages].text, "0/Nothing was sold.")
+    eq("SL38 the cart kept", tostring(tablet.get_sell().cart[sl_key("divingknife", 0)]), "2")
+end)
+
+run_test("SL40 a list that reaches Lua as a table (MoonSharp's IList conversion) is read where it is, over frames",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sl_world(env)
+    for i = 1, 250 do W.sellable(i % 2 == 0 and W.P.knife or W.P.wire, 0) end
+    local real = W.w.cm_raw.GetSellableItemsFromSub
+    local tables = 0
+    W.w.cm_raw.GetSellableItemsFromSub = function()
+        local list = {}
+        for item in Quartermaster.shared.iter_clr(real()) do list[#list + 1] = item end
+        tables = tables + 1
+        return list
+    end
+    qm_think(env)
+    local view = sl_view(W)
+    local frames = sl_open(env, view)
+    check("SL40 a table list", tables >= 1)
+    check("SL40 over frames", frames > 250 / tablet.sell.ITEMS_PER_FRAME, tostring(frames))
+    local s = tablet.get_sell()
+    eq("SL40 every copy read", s.result.lines[sl_key("divingknife", 0)].count .. "/"
+        .. s.result.lines[sl_key("wire", 0)].count, "125/125")
+end)
+
+run_test("SL39 a switch missing or whose lookup throws has its default (QuickSell and SellNeedsMerchant off), said "
+    .. "once with the lookup's error; StoreQualityLines the same (on)", function()
+    local env = new_env({ multiplayer = false, })
+    env.settings.QuickSell = nil
+    local real_try = ConfigService.TryGetConfig
+    ConfigService.TryGetConfig = function(kind, package, name)
+        if name == "SellNeedsMerchant" or name == "StoreQualityLines" then error("config store broken", 0) end
+        return real_try(kind, package, name)
+    end
+    env.load_mod()
+    eq("SL39 missing: said, off", qm_count_logs(env, "setting not found: QuickSell; treated as off."), 1)
+    eq("SL39 lookup throws: said with its error, off", qm_count_logs(env,
+        "reading the setting SellNeedsMerchant failed (config store broken); treated as off."), 1)
+    eq("SL39 the store's switch: said with its error, on", qm_count_logs(env,
+        "reading the setting StoreQualityLines failed (config store broken); treated as on."), 1)
+    eq("SL39 not called missing", qm_count_logs(env, "setting not found: SellNeedsMerchant"), 0)
+    local W = sl_world(env)
+    W.sellable(W.P.knife, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    eq("SL39 no merchant needed: the tab live", view.tab, "sell")
+    eq("SL39 no quick buttons", sl_line(view, "divingknife", 0).FindChild("qm_sell_one", false), nil)
+    -- StoreQualityLines missing: on, said.
+    env = new_env({ multiplayer = false, })
+    env.settings.StoreQualityLines = nil
+    env.load_mod()
+    eq("SL39 the store's switch missing: on, said", qm_count_logs(env, "setting not found: StoreQualityLines; treated as "
+        .. "on."), 1)
+    eq("SL39 the store on", Quartermaster.store.is_active(), true)
 end)
 
 -- The window: the tablet's art, the Sell rows' icons, closing from the Item Finder tab and with Escape -----------

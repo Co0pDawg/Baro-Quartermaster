@@ -4,7 +4,7 @@
 -- frames) and the sale itself (sell), which goes through CargoManager.SellItems as the store screen's does
 -- (Store.cs:2492-2536), its copies steered by store.lua (store.sell_steered). Client-side only. Loaded by tablet.lua via
 -- dofile.
--- luacheck: read globals Quartermaster LuaUserData Character Game TextManager
+-- luacheck: read globals Quartermaster LuaUserData Character Game TextManager Submarine
 
 local SBQ = Quartermaster
 local core = SBQ.core
@@ -13,11 +13,21 @@ local iter_clr = shared.iter_clr
 
 local M = {}
 
--- Seconds between reads of the sellable items while the Sell tab is shown.
+-- Seconds between reads of the sellable items while the Sell tab is shown, at least; and the share of that time the
+-- game's list call may take: the next read starts no sooner than LIST_SHARE times the last list call's duration after
+-- the last read (50: the call takes about 2% of the time at most).
 M.READ_INTERVAL = 2.0
--- Items one frame turns into records at most, and store prices one frame asks the game for at most.
+M.LIST_SHARE = 50
+-- A list call slower than this (seconds) is said once per load in the console.
+M.SLOW_LIST = 0.010
+-- Items one frame turns into records at most, and store prices one frame asks the game for at most; and the mod's own
+-- time one frame's read may take (seconds, on M.clock): a frame stops once it has passed, after one item or price at
+-- least.
 M.ITEMS_PER_FRAME = 100
 M.PRICES_PER_FRAME = 60
+M.READ_BUDGET = 0.002
+-- The mod's clock for the read's budget and the list call's time: MoonSharp's os.clock reads DateTime.UtcNow.
+M.clock = os.clock
 -- The types a sale reaches beyond store.lua's (CampaignMode, CargoManager, StoreInfo, PurchasedItem): the loaded level
 -- (Level.IsLoadedFriendlyOutpost), the map and its location (CampaignMode.Map, Map.CurrentLocation, Location.Stores),
 -- the item type (ItemPrefab, for PurchasedItem's constructor), the multiplayer campaign's interaction check and the
@@ -288,12 +298,33 @@ local function remote_allowed()
     return ok and value == true
 end
 
+-- Whether the crew's sub (Submarine.MainSub, Submarine.cs:151, LuaCs's Submarine static) is docked to the level's
+-- outpost, directly or through docked craft: the level's start or end outpost (Level.Loaded, Level.cs:410;
+-- StartOutpost and EndOutpost, Level.cs:488-490) is among the subs joined to it by docking ports
+-- (Submarine.GetConnectedSubs, Submarine.cs:1436-1458: the sub and every sub docked to it, directly or through others,
+-- refreshed each frame by Submarine.Update, :2182-2184). Subs are matched by their entity ID (Entity.ID, Entity.cs:35).
+-- Where the player stands does not matter.
+local function docked_to_outpost()
+    local loaded = Level.Loaded
+    local main = Submarine ~= nil and Submarine.MainSub or nil
+    if loaded == nil or main == nil then return false end
+    local outposts = {}
+    local start, finish = loaded.StartOutpost, loaded.EndOutpost
+    if start ~= nil then outposts[start.ID] = true end
+    if finish ~= nil then outposts[finish.ID] = true end
+    if next(outposts) == nil then return false end
+    for sub in iter_clr(main.GetConnectedSubs()) do
+        if sub ~= nil and outposts[sub.ID] then return true end
+    end
+    return false
+end
+
 -- Whether a sale may be made now, and where. needs_merchant: the SellNeedsMerchant switch. Returns a state and, when
 -- it is "ok", the context { campaign, cm, location, stores = array of StoreInfo it may sell to, merchant_store (that
 -- store's id, when the merchant rule applies), multiplayer }. States: "unavailable" (selling off: a failed install,
--- the store feature not installed, or an error during a sale), "campaign" (not in a campaign), "outpost" (not at a
--- friendly outpost with a store), "permission" (a multiplayer client who may not sell the sub's items), "merchant" (no
--- merchant in reach while the merchant rule applies).
+-- the store feature not installed, or an error during a sale), "campaign" (not in a campaign), "outpost" (not docked
+-- at a friendly outpost with a store: docked_to_outpost), "permission" (a multiplayer client who may not sell the sub's
+-- items), "merchant" (no merchant in reach while the merchant rule applies).
 -- Multiplayer: the server refuses a sale unless a merchant is within 250 units or it allows remote campaign
 -- interactions (server_MultiPlayerCampaign.cs:1075, :1798-1816; the client's own copy of that check is
 -- MultiPlayerCampaign.HasCampaignInteractionAvailable, MultiPlayerCampaign.cs:1168-1187), and unless the player may
@@ -303,7 +334,7 @@ function M.status(needs_merchant)
     if not available or SBQ.store == nil or SBQ.store.is_active() ~= true then return "unavailable", nil end
     local campaign = campaign_of()
     if campaign == nil then return "campaign", nil end
-    if Level.IsLoadedFriendlyOutpost ~= true then return "outpost", nil end
+    if Level.IsLoadedFriendlyOutpost ~= true or not docked_to_outpost() then return "outpost", nil end
     local location = campaign.Map ~= nil and campaign.Map.CurrentLocation or nil
     if location == nil then return "outpost", nil end
     local stores = stores_of(location)
@@ -350,40 +381,56 @@ end
 -- { name, icon, categories } for the list, read once per type.
 function M.new_read(ctx, describe)
     return { ctx = ctx, describe = describe, phase = "list", items = nil, next = 1, groups = {}, by_pid = {},
-        skipped = 0, pairs = nil, prices = {}, stores = {}, }
+        skipped = 0, pairs = nil, prices = {}, stores = {}, list_time = nil, count = 0, }
 end
 
-local function add_record(read, rec)
-    local pid = rec.prefab_id
+local function add_record(read, item, pid, variant, label)
     local group = read.by_pid[pid]
     if group == nil then
-        local prefab = rec.item.Prefab
-        local shown = read.describe(rec.item, pid)
+        local prefab = item.Prefab
+        local shown = read.describe(item, pid)
         group = { pid = pid, prefab = prefab, name = shown.name, lower_name = shown.name:lower(), icon = shown.icon,
             categories = shown.categories, total = 0, count_by_variant = {}, labels = {}, }
         read.by_pid[pid] = group
         read.groups[#read.groups + 1] = group
     end
-    local v = rec.variant
-    group.count_by_variant[v] = (group.count_by_variant[v] or 0) + 1
-    if rec.variant_label ~= nil then group.labels[v] = rec.variant_label end
+    group.count_by_variant[variant] = (group.count_by_variant[variant] or 0) + 1
+    if label ~= nil then group.labels[variant] = label end
     group.total = group.total + 1
 end
 
--- One frame of a read: the game's list (one call), then at most ITEMS_PER_FRAME items turned into records, then at
--- most PRICES_PER_FRAME prices (StoreInfo.GetAdjustedItemSellPrice, Location.cs:547-579: the game's own sell price; 0
+-- One item of a read: its type and variant (store.item_variant, the store's lines' split) counted, or the item skipped
+-- and counted when it throws.
+local function read_item(read, store, item)
+    read.count = read.count + 1
+    local ok, pid, variant, label = pcall(store.item_variant, item)
+    if not ok then
+        read.skipped = read.skipped + 1
+        try("Sell.record", function() error(pid, 0) end)
+    elseif pid ~= nil then
+        add_record(read, item, pid, variant, label)
+    end
+end
+
+-- One frame of a read: the game's list (one call, its duration kept in read.list_time on M.clock), then items turned
+-- into records, then prices (StoreInfo.GetAdjustedItemSellPrice, Location.cs:547-579: the game's own sell price; 0
 -- when the store has no price for the item, Location.cs:549-556, so that store does not buy it), then the result.
+-- A frame reads at most items_budget items (ITEMS_PER_FRAME) or prices_budget prices (PRICES_PER_FRAME), and stops
+-- once M.clock reaches deadline (nil: no time limit), after one item or price at least.
 -- Returns true once read.result is set ({ groups (by name, each with variants in pick order: { key, variant, label,
 -- count }), by_pid, lines = { [key] = line }, order (every line in list order), stores (array of { id, info, name,
 -- balance }), prices = { [pid] = { [store id] = price } }, skipped }). An item that throws is skipped and counted;
 -- anything else that throws raises.
-function M.read_step(read, items_budget, prices_budget)
+function M.read_step(read, items_budget, prices_budget, deadline)
     local store = SBQ.store
+    local clock = M.clock
     if read.phase == "list" then
         -- The list the call builds for this read (CargoManager.cs:740, ToList) reaches Lua as a table (MoonSharp's
         -- IList conversion, ClrToScriptConversions.ObjectToDynValue): read where it is. An enumerator (a function) is
-        -- pulled a budget a frame; anything else is copied once.
+        -- pulled as the items are read; anything else is copied once.
+        local started = clock()
         local list = read.ctx.cm.GetSellableItemsFromSub()
+        read.list_time = clock() - started
         if type(list) == "table" then
             read.items = list
         elseif type(list) == "function" then
@@ -399,29 +446,28 @@ function M.read_step(read, items_budget, prices_budget)
     end
     if read.phase == "records" then
         local items = read.items
-        local budget = items_budget or M.ITEMS_PER_FRAME
-        while read.pull ~= nil and #items < read.next + budget - 1 do
-            local item = read.pull()
-            if item == nil then
-                read.pull = nil
-            else
-                items[#items + 1] = item
-            end
-        end
-        local last = math.min(#items, read.next + budget - 1)
-        for i = read.next, last do
-            local item = items[i]
-            if item ~= nil then
-                local ok, rec = pcall(store.item_record, item)
-                if not ok then
-                    read.skipped = read.skipped + 1
-                    try("Sell.record", function() error(rec, 0) end)
-                elseif rec ~= nil then
-                    add_record(read, rec)
+        local n = #items
+        local last = read.next + (items_budget or M.ITEMS_PER_FRAME) - 1
+        local i = read.next
+        while i <= last do
+            local item
+            if i <= n then
+                item = items[i]
+            elseif read.pull ~= nil then
+                item = read.pull()
+                if item == nil then
+                    read.pull = nil
+                    break
                 end
+                items[i], n = item, i
+            else
+                break
             end
+            if item ~= nil then read_item(read, store, item) end
+            i = i + 1
+            if deadline ~= nil and clock() >= deadline then break end
         end
-        read.next = last + 1
+        read.next = i
         if read.pull ~= nil or read.next <= #items then return false end
         read.items = nil
         read.pairs = {}
@@ -435,7 +481,8 @@ function M.read_step(read, items_budget, prices_budget)
     if read.phase == "prices" then
         local pairs_list = read.pairs
         local last = math.min(#pairs_list, read.next + (prices_budget or M.PRICES_PER_FRAME) - 1)
-        for i = read.next, last do
+        local i = read.next
+        while i <= last do
             local p = pairs_list[i]
             local price = tonumber(p.store.info.GetAdjustedItemSellPrice(p.group.prefab)) or 0
             local by_store = read.prices[p.group.pid]
@@ -444,8 +491,10 @@ function M.read_step(read, items_budget, prices_budget)
                 read.prices[p.group.pid] = by_store
             end
             if price > 0 then by_store[p.store.id] = price end
+            i = i + 1
+            if deadline ~= nil and clock() >= deadline then break end
         end
-        read.next = last + 1
+        read.next = i
         if read.next <= #pairs_list then return false end
         read.pairs = nil
     end
@@ -485,9 +534,9 @@ end
 
 -- What the game would sell now of the item types in pids ({ [pid] = true }): { [pid] = { [variant] = n } } from one
 -- call of CargoManager.GetSellableItemsFromSub, with the same variant split as the store's lines (store.item_record),
--- and each type's ItemPrefab.
+-- each type's ItemPrefab, and the records read (for the order's dry run before SellItems).
 local function count_now(cm, pids)
-    local counts, prefabs = {}, {}
+    local counts, prefabs, records = {}, {}, {}
     for item in iter_clr(cm.GetSellableItemsFromSub()) do
         local prefab = item ~= nil and item.Prefab or nil
         local pid = prefab ~= nil and tostring(prefab.Identifier) or nil
@@ -501,10 +550,11 @@ local function count_now(cm, pids)
                 end
                 by_variant[rec.variant] = (by_variant[rec.variant] or 0) + 1
                 prefabs[pid] = prefab
+                records[#records + 1] = rec
             end
         end
     end
-    return counts, prefabs
+    return counts, prefabs, records
 end
 
 -- How many of an item type the store screen's sub sell crate holds for a store (CargoManager.GetSubCrateItem,
@@ -517,14 +567,14 @@ end
 -- SellItems also takes each quantity it sells off the store screen's sub sell crate (CargoManager.cs:347-357), though
 -- a sale from the tablet never came from it: what the player had put in that crate (before: { [pid] = qty }) is put
 -- back, up to the copies still sellable, with the game's own crate call (ModifyItemQuantityInSubSellCrate,
--- CargoManager.cs:562-585), so the store screen sells what it would have. Returns whether it put anything back.
-local function restore_crate(cm, info, prefabs, pids, before)
+-- CargoManager.cs:562-585), so the store screen sells what it would have. put.any is set before the first crate call,
+-- so a put-back that throws part way still says it changed the crate.
+local function restore_crate(cm, info, prefabs, pids, before, put)
     local any = false
     for _, q in pairs(before) do
         if q > 0 then any = true end
     end
-    if not any then return false end
-    local restored = false
+    if not any then return end
     local left = count_now(cm, pids)
     for pid, q in pairs(before) do
         if q > 0 then
@@ -533,12 +583,74 @@ local function restore_crate(cm, info, prefabs, pids, before)
             local want = math.min(q, remaining)
             local now = crate_quantity(cm, info, prefabs[pid])
             if want > now then
+                put.any = true
                 cm.ModifyItemQuantityInSubSellCrate(info.Identifier, prefabs[pid], want - now)
-                restored = true
             end
         end
     end
-    return restored
+end
+
+-- One store's part of a sale (s: its entry; parts, kept: store_part's), sold now through store.sell_steered, its
+-- count, money and lines added to summary. Before SellItems the order the store's patch will give the copies
+-- (core.order_items_for_sale, as store.lua's handle_get_sellable_after runs it inside SellItems) is tried on the
+-- copies just read of this part's item types (records; no extra game call): one that throws raises before the game
+-- sells anything. An error after SellItems sold something raises once that is counted; in multiplayer such a sale is
+-- sent once first.
+local function sell_part(cm, s, parts, kept, prefabs, pids, records, balance, summary)
+    local items, choices, targets = {}, {}, {}
+    for _, pid in ipairs(kept) do
+        items[#items + 1] = PurchasedItem.__new(prefabs[pid], parts[pid].qty)
+        choices[pid] = parts[pid].choice
+        targets[pid] = parts[pid].qty
+    end
+    local part_records = {}
+    for _, rec in ipairs(records) do
+        if targets[rec.prefab_id] ~= nil then part_records[#part_records + 1] = rec end
+    end
+    local ok_order, why = pcall(core.order_items_for_sale, part_records, targets, choices)
+    if not ok_order then
+        error("the copies could not be put in the order picked (" .. (tostring(why):match("^[^\r\n]*") or "")
+            .. "), so " .. s.id .. " sold nothing", 0)
+    end
+    local crate_before = {}
+    for _, pid in ipairs(kept) do crate_before[pid] = crate_quantity(cm, s.info, prefabs[pid]) end
+    local sold_before = count_of(cm.GetSoldItems(s.info.Identifier, false))
+    local ok, err = SBQ.store.sell_steered(cm, s.info.Identifier, items, choices)
+    local function count_sold()
+        local sold = count_of(cm.GetSoldItems(s.info.Identifier, false)) - sold_before
+        if sold <= 0 then return 0 end
+        summary.count = summary.count + sold
+        summary.money = summary.money + (balance - (tonumber(s.info.Balance) or 0))
+        for _, pid in ipairs(kept) do
+            for v, n in pairs(parts[pid].choice) do
+                local key = M.line_key(pid, v)
+                summary.sold[key] = (summary.sold[key] or 0) + n
+            end
+        end
+        return sold
+    end
+    if not ok then
+        -- A sale the game made anyway (it ran unsteered, or its copies were not all marked for the server) is sent
+        -- once in multiplayer, so the server learns of it; then the error stops everything else: nothing more is sent
+        -- or sold (no crate put back, no further store).
+        local ok_count, sold = pcall(count_sold)
+        if ok_count and sold > 0 and summary.multiplayer then
+            pcall(function() Game.Client.SendCampaignState() end)
+        end
+        error(err, 0)
+    end
+    -- Sent at once, as the store screen does (Store.cs:2535-2536).
+    if summary.multiplayer then Game.Client.SendCampaignState() end
+    count_sold()
+    -- Then the store screen's crate put back. The server takes each client's sub crate as sent
+    -- (server_MultiPlayerCampaign.cs:1208-1222; its SellItems never touches the crate, server_CargoManager.cs:140-180)
+    -- and sends it back to every client (MultiPlayerCampaign.cs:735-743), so a crate put back after the send is sent
+    -- again, as the store screen sends each crate change (Store.cs:2359), whenever anything was put back, a put-back
+    -- that failed part way included. A failure here is logged once and leaves the sale as made.
+    local put = { any = false, }
+    local ok_crate, err_crate = pcall(restore_crate, cm, s.info, prefabs, pids, crate_before, put)
+    if put.any and summary.multiplayer then try("Sell.crate", function() Game.Client.SendCampaignState() end) end
+    if not ok_crate then try("Sell.crate", function() error(err_crate, 0) end) end
 end
 
 -- Sells the cart ({ [line key] = qty }) of a read's result (order: its lines, in order) now. Right before each store's
@@ -546,86 +658,55 @@ end
 -- store's cash (CargoManager.SellItems charges the quantity asked even when it finds fewer copies,
 -- CargoManager.cs:308-342, and skips a whole entry the store cannot pay for, :309-312); one PurchasedItem per item type
 -- and store (SellItems takes each entry's copies from the same list, so two entries of one type would sell the same
--- copies twice). Then SellItems on the sub tab through store.sell_steered, and in multiplayer the campaign state is sent
--- at once (Store.cs:2535-2536). needs_merchant: the SellNeedsMerchant switch. Returns { count (items the game recorded
--- as sold), money (what the stores paid: their Balance before less after), multiplayer, state (status's when it was not
--- "ok") }; an error raises after logging nothing (the caller logs it once and sells nothing more).
+-- copies twice). Then SellItems on the sub tab through store.sell_steered (sell_part), and in multiplayer the campaign
+-- state is sent at once (Store.cs:2535-2536). needs_merchant: the SellNeedsMerchant switch. Returns { count (items the
+-- game recorded as sold), money (what the stores paid: their Balance before less after), sold ({ [line key] = qty }
+-- asked of the stores that sold), multiplayer, state (status's when it was not "ok"), error (why the sale stopped part
+-- way, nil when it did not; what sold before is in the rest) }; status raising raises (nothing sold). The caller logs
+-- an error once and sells nothing more.
 function M.sell(order, cart, needs_merchant)
     local state, ctx = M.status(needs_merchant)
-    local summary = { count = 0, money = 0, multiplayer = Game.IsMultiplayer == true, state = state, }
+    local summary = { count = 0, money = 0, sold = {}, multiplayer = Game.IsMultiplayer == true, state = state,
+        error = nil, }
     if state ~= "ok" then return summary end
-    local cm = ctx.cm
-    local pids, variants = {}, {}
-    for _, line in ipairs(order) do
-        local qty = cart[line.key]
-        if type(qty) == "number" and qty > 0 then
-            pids[line.pid] = true
-            variants[line.key] = line.variant
-        end
-    end
-    if next(pids) == nil then return summary end
-    local counts, prefabs = count_now(cm, pids)
-    local lines = M.clamp_lines(order, cart, counts)
-    local stores = {}
-    for _, info in ipairs(ctx.stores) do
-        local entry = store_entry(info)
-        entry.prices = {}
-        for pid in pairs(pids) do
-            local prefab = prefabs[pid]
-            if prefab ~= nil then
-                local price = tonumber(info.GetAdjustedItemSellPrice(prefab)) or 0
-                if price > 0 then entry.prices[pid] = price end
+    local ok, err = pcall(function()
+        local cm = ctx.cm
+        local pids, variants = {}, {}
+        for _, line in ipairs(order) do
+            local qty = cart[line.key]
+            if type(qty) == "number" and qty > 0 then
+                pids[line.pid] = true
+                variants[line.key] = line.variant
             end
         end
-        stores[#stores + 1] = entry
-    end
-    local plan = M.allocate(lines, stores)
-    local by_id = {}
-    for _, s in ipairs(stores) do by_id[s.id] = s end
-    for n, store_id in ipairs(plan.store_order) do
-        local s = by_id[store_id]
-        if n > 1 then counts, prefabs = count_now(cm, pids) end
-        local balance = tonumber(s.info.Balance) or 0
-        local parts, kept = M.store_part(plan.by_store[store_id], variants, counts, s.prices, balance)
-        if #kept > 0 then
-            local items, choices = {}, {}
-            for _, pid in ipairs(kept) do
-                items[#items + 1] = PurchasedItem.__new(prefabs[pid], parts[pid].qty)
-                choices[pid] = parts[pid].choice
-            end
-            local crate_before = {}
-            for _, pid in ipairs(kept) do crate_before[pid] = crate_quantity(cm, s.info, prefabs[pid]) end
-            local sold_before = count_of(cm.GetSoldItems(s.info.Identifier, false))
-            local ok, err = SBQ.store.sell_steered(cm, s.info.Identifier, items, choices)
-            if not ok then
-                -- A sale the game made anyway (it ran unsteered) is still sent in multiplayer, so the server and the
-                -- client agree on it; then the error stops everything else.
-                if summary.multiplayer then
-                    pcall(function()
-                        if count_of(cm.GetSoldItems(s.info.Identifier, false)) > sold_before then
-                            Game.Client.SendCampaignState()
-                        end
-                    end)
+        if next(pids) == nil then return end
+        local counts, prefabs, records = count_now(cm, pids)
+        local lines = M.clamp_lines(order, cart, counts)
+        local stores = {}
+        for _, info in ipairs(ctx.stores) do
+            local entry = store_entry(info)
+            entry.prices = {}
+            for pid in pairs(pids) do
+                local prefab = prefabs[pid]
+                if prefab ~= nil then
+                    local price = tonumber(info.GetAdjustedItemSellPrice(prefab)) or 0
+                    if price > 0 then entry.prices[pid] = price end
                 end
-                error(err, 0)
             end
-            -- Sent at once, as the store screen does (Store.cs:2535-2536).
-            if summary.multiplayer then Game.Client.SendCampaignState() end
-            summary.count = summary.count + (count_of(cm.GetSoldItems(s.info.Identifier, false)) - sold_before)
-            summary.money = summary.money + (balance - (tonumber(s.info.Balance) or 0))
-            -- Then the store screen's crate put back. The server takes each client's sub crate as sent
-            -- (server_MultiPlayerCampaign.cs:1208-1222; its SellItems never touches the crate, server_CargoManager.cs:
-            -- 140-180) and sends it back to every client (MultiPlayerCampaign.cs:735-743), so a crate put back after
-            -- the send is sent again, as the store screen sends each crate change (Store.cs:2359). A failure here is
-            -- logged once and leaves the sale as made.
-            local ok_crate, err_crate = pcall(function()
-                if restore_crate(cm, s.info, prefabs, pids, crate_before) and summary.multiplayer then
-                    Game.Client.SendCampaignState()
-                end
-            end)
-            if not ok_crate then try("Sell.crate", function() error(err_crate, 0) end) end
+            stores[#stores + 1] = entry
         end
-    end
+        local plan = M.allocate(lines, stores)
+        local by_id = {}
+        for _, s in ipairs(stores) do by_id[s.id] = s end
+        for n, store_id in ipairs(plan.store_order) do
+            local s = by_id[store_id]
+            if n > 1 then counts, prefabs, records = count_now(cm, pids) end
+            local balance = tonumber(s.info.Balance) or 0
+            local parts, kept = M.store_part(plan.by_store[store_id], variants, counts, s.prices, balance)
+            if #kept > 0 then sell_part(cm, s, parts, kept, prefabs, pids, records, balance, summary) end
+        end
+    end)
+    if not ok then summary.error = err end
     return summary
 end
 

@@ -1042,6 +1042,11 @@ local function find_lines_setting()
         return ConfigService.TryGetConfig(SettingBase.Boolean, SBQ.Package, M.LINES_SETTING)
     end)
     if ok and found == true and setting ~= nil then return setting end
+    if not ok then
+        SBQ.log("reading the setting " .. M.LINES_SETTING .. " failed (" .. (tostring(found):match("^[^\r\n]*") or "")
+            .. "); treated as on.")
+        return nil
+    end
     SBQ.log("setting not found: " .. M.LINES_SETTING .. "; treated as on.")
     return nil
 end
@@ -1089,6 +1094,7 @@ local function new_sale(instance, ptable)
         ordered = false, -- its copies were put in the chosen order (handle_get_sellable_after)
         is_mp = is_mp,
         is_mp_sub = is_mp_sub,
+        assigned_all = false, -- a multiplayer sub sale's every new entry got its ID (apply_mp_sub_assignments)
         choices = nil, -- a tablet sale's own choices; else the store screen's are read
         steered = false,
     }
@@ -1241,12 +1247,14 @@ local function apply_mp_sub_assignments(cm, sale, active_recent)
         active_recent
     )
 
+    local assigned = {}
     for _, entry in ipairs(assignments) do
         local si = entry.sold_item
         local se = entry.sold_entity
         if (si.ID or 0) == 0 and se.Item == nil then
             local ok_id, err_id = pcall(function() si.SetItemId(entry.id) end)
             if ok_id then
+                assigned[si] = true
                 -- M1: the server pays every non-Removed entry with an ID on every campaign send, so this
                 -- entry is marked Removed once it has been sent (on_send_campaign_state_after).
                 pending_removed[#pending_removed + 1] = si
@@ -1259,6 +1267,13 @@ local function apply_mp_sub_assignments(cm, sale, active_recent)
             end
         end
     end
+    -- Whether every new entry got its ID: one left at 0 is paid again on every later campaign send
+    -- (server_CargoManager.cs:133, :160-175), so a tablet sale that leaves one stops after its one send.
+    local all = true
+    for _, nsi in ipairs(new_sold_items) do
+        if nsi.id == 0 and not assigned[nsi.ref] then all = false end
+    end
+    sale.assigned_all = all
 end
 
 local function record_mp_sent_ids(cm, sale, now)
@@ -1549,12 +1564,23 @@ function M.item_record(item)
     return read_item_record(item, false)
 end
 
+-- An item's type and variant as item_record splits them (its prefab_id, variant and variant_label), read without
+-- building a record or reading its condition: nil for a removed item or one with no prefab; an item that throws raises.
+function M.item_variant(item)
+    if item.Removed == true then return nil end
+    local pid = prefab_id_of(item.Prefab)
+    if pid == nil then return nil end
+    local variant, label = read_variant(item, pid)
+    return pid, variant, label
+end
+
 -- Calls cm.SellItems(store_id_obj, items, StoreTab.SellSub) with its copies steered by choices ({ [prefab_id] = {
 -- [variant] = count } }) instead of the store screen's choices, which it neither reads nor changes, whatever the
 -- StoreQualityLines switch says. The steering is cleared again before this returns, an error included. Returns true,
 -- or false and why: the store not installed (nothing called), the call throws, the SellItems patch could not set the
 -- sale up (it stopped the call: nothing sold), or the sale went through unsteered (the patch did not run for it, or
--- its copies were not put in the chosen order: said in the console, as the copies sold may not be the ones picked).
+-- its copies were not put in the chosen order, or in multiplayer not all of them got their ID for the server: said in
+-- the console, as the copies sold may not be the ones picked).
 function M.sell_steered(cm, store_id_obj, items, choices)
     if not active or StoreTab == nil then return false, "store not installed" end
     local s = { store_id = tostring(store_id_obj), choices = choices, ran = false, reason = nil, sale = nil, }
@@ -1571,6 +1597,8 @@ function M.sell_steered(cm, store_id_obj, items, choices)
         why = "the store's SellItems patch did not run"
     elseif s.sale == nil or s.sale.ordered ~= true then
         why = "its copies were not put in the order picked"
+    elseif s.sale.is_mp_sub and s.sale.assigned_all ~= true then
+        why = "its copies were not all marked for the server"
     end
     if why ~= nil then
         SBQ.log("a sale from the tablet went through unsteered (" .. why .. "): the copies sold may not be the qualities "

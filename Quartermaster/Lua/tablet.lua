@@ -1,13 +1,14 @@
 -- Quartermaster Tablet window. The tablet item (Items/quartermastertablet.xml) carries an ItemComponent with
--- drawhudwhenequipped and its own GuiFrame (style ItemUI), like the Logbook's Terminal: the game itself shows
--- that frame while the tablet is in a hand slot (CharacterHUD.AddToGUIUpdateList) and gives it the native drag
--- handle. This file fills the frame and keeps it current. The tablet is also an item finder (a MiniMap with a frame
--- of the same size and place): the window has two tabs, Manifest and Item Finder, and shows one frame while it hides
--- the other. The hotkey (mod settings, on by default) opens the same window without holding the tablet, in a frame
--- of the same style, while a tablet is aboard (or without one, as a setting allows); that tablet's finder is the
--- window's. Each row ends with a Locate button that runs the game's Item Finder search for its item type
--- (locate.lua), on the window's own finder first. Each of these has a switch in the mod settings. The window closes
--- with the close button on either frame, or with Escape (on_escape). Client-side only.
+-- drawhudwhenequipped and its own GuiFrame (style ItemUI), like the Logbook's Terminal: the game itself shows that
+-- frame while the tablet is in a hand slot (CharacterHUD.AddToGUIUpdateList) and gives it the native drag handle. This
+-- file fills the frame and keeps it current. The tablet is also an item finder (a MiniMap with a frame of the same size
+-- and place): the window has three tabs, Manifest, Item Finder and Sell (sell.lua: the sub's items sold to the
+-- outpost's stores, on the Manifest's frame), and shows one frame while it hides the other. The hotkey (mod settings,
+-- on by default) opens the same window without holding the tablet, in a frame of the same style, while a tablet is
+-- aboard (or without one, as a setting allows); that tablet's finder is the window's. Each row ends with a Locate
+-- button that runs the game's Item Finder search for its item type (locate.lua), on the window's own finder first. Each
+-- of these has a switch in the mod settings. The window closes with the close button on either frame, or with Escape
+-- (on_escape). Client-side only.
 -- Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster table.
 --
 -- Frame budget: a scan pass reads at most ITEMS_PER_FRAME items per frame (manifest.step) and only while a window
@@ -29,7 +30,7 @@ M.manifest = manifest
 M.locate = locate
 M.sell = sell
 
-M.TABLET_ID = "quartermastertablet"
+M.TABLET_ID = manifest.TABLET_ID
 M.REFRESH_INTERVAL = 1.0 -- seconds from the end of one pass (finishing included) to the next, while a window is open
 M.HOOK_NAME = "Quartermaster.tablet"
 M.ROUND_END_HOOK_NAME = "Quartermaster.tablet.roundEnd"
@@ -64,7 +65,7 @@ M.TAB_FINDER = "finder"
 M.TAB_SELL = "sell"
 -- Seconds between checks whether a sale may be made now (sell.status), while a window is open and selling is on.
 M.SELL_STATUS_INTERVAL = 0.5
--- The sale messages' colour: GUIStyle.Green.
+-- The sale messages' colour: a green of the mod's own (the game's GUIStyle.Green is 154,213,163, style.xml:7).
 M.SELL_MESSAGE_COLOR = { 117, 211, 86, 255, }
 -- Seconds between checks that the hotkey's tablet is still aboard, while its window is open.
 M.TABLET_CHECK_INTERVAL = 1.0
@@ -138,11 +139,14 @@ local labels_cache = nil
 local gene_words_cache = nil
 local logged_errors = {}
 -- The Sell tab: whether a sale may be made now (sell.status: state, ctx) and when that was checked; the read in
--- progress, the last complete one (sell.read_step's result) and when it was started (sell_read_at); the cart ({ [line
--- key] = qty }), shared by every window; and the allocation of the cart over the stores for that result and cart.
+-- progress, the last complete one (sell.read_step's result) and when the last read ended (sell_read_at); the cart ({
+-- [line key] = qty }), shared by every window; and the allocation of the cart over the stores for that result and cart.
 local sell_state, sell_ctx, sell_checked = "off", nil, nil
 local sell_read, sell_result, sell_read_at = nil, nil, nil
 local sell_version = 0 -- bumped with sell_result
+local sell_read_failed = false -- the last read threw (sell_result is then nil): the list says it could not be read
+local sell_list_time = 0 -- the last list call's duration (seconds, sell.clock), for the wait before the next read
+local slow_list_said = false -- a slow list call was said in the console (once per load)
 local cart, cart_version = {}, 0
 local sell_alloc, sell_alloc_key = nil, nil
 local sell_categories = {} -- { [category flag] = item types of sell_result with it }
@@ -207,8 +211,8 @@ local function get_texts()
             locate = {
                 ready = text("quartermaster.locate", "Show where these are on the Item Finder."),
                 located = text("quartermaster.located", "Shown on the Item Finder. Click again to clear."),
-                none = text("quartermaster.locatenodevice",
-                    "Needs a powered status monitor on this sub, or an item finder you carry."),
+                none = text("quartermaster.locatenodevice", "Needs a powered status monitor on this sub, an item finder "
+                    .. "you carry, or a Quartermaster Tablet aboard with its Item Finder tab on."),
                 no_map = text("quartermaster.locatenomap", "Open a status monitor or hold an item finder once."),
                 carried = text("quartermaster.locatecarried", "The Item Finder cannot show items the crew carries."),
                 off = text("quartermaster.locateoff", "Locating is not available. See the console (F3)."),
@@ -224,6 +228,8 @@ local function get_texts()
                 none = text("quartermaster.findernotablet", "No Quartermaster Tablet aboard to use as an Item Finder."),
             },
             need_tablet = text("quartermaster.needtablet", "A Quartermaster Tablet is needed aboard."),
+            tablet_lookup_failed = text("quartermaster.tabletlookupfailed",
+                "Could not look for a Quartermaster Tablet. See the console (F3)."),
             -- The Sell tab's button and its tooltips by sell.status's state.
             tab_sell = text("quartermaster.tabsell", "Sell"),
             sell = {
@@ -232,11 +238,12 @@ local function get_texts()
                     "Selling from the window is not available. See the console (F3)."),
                 campaign = text("quartermaster.sellcampaign", "Selling works only in a campaign."),
                 outpost = text("quartermaster.selloutpost",
-                    "Selling works only while the sub is at a friendly outpost with a store."),
+                    "Selling works only while the sub is docked at a friendly outpost with a store."),
                 permission = text("quartermaster.sellpermission", "You do not have permission to sell the sub's items."),
                 merchant = text("quartermaster.sellmerchant", "Stand next to a merchant to sell."),
             },
             sell_reading = text("quartermaster.sellreading", "Reading what can be sold..."),
+            sell_read_failed = text("quartermaster.sellreadfailed", "Could not read what can be sold. See the console (F3)."),
             sell_empty = text("quartermaster.sellempty", "Nothing aboard can be sold here."),
             sell_sellable = text("quartermaster.sellsellable", "[count] sellable"),
             sell_no_price = text("quartermaster.sellnoprice", "No store here buys this."),
@@ -255,6 +262,10 @@ local function get_texts()
             sell_sent = text("quartermaster.sellsent", "Sale sent: [count] items for [money]. The server confirms it."),
             sell_nothing = text("quartermaster.sellnothing", "Nothing was sold."),
             sell_failed = text("quartermaster.sellfailed", "The sale stopped. See the console (F3)."),
+            sell_partial = text("quartermaster.sellpartial",
+                "Sold [count] items for [money], then the sale stopped. See the console (F3)."),
+            sell_partial_sent = text("quartermaster.sellpartialsent",
+                "Sale sent: [count] items for [money], then the sale stopped. See the console (F3)."),
             sell_changed = text("quartermaster.sellchanged", "The cart changed, so nothing was sold. Click Sell again."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
@@ -343,11 +354,7 @@ local function get_finder(item)
 end
 
 -- The controlled character, nil when none or dead.
-local function controlled_character()
-    local ctl = Character ~= nil and Character.Controlled or nil
-    if ctl == nil or ctl.Removed == true or ctl.IsDead == true then return nil end
-    return ctl
-end
+local controlled_character = shared.controlled_character
 
 -- Whether a tablet counts as aboard for ctl, for the hotkey, measured from the crew's sub, wherever ctl is (on a
 -- docked outpost, outside, on a wreck): carried by ctl, or on the crew's sub (Submarine.MainSub) or a same-team sub
@@ -386,10 +393,10 @@ end
 
 -- The hotkey's tablet, looked for on a key press: one the player carries (their inventory), else the nearest aboard
 -- among the main sub's items with those of the subs docked to it (Submarine.GetItems(true), as the count reads them),
--- which include the crew's. nil when there is none.
+-- which include the crew's. nil when there is none; nil and true when the lookup threw (logged once).
 local function find_hotkey_tablet(ctl)
     if ctl == nil then return nil end
-    return try("hotkey tablet", function()
+    local ok, found = pcall(function()
         local inventory = ctl.Inventory
         if inventory ~= nil then
             for item in iter_clr(inventory.FindAllItems(nil, true)) do
@@ -400,6 +407,9 @@ local function find_hotkey_tablet(ctl)
         if main_sub == nil then return nil end
         return best_tablet(iter_clr(main_sub.GetItems(true)), ctl)
     end)
+    if ok then return found end
+    log_error_once("hotkey tablet", found)
+    return nil, true
 end
 
 -- Tablets in the controlled character's hands, by item ID.
@@ -444,10 +454,6 @@ end
 
 -- Manifest --------------------------------------------------------------------------------------------
 
--- Ends the pass and returns it: a finished pass whose manifest differs from the shown one (or skipped a different
--- number of items) replaces it; a failed one keeps the last complete manifest, or marks the count failed when
--- there is none. A finished pass also hands its finder devices to locate, and keeps the tablets among them for the
--- hotkey's window (scan_tablets). The next pass starts REFRESH_INTERVAL later either way.
 -- Hands Locate the last pass's finder devices; with the Item Finder tab off, none of the tablets' (a tablet's finder
 -- is then never shown, so Locate does not search on one).
 local function hand_devices(finder_on)
@@ -459,6 +465,10 @@ local function hand_devices(finder_on)
     try("Locate.devices", function() locate.set_devices(devices) end)
 end
 
+-- Ends the pass and returns it: a finished pass whose manifest differs from the shown one (or skipped a different
+-- number of items) replaces it; a failed one keeps the last complete manifest, or marks the count failed when
+-- there is none. A finished pass also hands its finder devices to locate, and keeps the tablets among them for the
+-- hotkey's window (scan_tablets). The next pass starts REFRESH_INTERVAL later either way.
 local function end_pass(now)
     local done = pass
     pass = nil
@@ -536,10 +546,10 @@ end
 local render
 
 -- Tabs ------------------------------------------------------------------------------------------------
--- The window's two tabs: Manifest (the view's frame) and Item Finder (its tablet's finder frame, view.finder). The
--- frame of the tab not shown is hidden; a held tablet's game draws both components (Item.cs:3215-3320) and a hidden
--- frame is left out of the GUI update list (GUIComponent.AddToGUIUpdateList, GUIComponent.cs:589-601). Each frame
--- carries the same two tab buttons.
+-- The window's three tabs: Manifest (the view's frame), Item Finder (its tablet's finder frame, view.finder) and Sell
+-- (the view's frame, its Sell panel in place of the list). The frame of the tab not shown is hidden; a held tablet's
+-- game draws both components (Item.cs:3215-3320) and a hidden frame is left out of the GUI update list
+-- (GUIComponent.AddToGUIUpdateList, GUIComponent.cs:589-601). Each frame carries the same three tab buttons.
 
 -- The finder's frame hidden, its search bar left (MiniMap.AddToGUIUpdateList shows the bar's popup while the bar is
 -- selected, MiniMap.cs:501-503).
@@ -836,14 +846,15 @@ local function make_search_box(rect)
 end
 
 -- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, tab_buttons = { manifest,
--- finder }, tab (M.TAB_MANIFEST or M.TAB_FINDER), finder (the finder of its tablet, get_finder), finder_state
--- (finder_state's), locate_on (the rows were built with Locate buttons), query, expanded = { [pid] },
--- category (the selected category's flag, nil for All), category_column, category_buttons = { { flag, button } },
--- column_width, column_height (the column's size the buttons were sized for), closed, is_hotkey, entries = { [pid] =
--- cached row }, placeholders = { [tag] = block }, note (the partial-count note's block), layout (what the list
--- holds, in order), layout_full (the layout came from a finished walk and shows rows), width, walk (the redraw in
--- progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state, rendered_category,
--- rendered_locate (locate.version) (what the redraw in progress, or the last one, was for) }.
+-- finder, sell }, tab (M.TAB_MANIFEST, M.TAB_FINDER or M.TAB_SELL), finder (the finder of its tablet, get_finder),
+-- finder_state (finder_state's), sell (the Sell panel, build_sell_panel: its list, footer, buttons and redraw state),
+-- sell_state (sell.status's state as the tab button shows it), locate_on (the rows were built with Locate buttons),
+-- query, expanded = { [pid] }, category (the selected category's flag, nil for All), category_column, category_buttons
+-- = { { flag, button } }, column_width, column_height (the column's size the buttons were sized for), closed,
+-- is_hotkey, entries = { [pid] = cached row }, placeholders = { [tag] = block }, note (the partial-count note's block),
+-- layout (what the list holds, in order), layout_full (the layout came from a finished walk and shows rows), width,
+-- walk (the redraw in progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state,
+-- rendered_category, rendered_locate (locate.version) (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
     local texts = get_texts()
@@ -949,6 +960,10 @@ end
 -- (store.lua measures its owned text the same way), the whole text in the block's tooltip.
 
 local ELLIPSIS = "..."
+-- The separator in the split texts ("·", manifest.HEADER_SEPARATOR), dropped with spaces before a "...". It is two
+-- bytes under reference Lua, whose strings are UTF-8 bytes, and one character under MoonSharp, whose are UTF-16.
+local SEPARATOR = (manifest.HEADER_SEPARATOR:gsub("%s", ""))
+local BYTE_STRINGS = #SEPARATOR > 1
 
 -- What fitting a text into a block needs, read once the block's layout is recalculated: its usable width in
 -- pixels (its Rect less its padding), its font and its text scale (GUITextBlock draws Font.MeasureString's size
@@ -964,9 +979,9 @@ end
 -- value as it fits fit.width, and whether it was cut: whole when it fits (one measure), else the longest start
 -- that fits with "..." after it. The search starts at the length the text's average character width gives and
 -- widens in doubling steps until the cut is bracketed, then halves: two or three more measures when the guess is
--- close, about twice log2 of the length at worst. Trailing spaces are dropped before the "...", and so are
--- characters \128 to \255 (under reference Lua the bytes of a part character; under MoonSharp, whose strings are
--- UTF-16, whole characters such as the separator "·"). A block with no width or font yet shows the whole text.
+-- close, about twice log2 of the length at worst. Trailing spaces and separators are dropped before the "..."; under
+-- reference Lua the cut also never splits a character's bytes. A block with no width or font yet shows the whole
+-- text.
 local function cut_text(fit, value)
     local font, width, scale = fit.font, fit.width, fit.scale
     if value == "" or font == nil or width <= 0 then return value, false end
@@ -1009,7 +1024,17 @@ local function cut_text(fit, value)
         local mid = math.floor((lo + hi + 1) / 2)
         if fits(mid) then lo = mid else hi = mid - 1 end
     end
-    return (value:sub(1, lo):gsub("[%s\128-\255]+$", "")) .. ELLIPSIS, true
+    if BYTE_STRINGS then
+        -- Back to the first byte of a character cut part way (UTF-8 continuation bytes are 128 to 191).
+        while lo > 0 and (value:byte(lo + 1) or 0) >= 128 and value:byte(lo + 1) < 192 do lo = lo - 1 end
+    end
+    local kept, before = value:sub(1, lo), nil
+    while kept ~= before do
+        before = kept
+        kept = kept:gsub("%s+$", "")
+        if kept:sub(-#SEPARATOR) == SEPARATOR then kept = kept:sub(1, -#SEPARATOR - 1) end
+    end
+    return kept .. ELLIPSIS, true
 end
 
 -- Shows value in block (cut_text), with the whole text as the block's tooltip when it was cut; was_cut: the block
@@ -1526,10 +1551,11 @@ local function say(message)
     pcall(function() GUI.AddMessage(message, Color(c[1], c[2], c[3], c[4])) end)
 end
 
--- Sells sale_cart (sell.sell) and says what was sold; empties: the cart is emptied once the sale ran (a sale from
--- Confirm). A sale no longer allowed (sell.status not "ok": the merchant walked away from, the sub undocked) sells
--- nothing, keeps the cart and says why; the tab shows it at once. The list is read again at once. An error is logged
--- once and turns selling off for this load (nothing more is sold).
+-- Sells sale_cart (sell.sell) and says what was sold; empties: the cart is emptied once the sale sold something (a
+-- sale from Confirm). A sale no longer allowed (sell.status not "ok": the merchant walked away from, the sub no longer
+-- docked at the outpost) sells nothing, keeps the cart and says why; the tab shows it at once. A sale that sells
+-- nothing keeps the cart. The list is read again at once. An error is logged once and turns selling off for this load
+-- (nothing more is sold); a sale that stopped part way says what sold before the stop, and those lines leave the cart.
 local function do_sell(sale_cart, empties)
     if sell_result == nil then return end
     local texts = get_texts()
@@ -1545,12 +1571,30 @@ local function do_sell(sale_cart, empties)
         say(texts.sell[summary.state] or texts.sell.unavailable)
         return
     end
-    if empties then cart = {} end
-    cart_version = cart_version + 1
+    if summary.error ~= nil then
+        log_error_once("Sell", summary.error)
+        sell.disable()
+        if summary.count <= 0 then
+            say(texts.sell_failed)
+            return
+        end
+        if empties then
+            for key, n in pairs(summary.sold) do
+                local left = (cart[key] or 0) - n
+                cart[key] = left > 0 and left or nil
+            end
+            cart_version = cart_version + 1
+        end
+        local template = summary.multiplayer and texts.sell_partial_sent or texts.sell_partial
+        say(fill(template, summary.count, format_money(summary.money)))
+        return
+    end
     if summary.count <= 0 then
         say(texts.sell_nothing)
         return
     end
+    if empties then cart = {} end
+    cart_version = cart_version + 1
     -- In multiplayer the server pays once it accepts the sale.
     local template = summary.multiplayer and texts.sell_sent or texts.sell_done
     say(fill(template, summary.count, format_money(summary.money)))
@@ -1575,16 +1619,31 @@ local function same_cart(a, b)
     return true
 end
 
--- Whether the yes/no box is still open (GUIMessageBox.Closed, GUIMessageBox.cs:89).
+-- Whether the yes/no box is provably still open: not Closed (GUIMessageBox.cs:89) and still in the game's list of
+-- boxes (GUIMessageBox.MessageBoxes, :23, reached as GUI.MessageBox.MessageBoxes through LuaCs's GUI.MessageBox
+-- static, DefaultLib/LibClient.lua:57). GUIMessageBox.CloseAll only clears that list and leaves Closed false
+-- (:734-736), so a box it closed is not open; one that cannot be read is not provably open either.
 local function box_open(box)
-    local ok, closed = pcall(function() return box.Closed end)
-    return ok and closed ~= true
+    local ok, open = pcall(function()
+        if box.Closed == true then return false end
+        for b in iter_clr(GUI.MessageBox.MessageBoxes) do
+            if b == box then return true end
+        end
+        return false
+    end)
+    return ok and open == true
 end
 
 -- Confirm: the game's yes/no box (as the store's Sell, Store.cs:2580-2592), naming the count and the total, one open
 -- at a time. Yes sells the cart it was opened for; a cart changed since only closes the box and says so.
 local function confirm_sale()
-    if sell_box ~= nil and box_open(sell_box.box) then return end
+    if sell_box ~= nil then
+        if box_open(sell_box.box) then return end
+        -- Not provably open: closed (Close removes it from the list, GUIMessageBox.cs:710-724) before a new one opens,
+        -- so there are never two.
+        local stale = sell_box.box
+        pcall(function() stale.Close() end)
+    end
     sell_box = nil
     local alloc = current_alloc()
     if alloc == nil or alloc.count <= 0 then return end
@@ -1886,7 +1945,7 @@ local function sell_render(view, quick)
     if sv.width ~= width or sv.quick ~= quick then
         -- Sized in pixels, and the quick buttons are columns of the lines: built again.
         sv.width, sv.quick = width, quick
-        sv.entries, sv.placeholders = {}, {}
+        sv.entries, sv.placeholders, sv.note = {}, {}, nil
         sv.layout, sv.layout_full, sv.walk, sv.rendered = nil, false, nil, nil
     end
     local alloc = current_alloc()
@@ -1932,9 +1991,18 @@ local function sell_render(view, quick)
         return
     end
     local placed, keys = walk.placed, walk.keys
-    if walk.shown == 0 then
+    -- Items that could not be read: the note above the rows, and never "nothing can be sold".
+    local skipped = sell_result ~= nil and sell_result.skipped or 0
+    if skipped > 0 then
+        table.insert(placed, 1, partial_note(sv, skipped, width))
+        table.insert(keys, 1, "\3qm_partial")
+    end
+    if walk.shown == 0 and skipped == 0 then
         local tag, message = "qm_sell_empty", texts.sell_empty
-        if sell_result == nil then tag, message = "qm_sell_reading", texts.sell_reading end
+        if sell_result == nil then
+            tag, message = "qm_sell_reading", texts.sell_reading
+            if sell_read_failed then tag, message = "qm_sell_read_failed", texts.sell_read_failed end
+        end
         placed[#placed + 1] = placeholder(sv, tag, message, width)
         keys[#keys + 1] = "\2" .. tag
     end
@@ -1944,8 +2012,43 @@ local function sell_render(view, quick)
     sv.dirty = false
 end
 
--- A new complete read: shown, the categories with a sellable item type counted, and the cart cut to it.
+-- Whether two reads' results show the same: the same lines (keys, labels, counts) in the same order, the same stores
+-- (ids, names, cash), the same prices and the same count of items left out. A line's key is its item type and
+-- variant, and an item type's name, icon and categories (the rows' other fields) come from its prefab, which never
+-- changes within a round; the shown result is dropped at round end and on a reload (reset_sell).
+local function same_result(a, b)
+    if a.skipped ~= b.skipped or #a.order ~= #b.order or #a.groups ~= #b.groups or #a.stores ~= #b.stores then
+        return false
+    end
+    for i, line in ipairs(a.order) do
+        local other = b.order[i]
+        if line.key ~= other.key or line.count ~= other.count or line.label ~= other.label then return false end
+    end
+    for i, s in ipairs(a.stores) do
+        local other = b.stores[i]
+        if s.id ~= other.id or s.name ~= other.name or s.balance ~= other.balance then return false end
+    end
+    for pid, by_store in pairs(a.prices) do
+        local other = b.prices[pid]
+        if other == nil then return false end
+        for id, price in pairs(by_store) do
+            if other[id] ~= price then return false end
+        end
+        for id in pairs(other) do
+            if by_store[id] == nil then return false end
+        end
+    end
+    for pid in pairs(b.prices) do
+        if a.prices[pid] == nil then return false end
+    end
+    return true
+end
+
+-- A new complete read: shown, the categories with a sellable item type counted, and the cart cut to it. A read that
+-- shows the same as the shown one (same_result) changes nothing: no row is rebuilt and no text written.
 local function take_sell_result(result)
+    sell_read_failed = false
+    if sell_result ~= nil and same_result(sell_result, result) then return end
     sell_result = result
     sell_version = sell_version + 1
     sell_categories = {}
@@ -1958,6 +2061,7 @@ end
 local function reset_sell()
     sell_state, sell_ctx, sell_checked = "off", nil, nil
     sell_read, sell_result, sell_read_at = nil, nil, nil
+    sell_read_failed, sell_list_time = false, 0
     sell_version = sell_version + 1
     cart, cart_version = {}, cart_version + 1
     sell_alloc, sell_alloc_key = nil, nil
@@ -1994,23 +2098,46 @@ local function step_sell_status(now)
     sell_state, sell_ctx = state, ctx
 end
 
+-- A list call slower than sell.SLOW_LIST, said once per load with the read's numbers.
+local function say_slow_list(read)
+    if slow_list_said or read.list_time == nil or read.list_time <= sell.SLOW_LIST then return end
+    slow_list_said = true
+    SBQ.log(string.format("sell: the game's list of sellable items took %.1f ms (%d items); the read took %.1f ms over %d "
+        .. "frames; reads now wait %.1f s at least.", read.list_time * 1000, read.count, read.work * 1000, read.frames,
+        math.max(sell.READ_INTERVAL, sell.LIST_SHARE * read.list_time)))
+end
+
 -- One frame of reading what can be sold, while a window shows the Sell tab: a read starts at once when there is none
--- yet (the tab shown, or a sale made), else READ_INTERVAL after the last one, and goes on at most sell.ITEMS_PER_FRAME
--- items or sell.PRICES_PER_FRAME prices a frame. A read that throws is logged once and tried again after the interval.
+-- yet (the window opened, or a sale made), else once READ_INTERVAL has passed since the last one ended and LIST_SHARE
+-- times the last list call's duration (so the game's list call takes about 2% of the time at most). It goes on at most
+-- sell.ITEMS_PER_FRAME items or sell.PRICES_PER_FRAME prices a frame, and stops once sell.READ_BUDGET of the mod's
+-- time (sell.clock) has passed, after one item or price at least (sell.read_step). A read that throws is logged once,
+-- the list says it could not be read, and it is tried again after the same wait.
 local function step_sell_read(now)
     if sell_read == nil then
-        if sell_read_at ~= nil and now - sell_read_at < sell.READ_INTERVAL then return end
+        local wait = math.max(sell.READ_INTERVAL, sell.LIST_SHARE * sell_list_time)
+        if sell_read_at ~= nil and now - sell_read_at < wait then return end
         sell_read = sell.new_read(sell_ctx, sell_describe)
-        sell_read_at = now
+        sell_read.frames, sell_read.work = 0, 0
     end
-    local ok, done = pcall(sell.read_step, sell_read)
+    local read = sell_read
+    local started = sell.clock()
+    local ok, done = pcall(sell.read_step, read, nil, nil, started + sell.READ_BUDGET)
+    read.frames = read.frames + 1
+    read.work = read.work + (sell.clock() - started)
+    if read.list_time ~= nil then sell_list_time = read.list_time end
     if not ok then
         log_error_once("Sell.read", done)
-        sell_read = nil
+        sell_read, sell_read_at = nil, now
+        if sell_result ~= nil or not sell_read_failed then
+            sell_result, sell_read_failed = nil, true
+            sell_version = sell_version + 1
+        end
         return
     end
     if done then
-        take_sell_result(sell_read.result)
+        say_slow_list(read)
+        take_sell_result(read.result)
         sell_read = nil
         sell_read_at = now
     end
@@ -2059,6 +2186,9 @@ local function find_switches()
         end)
         if ok and has == true and setting ~= nil then
             found[name] = setting
+        elseif not ok then
+            SBQ.log("reading the setting " .. name .. " failed (" .. (tostring(has):match("^[^\r\n]*") or "")
+                .. "); treated as " .. (M.SWITCH_DEFAULTS[name] == false and "off." or "on."))
         elseif M.SWITCH_DEFAULTS[name] == false then
             missing_off[#missing_off + 1] = name
         else
@@ -2158,20 +2288,21 @@ local function build_hotkey_view()
 end
 
 -- The short message a press with no tablet aboard shows, in the game's own message style (GUI.AddMessage(string,
--- Color), GUI.cs:2647, which also leaves out a message already showing).
-local function say_tablet_needed()
+-- Color), GUI.cs:2647, which also leaves out a message already showing); failed: the lookup threw, said as such.
+local function say_tablet_needed(failed)
     local c = M.MESSAGE_COLOR
-    GUI.AddMessage(get_texts().need_tablet, Color(c[1], c[2], c[3], c[4]))
+    local texts = get_texts()
+    GUI.AddMessage(failed and texts.tablet_lookup_failed or texts.need_tablet, Color(c[1], c[2], c[3], c[4]))
 end
 
 -- Opens the hotkey's window, on the Manifest tab. With HotkeyNeedsTablet on it opens only when a tablet is aboard
 -- (find_hotkey_tablet, looked for on this press only), else says so; that tablet is the window's. With it off the
 -- window opens without one, and a tablet found now (when the Item Finder tab is on) is the window's.
 local function open_hotkey_window(needs_tablet, finder_on)
-    local tablet = nil
-    if needs_tablet or finder_on then tablet = find_hotkey_tablet(controlled_character()) end
+    local tablet, failed = nil, false
+    if needs_tablet or finder_on then tablet, failed = find_hotkey_tablet(controlled_character()) end
     if needs_tablet and tablet == nil then
-        try("tablet message", say_tablet_needed)
+        try("tablet message", function() say_tablet_needed(failed) end)
         return
     end
     if not add_window_patch() then return end
@@ -2648,6 +2779,7 @@ function M.install()
     gene_words_cache = nil
     logged_errors = {}
     reset_sell()
+    slow_list_said = false
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.
     locate.install(try)
     -- The Sell tab's types, statics and enums; a failure is logged once and greys the tab.

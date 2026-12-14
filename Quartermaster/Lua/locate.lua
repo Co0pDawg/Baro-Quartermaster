@@ -53,11 +53,7 @@ local function bump()
     version = version + 1
 end
 
-local function controlled()
-    local ctl = Character ~= nil and Character.Controlled or nil
-    if ctl == nil or ctl.Removed == true or ctl.IsDead == true then return nil end
-    return ctl
-end
+local controlled = shared.controlled_character
 
 -- The own-sub rule of a Quartermaster Tablet's finder. Its MiniMap has isusableoutsideplayersub, so that it works
 -- while nobody holds the tablet (MiniMap.cs:168-187: a Pickable nobody holds has Picker == null); the flag also lets

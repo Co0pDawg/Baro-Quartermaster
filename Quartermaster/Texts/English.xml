@@ -18,7 +18,7 @@
   <quartermaster.condpartial>partial</quartermaster.condpartial>
   <quartermaster.locate>Show where these are on the Item Finder.</quartermaster.locate>
   <quartermaster.located>Shown on the Item Finder. Click again to clear.</quartermaster.located>
-  <quartermaster.locatenodevice>Needs a powered status monitor on this sub, or an item finder you carry.</quartermaster.locatenodevice>
+  <quartermaster.locatenodevice>Needs a powered status monitor on this sub, an item finder you carry, or a Quartermaster Tablet aboard with its Item Finder tab on.</quartermaster.locatenodevice>
   <quartermaster.locatenomap>Open a status monitor or hold an item finder once.</quartermaster.locatenomap>
   <quartermaster.locatecarried>The Item Finder cannot show items the crew carries.</quartermaster.locatecarried>
   <quartermaster.locateoff>Locating is not available. See the console (F3).</quartermaster.locateoff>
@@ -29,14 +29,16 @@
   <quartermaster.finderoff>The Item Finder tab is turned off in the mod settings.</quartermaster.finderoff>
   <quartermaster.findernotablet>No Quartermaster Tablet aboard to use as an Item Finder.</quartermaster.findernotablet>
   <quartermaster.needtablet>A Quartermaster Tablet is needed aboard.</quartermaster.needtablet>
+  <quartermaster.tabletlookupfailed>Could not look for a Quartermaster Tablet. See the console (F3).</quartermaster.tabletlookupfailed>
   <quartermaster.tabsell>Sell</quartermaster.tabsell>
   <quartermaster.selltab>Sell items from the sub to this outpost's stores.</quartermaster.selltab>
   <quartermaster.sellunavailable>Selling from the window is not available. See the console (F3).</quartermaster.sellunavailable>
   <quartermaster.sellcampaign>Selling works only in a campaign.</quartermaster.sellcampaign>
-  <quartermaster.selloutpost>Selling works only while the sub is at a friendly outpost with a store.</quartermaster.selloutpost>
+  <quartermaster.selloutpost>Selling works only while the sub is docked at a friendly outpost with a store.</quartermaster.selloutpost>
   <quartermaster.sellpermission>You do not have permission to sell the sub's items.</quartermaster.sellpermission>
   <quartermaster.sellmerchant>Stand next to a merchant to sell.</quartermaster.sellmerchant>
   <quartermaster.sellreading>Reading what can be sold...</quartermaster.sellreading>
+  <quartermaster.sellreadfailed>Could not read what can be sold. See the console (F3).</quartermaster.sellreadfailed>
   <quartermaster.sellempty>Nothing aboard can be sold here.</quartermaster.sellempty>
   <quartermaster.sellsellable>[count] sellable</quartermaster.sellsellable>
   <quartermaster.sellnoprice>No store here buys this.</quartermaster.sellnoprice>
@@ -55,6 +57,8 @@
   <quartermaster.sellsent>Sale sent: [count] items for [money]. The server confirms it.</quartermaster.sellsent>
   <quartermaster.sellnothing>Nothing was sold.</quartermaster.sellnothing>
   <quartermaster.sellfailed>The sale stopped. See the console (F3).</quartermaster.sellfailed>
+  <quartermaster.sellpartial>Sold [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartial>
+  <quartermaster.sellpartialsent>Sale sent: [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartialsent>
   <quartermaster.sellchanged>The cart changed, so nothing was sold. Click Sell again.</quartermaster.sellchanged>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>
@@ -78,7 +82,7 @@
   <Quartermaster.LocateButton.DisplayCategory>Quartermaster</Quartermaster.LocateButton.DisplayCategory>
   <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
   <Quartermaster.SellFromWindow.Description>Adds a Sell tab that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
-  <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab while the sub is at a friendly outpost with a store in a campaign. It lists what the store would buy from the sub, by quality, with the price each and the store that pays most; pick how many and Confirm once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
+  <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
   <Quartermaster.SellFromWindow.DisplayCategory>Quartermaster</Quartermaster.SellFromWindow.DisplayCategory>
   <Quartermaster.QuickSell.DisplayName>Quick sell buttons</Quartermaster.QuickSell.DisplayName>
   <Quartermaster.QuickSell.Description>Adds Sell 1 and Sell all buttons to each line of the Sell tab.</Quartermaster.QuickSell.Description>
@@ -94,6 +98,7 @@
   <Quartermaster.StoreQualityLines.DisplayCategory>Quartermaster</Quartermaster.StoreQualityLines.DisplayCategory>
   <quartermaster.organize>Organize: keep the best stack of each item here, put the extras in the containers in the bottom slots, and sort by [order].</quartermaster.organize>
   <quartermaster.organizesort>Sort order: [order]. Click for the next order; sorts this cabinet again at once.</quartermaster.organizesort>
+  <quartermaster.organizefloor>Organize: [count] items could not be put back and are on the floor. See the console (F3).</quartermaster.organizefloor>
   <quartermaster.sortby.name>name</quartermaster.sortby.name>
   <quartermaster.sortby.category>category</quartermaster.sortby.category>
   <quartermaster.sortby.quantity>quantity</quartermaster.sortby.quantity>
