@@ -13,6 +13,14 @@
     <Setting Name="SellFromWindow" Type="bool" Value="true" />
     <Setting Name="QuickSell" Type="bool" Value="false" />
     <Setting Name="SellNeedsMerchant" Type="bool" Value="false" />
+    <Setting Name="SellSuggest" Type="bool" Value="true" />
+    <Setting Name="SellSuggestKeep" Type="listString" Value="Normal">
+      <Values>
+        <Value Value="Less" />
+        <Value Value="Normal" />
+        <Value Value="More" />
+      </Values>
+    </Setting>
     <Setting Name="OrganizeEnabled" Type="bool" Value="true" />
     <Setting Name="OrganizeKeepStacks" Type="rangeInt" Value="1" Min="1" Max="5" Steps="5" />
     <Setting Name="OrganizeSort" Type="listString" Value="Name">
@@ -24,5 +32,8 @@
         <Value Value="Condition" />
       </Values>
     </Setting>
+    <Setting Name="OrganizePackSmall" Type="bool" Value="true" />
+    <!-- Each cabinet's own sort order, set by its sort-order button; Lua keeps it here, so it is not in the menu. -->
+    <Setting Name="OrganizeSortByCabinet" Type="string" Value="" ShowInMenus="false" />
   </Settings>
 </Configuration>

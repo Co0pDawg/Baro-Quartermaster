@@ -47,6 +47,10 @@ M.WALK_PER_FRAME = 100
 -- The Sell list's work one frame does at most (seconds of M.clock): building rows and lines and bringing their texts
 -- up to date stop once it has passed, after one row at least.
 M.SELL_FRAME_BUDGET = 0.003
+-- The Sell footer's cart text width (a share of the footer): as before Suggest while its button is hidden, and less by
+-- the button's width while it is shown.
+M.SELL_CART_WIDTH = 0.56
+M.SELL_SUGGEST_WIDTH = 0.16
 M.WINDOW_PATCH_ID = "Quartermaster.tablet.window"
 M.HOTKEY_ENABLED_SETTING = "HotkeyEnabled"
 M.HOTKEY_SETTING = "Hotkey"
@@ -57,8 +61,11 @@ M.LOCATE_SETTING = "LocateButton"
 M.SELL_SETTING = "SellFromWindow"
 M.QUICK_SELL_SETTING = "QuickSell"
 M.SELL_MERCHANT_SETTING = "SellNeedsMerchant"
+M.SUGGEST_SETTING = "SellSuggest"
 M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, M.SELL_SETTING, M.QUICK_SELL_SETTING,
-    M.SELL_MERCHANT_SETTING, }
+    M.SELL_MERCHANT_SETTING, M.SUGGEST_SETTING, }
+-- The Suggest button's keep levels (sell.SUGGEST_SCALES: Less, Normal, More), a list setting; Normal when not found.
+M.SUGGEST_KEEP_SETTING = "SellSuggestKeep"
 -- A switch's value when its setting is not found or cannot be read: on, except these (quick selling sells with no
 -- question asked, so it is never on unless the player turned it on).
 M.SWITCH_DEFAULTS = { [M.QUICK_SELL_SETTING] = false, [M.SELL_MERCHANT_SETTING] = false, }
@@ -158,6 +165,12 @@ local sell_alloc, sell_alloc_key = nil, nil
 local sell_categories = {} -- { [category flag] = item types of sell_result with it }
 local sell_where = nil -- the stores the last status check may sell to (step_sell_status)
 local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened for, close: No's }), one at a time
+-- The Suggest button (suggest): the recipe scan in progress (scan, sell.new_recipe_scan), its state ("idle" until the
+-- Sell tab is first shown with the SellSuggest switch on, "working", "done", "failed"), its counts once done ({
+-- [lower-case pid] = N }), read once per load; key: the keep scale while suggestions are shown (the switch on and the
+-- scan done), else false, and version, bumped when it changes (the rows' tooltips are written again).
+-- keep: the SellSuggestKeep setting, when found. The Suggest functions are its fields too.
+local suggest = { scan = nil, state = "idle", counts = nil, key = false, version = 0, keep = nil, }
 
 -- Helpers ---------------------------------------------------------------------------------------------
 
@@ -273,6 +286,15 @@ local function get_texts()
             sell_partial_sent = text("quartermaster.sellpartialsent",
                 "Sale sent: [count] items for [money], then the sale stopped. See the console (F3)."),
             sell_changed = text("quartermaster.sellchanged", "The cart changed, so nothing was sold. Click Sell again."),
+            sell_suggest = text("quartermaster.sellsuggest", "Suggest"),
+            sell_suggest_tooltip = text("quartermaster.sellsuggesttooltip",
+                "Fill the cart with the crafting materials beyond what is worth keeping. Nothing is sold until you click Sell."),
+            sell_suggest_working = text("quartermaster.sellsuggestworking",
+                "Working out which materials the recipes use..."),
+            sell_suggest_failed = text("quartermaster.sellsuggestfailed",
+                "Could not read the recipes. See the console (F3)."),
+            sell_suggest_tip = text("quartermaster.sellsuggesttip", "Used in [count] recipes; suggested keep [keep]."),
+            sell_suggest_tip_one = text("quartermaster.sellsuggesttipone", "Used in 1 recipe; suggested keep [keep]."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
             -- The condition states' words (manifest.CONDITION_STATES).
@@ -1424,7 +1446,7 @@ end
 -- The Manifest's frame with its search box and category buttons, the list replaced by the Sell panel: one row per
 -- item type the game would sell from the sub (sell.read_step's groups), under it one line per variant (the store's
 -- own sell lines' split), each with how many are sellable, the price each, the store that would buy, a quantity picker
--- (less, more, all, none) and the line's total; a footer with the cart's total, Clear and Confirm. With QuickSell on
+-- (less, more, all, none) and the line's total; a footer with the cart's total, Suggest, Clear and Confirm. With QuickSell on
 -- each line also gets Sell 1 and Sell all. The list is built and brought up to date as the Manifest's is: rows built
 -- once and kept, at most ROWS_PER_FRAME built and WALK_PER_FRAME item types walked a frame and SELL_FRAME_BUDGET of
 -- work done, only changed texts written; a cart change only brings texts up to date, the item types clicked first.
@@ -1562,6 +1584,108 @@ local function clamp_cart()
         end
     end
     if changed then cart_version = cart_version + 1 end
+end
+
+-- The keep setting's scale (a name in sell.SUGGEST_SCALES), Normal when the setting is missing, unreadable or another.
+function suggest.scale()
+    if suggest.keep == nil then return "Normal" end
+    local ok, value = pcall(value_of, suggest.keep)
+    if not ok then
+        log_error_once("reading " .. M.SUGGEST_KEEP_SETTING, value)
+        return "Normal"
+    end
+    if sell.SUGGEST_SCALES[value] == nil then return "Normal" end
+    return value
+end
+
+-- Suggest: the cart becomes the suggestion for the shown read (sell.suggest_choice for each item type, at the keep
+-- setting's scale), every other line emptied. Only the item types whose lines changed are touched; their rows are
+-- brought up to date first and the rest over the next frames, as for a picker click. Sells nothing.
+function suggest.fill_cart()
+    if sell_result == nil or suggest.counts == nil then return end
+    local scale = suggest.scale()
+    local new = {}
+    for _, group in ipairs(sell_result.groups) do
+        local keep = sell.keep_level(suggest.counts[string.lower(group.pid)], scale)
+        local choice = sell.suggest_choice(group.count_by_variant, group.total, keep)
+        for _, line in ipairs(group.variants) do
+            local qty = choice[line.variant]
+            if qty ~= nil and qty > 0 then new[line.key] = qty end
+        end
+    end
+    local changed = false
+    local function differs(key)
+        if cart[key] == new[key] then return end
+        changed = true
+        local line = sell_result.lines[key]
+        if line ~= nil then touch(line.pid) end
+    end
+    for key in pairs(cart) do differs(key) end
+    for key in pairs(new) do differs(key) end
+    if changed then
+        cart = new
+        cart_version = cart_version + 1
+    end
+end
+
+-- A row name's tooltip while suggestions are shown: how many recipes use the type and the copies Suggest keeps; nil
+-- for a type it never suggests.
+function suggest.tip(pid, texts)
+    if not suggest.key or suggest.counts == nil then return nil end
+    local n = suggest.counts[string.lower(pid)]
+    local keep = sell.keep_level(n, suggest.key)
+    if keep == nil then return nil end
+    local template = n == 1 and texts.sell_suggest_tip_one or texts.sell_suggest_tip
+    return (fill(template, n):gsub("%[keep%]", tostring(keep)))
+end
+
+-- The row name's tooltip: the whole name when set_fit cut it, and the suggestion's tip (tip, or nil) under it. Written
+-- only when either changed.
+function suggest.set_name_tip(entry, name, tip)
+    local cut = entry.name_text_cut == true
+    local key = tip ~= nil and (tostring(cut) .. "\1" .. name .. "\1" .. tip) or nil
+    if entry.name_tip == key then return end
+    if tip ~= nil then
+        entry.name.ToolTip = make_rich_string(cut and (name .. "\n" .. tip) or tip, false)
+        entry.name.CanBeFocused = true
+    else
+        -- Back to set_fit's own: the whole name when cut, else none.
+        entry.name.ToolTip = make_rich_string(cut and name or "", false)
+        entry.name.CanBeFocused = cut
+    end
+    entry.name_tip = key
+end
+
+-- Whether an item type has the Material category (manifest.category_set; one that cannot be read has not).
+for _, c in ipairs(manifest.CATEGORIES) do
+    if c.name == "Material" then suggest.material_flag = c.flag end
+end
+
+function suggest.is_material(prefab)
+    local ok, set = pcall(manifest.category_set, prefab.Category)
+    return ok and set[suggest.material_flag] == true
+end
+
+-- One frame of the recipe scan (sell.recipe_scan_step, sell.SCAN_BUDGET of sell.clock), started on the first call.
+-- One that throws is logged once and leaves Suggest off for this load.
+function suggest.step()
+    if suggest.state == "done" or suggest.state == "failed" then return end
+    local ok, done = pcall(function()
+        if suggest.scan == nil then
+            suggest.scan = sell.new_recipe_scan(suggest.is_material)
+            suggest.state = "working"
+        end
+        return sell.recipe_scan_step(suggest.scan, sell.clock() + sell.SCAN_BUDGET)
+    end)
+    if not ok then
+        log_error_once("Sell.suggest", done)
+        suggest.scan, suggest.state = nil, "failed"
+        return
+    end
+    if done then
+        suggest.counts = suggest.scan.counts
+        suggest.scan, suggest.state = nil, "done"
+    end
 end
 
 local function say(message)
@@ -1732,10 +1856,22 @@ build_sell_panel = function(view)
     footer.Stretch = true
     footer.RelativeSpacing = 0.02
     footer.UserData = "qm_sell_footer"
-    local cart_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.56, 1.0), footer.RectTransform), make_rich_string("", false),
+    local cart_block = GUI.TextBlock(GUI.RectTransform(Vector2(M.SELL_CART_WIDTH, 1.0), footer.RectTransform),
+        make_rich_string("", false),
         nil, GUI.Style.Font, GUI.Alignment.CenterLeft)
     cart_block.CanBeFocused = false
     cart_block.UserData = "qm_sell_cart"
+    -- Beside Clear; shown only with the SellSuggest switch on (sell_render).
+    local suggest_button = GUI.Button(GUI.RectTransform(Vector2(M.SELL_SUGGEST_WIDTH, 1.0), footer.RectTransform),
+        make_raw_lstring(texts.sell_suggest), GUI.Alignment.Center, "GUIButtonSmall")
+    suggest_button.UserData = "qm_sell_suggest"
+    suggest_button.Visible = false
+    suggest_button.IgnoreLayoutGroups = true
+    suggest_button.Enabled = false
+    suggest_button.OnClicked = function()
+        try("sell.Suggest", suggest.fill_cart)
+        return true
+    end
     local clear = GUI.Button(GUI.RectTransform(Vector2(0.2, 1.0), footer.RectTransform), make_raw_lstring(texts.sell_clear),
         GUI.Alignment.Center, "GUIButtonSmall")
     clear.UserData = "qm_sell_clear"
@@ -1757,7 +1893,8 @@ build_sell_panel = function(view)
     end
     footer.Recalculate()
     panel.Recalculate()
-    view.sell = { panel = panel, list = list, cart_block = cart_block, clear = clear, confirm = confirm, entries = {},
+    view.sell = { panel = panel, list = list, footer = footer, cart_block = cart_block, suggest = suggest_button, clear = clear,
+        confirm = confirm, entries = {},
         placeholders = {}, layout = nil, layout_full = false, width = nil, quick = nil, walk = nil, refresh = nil,
         need_walk = false, dirty = false, }
 end
@@ -1879,10 +2016,11 @@ local function update_sell_head(entry, group, texts, alloc)
         end
     end
     if entry.shown_version == sell_version and entry.shown_texts == texts and entry.shown_qty == qty
-        and entry.shown_money == money then
+        and entry.shown_money == money and entry.shown_suggest == suggest.version then
         return
     end
     set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
+    suggest.set_name_tip(entry, group.name, suggest.tip(group.pid, texts))
     set_text(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
     local _, _, priced = best_store(group.pid)
     set_text(entry, "qty_text", entry.qty, tostring(qty))
@@ -1892,6 +2030,7 @@ local function update_sell_head(entry, group, texts, alloc)
     set_enabled(entry, "more_on", entry.more, priced and qty < group.total)
     set_enabled(entry, "all_on", entry.all, priced and qty < group.total)
     entry.shown_version, entry.shown_texts, entry.shown_qty, entry.shown_money = sell_version, texts, qty, money
+    entry.shown_suggest = suggest.version
 end
 
 -- Whether two shares of a line (alloc.lines[key], or nil) give it the same texts: the same quantity, left out and
@@ -2064,8 +2203,9 @@ end
 -- after a change. A new read, search or category starts a walk over the list that builds and places the rows; a cart
 -- change alone keeps the list as placed and only brings the texts up to date (step_sell_refresh), the item types
 -- clicked first. Both are spread over frames by the frame's budget (M.SELL_FRAME_BUDGET of M.clock, one row or item
--- type at least), and view.sell.dirty stays true until both are done.
-local function sell_render(view, quick)
+-- type at least), and view.sell.dirty stays true until both are done. The Suggest button is shown with suggest_on, live
+-- once the recipe scan is done; suggestions shown or hidden, or a new keep scale, bring every row's texts up to date.
+local function sell_render(view, quick, suggest_on)
     local sv = view.sell
     local texts = get_texts()
     local deadline = M.clock() + M.SELL_FRAME_BUDGET
@@ -2084,6 +2224,35 @@ local function sell_render(view, quick)
         set_enabled(sv, "confirm_on", sv.confirm, count > 0)
         set_enabled(sv, "clear_on", sv.clear, next(cart) ~= nil)
         sv.footer_version, sv.footer_cart = sell_version, cart_version
+    end
+    local suggest_shown = "off"
+    if suggest_on then
+        suggest_shown = suggest.state == "failed" and "failed" or suggest.state ~= "done" and "working"
+            or sell_result ~= nil and "on" or "waiting"
+    end
+    if sv.suggest_shown ~= suggest_shown then
+        local visible = suggest_shown ~= "off"
+        if sv.suggest.Visible ~= visible then
+            sv.suggest.Visible = visible
+            sv.suggest.IgnoreLayoutGroups = not visible
+            local cart_width = visible and M.SELL_CART_WIDTH - M.SELL_SUGGEST_WIDTH or M.SELL_CART_WIDTH
+            sv.cart_block.RectTransform.RelativeSize = Vector2(cart_width, 1.0)
+            sv.footer.Recalculate()
+        end
+        sv.suggest.Enabled = suggest_shown == "on"
+        local tip = texts.sell_suggest_tooltip
+        if suggest_shown == "failed" then
+            tip = texts.sell_suggest_failed
+        elseif suggest_shown == "working" then
+            tip = texts.sell_suggest_working
+        end
+        sv.suggest.ToolTip = make_rich_string(tip, false)
+        sv.suggest_shown = suggest_shown
+    end
+    if sv.shown_suggest ~= suggest.version then
+        sv.shown_suggest = suggest.version
+        if sv.refresh == nil then sv.refresh = { touched = {}, ti = 1, next = 1, done = {}, } end
+        sv.dirty = true
     end
     if sv.shown_version ~= sell_version or sv.shown_query ~= view.query or sv.shown_category ~= view.category then
         sv.shown_version, sv.shown_query, sv.shown_category, sv.shown_cart = sell_version, view.query, view.category,
@@ -2254,7 +2423,7 @@ end
 -- times the last list call's duration (so the game's list call takes about 2% of the time at most). It goes on at most
 -- sell.ITEMS_PER_FRAME items or sell.PRICES_PER_FRAME prices a frame, and stops once sell.READ_BUDGET of the mod's
 -- time (sell.clock) has passed, after one item or price at least (sell.read_step). A read that throws is logged once,
--- the list says it could not be read, and it is tried again after the same wait.
+-- the list says it could not be read, and it is tried again after the same wait. Returns whether it read this frame.
 local function step_sell_read(now)
     if sell_read == nil then
         local wait = math.max(sell.READ_INTERVAL, sell.LIST_SHARE * sell_list_time)
@@ -2275,7 +2444,7 @@ local function step_sell_read(now)
             sell_result, sell_read_failed = nil, true
             sell_version = sell_version + 1
         end
-        return
+        return true
     end
     if done then
         say_slow_list(read)
@@ -2283,6 +2452,7 @@ local function step_sell_read(now)
         sell_read = nil
         sell_read_at = now
     end
+    return true
 end
 
 -- Hotkey ----------------------------------------------------------------------------------------------
@@ -2344,6 +2514,24 @@ local function find_switches()
         SBQ.log("setting not found: " .. table.concat(missing_off, ", ") .. "; treated as off.")
     end
     return found
+end
+
+-- The Suggest button's keep setting (a list setting, else a string one, as organize.lua finds its sort order), or nil:
+-- one not found or whose lookup throws gives Normal keep levels, said once in the console.
+function suggest.find_keep()
+    if ConfigService == nil or SBQ.Package == nil then return nil end
+    local why = "not found"
+    for _, kind in ipairs({ SettingList ~= nil and SettingList.String or false, SettingBase ~= nil and SettingBase.String or false, }) do
+        if kind then
+            local ok, has, setting = pcall(function()
+                return ConfigService.TryGetConfig(kind, SBQ.Package, M.SUGGEST_KEEP_SETTING)
+            end)
+            if ok and has == true and setting ~= nil then return setting end
+            if not ok then why = "could not be read (" .. (tostring(has):match("^[^\r\n]*") or "") .. ")" end
+        end
+    end
+    SBQ.log("setting " .. M.SUGGEST_KEEP_SETTING .. " " .. why .. "; Suggest keeps the Normal levels.")
+    return nil
 end
 
 -- Typing in the chat, the console or any text box (the search box included) holds the keyboard: a press of the
@@ -2720,7 +2908,17 @@ local function tick(dt)
     for _, view in ipairs(open) do
         if view.tab == M.TAB_SELL and sell_state == "ok" then sell_needed = true else manifest_needed = true end
     end
-    if sell_needed then step_sell_read(now) else sell_read = nil end
+    local read_frame = false
+    if sell_needed then read_frame = step_sell_read(now) == true else sell_read = nil end
+    -- Suggest: the recipes are read once per load, from the first frame a window shows the Sell tab with the switch on,
+    -- in frames that read nothing to sell (never both in one frame).
+    local suggest_on = sell_on and switch_on(M.SUGGEST_SETTING)
+    if sell_needed and suggest_on and not read_frame then suggest.step() end
+    local scale = suggest_on and suggest.state == "done" and suggest.scale() or false
+    if scale ~= suggest.key then
+        suggest.key = scale
+        suggest.version = suggest.version + 1
+    end
     if not manifest_needed then
         pass = nil
         stats = nil
@@ -2790,7 +2988,7 @@ local function tick(dt)
         if view.tab == M.TAB_SELL then
             -- The manifest's list is hidden: only the Sell list is brought up to date. A redraw that throws is logged
             -- once and turns selling off for this load; the window goes back to the Manifest.
-            local ok, err = pcall(sell_render, view, quick_on)
+            local ok, err = pcall(sell_render, view, quick_on, suggest_on)
             if not ok then
                 log_error_once("Sell.render", err)
                 sell.disable()
@@ -2885,7 +3083,8 @@ end
 -- The Sell tab's state for tests and the console: { state (sell.status's, "off" with the switch off), result (the
 -- last complete read), cart ({ [line key] = qty }), reading (a read is in progress) }.
 function M.get_sell()
-    return { state = sell_state, result = sell_result, cart = cart, reading = sell_read ~= nil, }
+    return { state = sell_state, result = sell_result, cart = cart, reading = sell_read ~= nil, suggest = suggest.state,
+        suggest_counts = suggest.counts, }
 end
 
 -- Registers the per-frame check. Re-running it (cl_reloadlua) replaces the hook under the same name, removes the
@@ -2922,6 +3121,8 @@ function M.install()
     logged_errors = {}
     reset_sell()
     slow_list_said = false
+    suggest.scan, suggest.state, suggest.counts = nil, "idle", nil
+    suggest.key, suggest.version = false, 0
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.
     locate.install(try)
     -- The Sell tab's types, statics and enums; a failure is logged once and greys the tab.
@@ -2940,6 +3141,7 @@ function M.install()
         SBQ.log(why_off)
     end
     switches = find_switches()
+    suggest.keep = suggest.find_keep()
     Hook.Add("think", M.HOOK_NAME, M.tick)
     Hook.Add("roundEnd", M.ROUND_END_HOOK_NAME, function()
         local ok, err = pcall(M.round_end)

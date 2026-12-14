@@ -39,6 +39,7 @@ M.SORT_STYLE = "GUIButtonVerticalArrow"
 M.ENABLED_SETTING = "OrganizeEnabled"
 M.KEEP_SETTING = "OrganizeKeepStacks"
 M.SORT_SETTING = "OrganizeSort"
+M.PACK_SETTING = "OrganizePackSmall"
 -- The tag a sub slot's Containable must list for its items to count as the cabinet's inner containers
 -- (Content/Items/Containers/containers.xml: <SubContainer> <Containable items="mobilecontainer" />).
 M.MOBILE_TAG = "mobilecontainer"
@@ -61,8 +62,10 @@ local get_time = shared.get_time
 --   units = { { id, pid, lname (lower-case name), cat (category rank), quality, cls ("full", "partial", "empty"),
 --               pct (condition percent), c, s (where it is now) } },
 -- }
--- opts = { keep = stacks kept per type, order = one of M.ORDERS, main_only = sort the main slots only }
--- Returns { layout = { [c] = { [s] = { units } } }, mode = "full" | "safe" | "main" | "none" }: every unit in
+-- opts = { keep = stacks kept per type, order = one of M.ORDERS, main_only = sort the main slots only, pack_small =
+--   small stacks into the containers when that frees slots (pack_small, the full plan only) }
+-- Returns { layout = { [c] = { [s] = { units } } }, mode = "full" | "safe" | "main" | "none", packed = swaps made
+-- (nil for the sort) }: every unit in
 -- exactly one stack, no stack over its slot's limit, one kind of unit per stack (the game stacks only the same type
 -- and quality, all at full condition or all empty; a partly used one stands alone).
 
@@ -288,6 +291,8 @@ local function attempt_full(state, opts, types)
     local bins = new_bins(state)
     local main = bins[1]
     local keep = opts.keep
+    -- The kept marks are this plan's alone (pack_small reads them).
+    for _, u in ipairs(state.units) do u.kept = nil end
     local priority = {}
     for _, t in ipairs(types) do
         if t.in_main then priority[#priority + 1] = t end
@@ -368,6 +373,185 @@ local function attempt_main(state)
     end
     if #place(bins[1], mine) > 0 then return nil end
     return bins
+end
+
+-- Small stacks into the containers (opts.pack_small), on the full plan only (the safe plan leaves the inner
+-- containers as they are). A main slot takes a material 32 high and a Storage Container's slot 8 (maxstacksize and
+-- maxstacksizecharacterinventory, ItemPrefab.GetMaxStackSize, ItemPrefab.cs:918-980; the limits are the planner's
+-- own, read from the game), so a stack of 3 kept up wastes a slot a full stack could use. While a swap frees a slot:
+-- the smallest kept stack in a main slot (below that slot's limit, so not a full stack, and of a type with nothing but
+-- kept stacks up) goes down into one free slot of an inner container that takes it whole, its type's container first;
+-- and in its main slot comes an extra of another type whose kept stack is up, as much as the slot takes, from its
+-- smallest stacks first (so whole slots empty). A swap is made only when the extra's kinds then take at least two
+-- inner slots fewer (one is the small stack's), so each swap frees one at least and the loop ends. Extras freeing the
+-- most come first; equal ones by kind. Only inner containers whose slots all take the same of each type (a Storage
+-- Container's main slots share one rule, ItemContainer.cs:1103) are touched: there the layout (layout_of) puts n of a
+-- kind in exactly ceil(n / limit) slots whatever else is there, so the counts here are the layout's. Returns the
+-- number of swaps.
+local function pack_small(bins, types)
+    local main = bins[1]
+    local n_bins = #bins
+    local pref_of = {}
+    for _, t in ipairs(types) do pref_of[t.pid] = t.pref end
+    -- Each inner container's one limit per type (its slots left free by the plan), or false when its slots differ.
+    local one_limit = {}
+    for c = 2, n_bins do
+        local bin = bins[c]
+        local per = {}
+        for pid in pairs(bin.limit) do
+            local l = nil
+            for s = 1, bin.n do
+                if not (bin.blocked ~= nil and bin.blocked[s]) then
+                    local here = lim(bin, pid, s)
+                    if l == nil then l = here elseif l ~= here then per = false break end
+                end
+            end
+            if per == false then break end
+            per[pid] = l or 0
+        end
+        one_limit[c] = per
+    end
+    local function slots_for(n, l)
+        if n <= 0 then return 0 end
+        return math.ceil(n / l)
+    end
+    local swaps = 0
+    while n_bins >= 2 do
+        local kept_up, loose_up, smalls = {}, {}, {}
+        for s = 1, main.n do
+            local st = main.slots[s]
+            if st ~= nil and #st.units > 0 then
+                local all_kept = true
+                for _, u in ipairs(st.units) do
+                    if not u.kept then all_kept = false end
+                end
+                if all_kept then
+                    kept_up[st.pid] = true
+                    if #st.units < lim(main, st.pid, s) then smalls[#smalls + 1] = { s = s, st = st, } end
+                else
+                    loose_up[st.pid] = true
+                end
+            end
+        end
+        local extras, by_key = {}, {}
+        for c = 2, n_bins do
+            local bin = bins[c]
+            if one_limit[c] then
+                for s = 1, bin.n do
+                    local st = bin.slots[s]
+                    if st ~= nil and #st.units > 0 and not st.packed and kept_up[st.pid] then
+                        local e = by_key[st.key]
+                        if e == nil then
+                            e = { key = st.key, pid = st.pid, stacks = {}, }
+                            by_key[st.key] = e
+                            extras[#extras + 1] = e
+                        end
+                        e.stacks[#e.stacks + 1] = { c = c, s = s, st = st, }
+                    end
+                end
+            end
+        end
+        local candidates = {}
+        for _, e in ipairs(extras) do
+            local mlim = main_limit(main, e.pid)
+            if #e.stacks >= 2 and mlim > 0 then
+                table.sort(e.stacks, function(a, b)
+                    if #a.st.units ~= #b.st.units then return #a.st.units < #b.st.units end
+                    if a.c ~= b.c then return a.c < b.c end
+                    return a.s < b.s
+                end)
+                local have, left = {}, {}
+                for _, x in ipairs(e.stacks) do
+                    have[x.c] = (have[x.c] or 0) + #x.st.units
+                    left[x.c] = have[x.c]
+                end
+                local taken, emptied = 0, {}
+                for _, x in ipairs(e.stacks) do
+                    local n = #x.st.units
+                    if taken + n <= mlim then
+                        taken = taken + n
+                        emptied[#emptied + 1] = x
+                        left[x.c] = left[x.c] - n
+                    else
+                        if taken < mlim then
+                            e.part = { x = x, n = mlim - taken, }
+                            left[x.c] = left[x.c] - (mlim - taken)
+                        end
+                        taken = mlim
+                        break
+                    end
+                end
+                local freed = 0
+                for c, n in pairs(have) do
+                    local l = one_limit[c][e.pid]
+                    freed = freed + slots_for(n, l) - slots_for(left[c], l)
+                end
+                e.emptied, e.taken, e.freed = emptied, taken, freed
+                if freed >= 2 then candidates[#candidates + 1] = e end
+            end
+        end
+        if #candidates == 0 or #smalls == 0 then break end
+        table.sort(candidates, function(a, b)
+            if a.freed ~= b.freed then return a.freed > b.freed end
+            return a.key < b.key
+        end)
+        table.sort(smalls, function(a, b)
+            if #a.st.units ~= #b.st.units then return #a.st.units < #b.st.units end
+            return a.s < b.s
+        end)
+        local swap = nil
+        for _, sm in ipairs(smalls) do
+            local pid, n = sm.st.pid, #sm.st.units
+            if not loose_up[pid] then
+                local order = {}
+                if pref_of[pid] ~= nil then order[1] = pref_of[pid] end
+                for c = 2, n_bins do
+                    if c ~= pref_of[pid] then order[#order + 1] = c end
+                end
+                for _, e in ipairs(candidates) do
+                    if e.pid ~= pid and lim(main, e.pid, sm.s) >= e.taken then
+                        local gone = {}
+                        for _, x in ipairs(e.emptied) do gone[x.c .. ":" .. x.s] = true end
+                        for _, c in ipairs(order) do
+                            local bin = bins[c]
+                            if one_limit[c] and (one_limit[c][pid] or 0) >= n then
+                                for s = 1, bin.n do
+                                    if (bin.slots[s] == nil or gone[c .. ":" .. s])
+                                        and not (bin.blocked ~= nil and bin.blocked[s]) then
+                                        swap = { sm = sm, e = e, c = c, s = s, }
+                                        break
+                                    end
+                                end
+                            end
+                            if swap ~= nil then break end
+                        end
+                    end
+                    if swap ~= nil then break end
+                end
+            end
+            if swap ~= nil then break end
+        end
+        if swap == nil then break end
+        local e, sm = swap.e, swap.sm
+        local up = {}
+        for _, x in ipairs(e.emptied) do
+            bins[x.c].slots[x.s] = nil
+            append(up, x.st.units)
+        end
+        if e.part ~= nil then
+            local list = e.part.x.st.units
+            for _ = 1, e.part.n do
+                up[#up + 1] = list[#list]
+                list[#list] = nil
+            end
+        end
+        for _, u in ipairs(up) do u.kept = nil end
+        for _, u in ipairs(sm.st.units) do u.kept = nil end
+        main.slots[sm.s] = { key = e.key, pid = e.pid, units = up, }
+        bins[swap.c].slots[swap.s] = { key = sm.st.key, pid = sm.st.pid, units = sm.st.units, packed = true, }
+        swaps = swaps + 1
+    end
+    return swaps
 end
 
 -- Lays each bin's stacks out in the sort order, kept stacks first, with no gaps; a bin whose slots differ (the
@@ -478,11 +662,14 @@ function M.plan(state, opts)
     table.sort(types, function(a, b) return before(a.best, b.best) end)
     local bins = attempt_full(work, opts, types)
     local mode = "full"
+    local packed = 0
     if bins == nil then
         bins, mode = attempt_safe(work, opts, types), "safe"
+    elseif opts.pack_small then
+        packed = pack_small(bins, types)
     end
-    if bins == nil then return { layout = identity(state), mode = "none", } end
-    return { layout = with_pinned(layout_of(work, bins, before), pinned), mode = mode, }
+    if bins == nil then return { layout = identity(state), mode = "none", packed = 0, } end
+    return { layout = with_pinned(layout_of(work, bins, before), pinned), mode = mode, packed = packed, }
 end
 
 -- Module state (reset on install / cl_reloadlua) -------------------------------------------------------------
@@ -490,7 +677,6 @@ end
 local active = false
 local logged_errors = {}
 local settings = {} -- { enabled, keep, sort } (LuaCs settings found), each may be nil
-local local_order = M.DEFAULT_ORDER -- the order when there is no sort setting, or it cannot be written
 local entries = {} -- item ID -> { comp, layout, label, organize, sort, vanilla (game buttons), pushed }
 local eligible = {} -- prefab identifier -> whether its window gets the buttons (decided at CreateGUI)
 local shown = nil -- whether the buttons are shown (the enabled setting as last seen)
@@ -570,7 +756,7 @@ local function find_setting(kind, name)
     return nil
 end
 
--- The three settings (Config/Settings.xml); the ones not found use their defaults, said once in the console.
+-- The settings (Config/Settings.xml); the ones not found use their defaults, said once in the console.
 local function find_settings()
     if ConfigService == nil or SBQ.Package == nil then
         SBQ.log("organize settings not found (needs Lua For Barotrauma with mod settings); using the defaults.")
@@ -600,6 +786,8 @@ local function find_settings()
     look("enabled", M.ENABLED_SETTING, base.Boolean, nil)
     look("keep", M.KEEP_SETTING, SettingRangeBase ~= nil and SettingRangeBase.Int32 or nil, base.Int32)
     look("sort", M.SORT_SETTING, SettingList ~= nil and SettingList.String or nil, base.String)
+    look("pack", M.PACK_SETTING, base.Boolean, nil)
+    look("store", M.STORE_SETTING, base.String, nil)
     if #missing > 0 then
         SBQ.log("organize setting not found: " .. table.concat(missing, ", ") .. "; using the default.")
     end
@@ -622,6 +810,11 @@ local function is_enabled()
     return setting_value(settings.enabled, "reading " .. M.ENABLED_SETTING) ~= false
 end
 
+-- OrganizePackSmall: on unless the setting says off.
+local function is_packing()
+    return setting_value(settings.pack, "reading " .. M.PACK_SETTING) ~= false
+end
+
 local function keep_count()
     local n = tonumber(setting_value(settings.keep, "reading " .. M.KEEP_SETTING)) or M.DEFAULT_KEEP
     n = math.floor(n)
@@ -637,24 +830,109 @@ local function order_index(order)
     return nil
 end
 
+-- The settings menu's order (OrganizeSort): the order of every cabinet whose sort-order button was never used. The
+-- button no longer writes it.
 local function current_order()
     local value = setting_value(settings.sort, "reading " .. M.SORT_SETTING)
     if type(value) == "string" and order_index(value) ~= nil then return value end
-    if value == nil then return local_order end
     return M.DEFAULT_ORDER
 end
 
--- Writes the order to the sort setting and saves it (ISettingBase<T>.TrySetValue, ISettingBase.cs:48;
--- ILuaConfigService.SaveConfigValue, ILuaConfigService.cs:13); without the setting, or when it cannot be written, the
--- order lasts until the Lua reloads.
-local function set_order(order)
-    local_order = order
-    local setting = settings.sort
+-- Sort order per cabinet. Client side only (the setting is each player's own). Each cabinet's choice is kept by a key
+-- that lasts across rounds and saves, where entity IDs do not (they can be remapped on load): its sub's name
+-- (Entity.Submarine, Entity.cs:85; Submarine.Info, Submarine.cs:140; SubmarineInfo.Name, SubmarineInfo.cs:120), its
+-- prefab and its place in that sub rounded to whole units: Item.Position (Item.cs:1066, MapEntity.cs:457) less the sub's
+-- HiddenSubPosition (Submarine.cs:144). Item.Position is not sub-local: on load every entity of a sub is moved by that
+-- offset (Submarine.cs:2758), which depends on the level's height and on the subs loaded before it (Submarine.cs:2653-
+-- 2662), so it changes from round to round; the difference does not. A cabinet moved in the sub editor is a new
+-- cabinet (the default again); two subs of one name share the choice of a cabinet at the same place. A cabinet in no
+-- sub keeps its choice until the round ends, by item ID. The choices are one hidden string setting
+-- (OrganizeSortByCabinet, Type="string" ShowInMenus="false"), which LuaCs's ConfigService saves to
+-- Data/Mods/Quartermaster/SettingsData.xml, outside the mod's folder: read once per load, written only when a choice
+-- changes, at most MAX_CABINET_ORDERS entries (the least recently changed dropped). Its text: "1" (the format), then
+-- ";<when changed>,<order>,<key>" per entry, the key's ";", "," and "%" (and anything but letters, digits, space,
+-- ".", "_", "-") written %XX.
+M.STORE_SETTING = "OrganizeSortByCabinet"
+M.STORE_FORMAT = "1"
+M.MAX_CABINET_ORDERS = 100
+local stored = {} -- key -> { order, seq }
+local stored_seq = 0
+local session_orders = {} -- item ID -> order, for cabinets in no sub
+
+local function escape_key_part(s)
+    return (s:gsub("[^%w _%.%-]", function(ch) return string.format("%%%02X", ch:byte()) end))
+end
+
+-- A cabinet's key, or nil when it is in no sub.
+local function cabinet_key(comp)
+    local item = comp.Item
+    local sub = item.Submarine
+    if sub == nil then return nil end
+    local info = sub.Info
+    local name = info ~= nil and info.Name or nil
+    if type(name) ~= "string" then return nil end
+    local pos, hidden = item.Position, sub.HiddenSubPosition
+    local x = math.floor(tonumber(pos.X) - tonumber(hidden.X) + 0.5)
+    local y = math.floor(tonumber(pos.Y) - tonumber(hidden.Y) + 0.5)
+    return escape_key_part(name) .. "/" .. escape_key_part(tostring(item.Prefab.Identifier)) .. "/" .. x .. "," .. y
+end
+
+-- The store's text read into stored; a text that is not one this file writes, or of another format, is dropped
+-- (said once in the console) and every cabinet follows the default until a choice is made.
+local function read_store()
+    stored, stored_seq = {}, 0
+    local text_value = setting_value(settings.store, "reading " .. M.STORE_SETTING)
+    if type(text_value) ~= "string" or text_value == "" then return end
+    local format, rest = text_value:match("^(%d+)(.*)$")
+    if format ~= nil and format ~= M.STORE_FORMAT then
+        SBQ.log("organize: the saved sort orders are from another version of the mod; every cabinet follows the default.")
+        return
+    end
+    local found, top = {}, 0
+    local ok = format ~= nil
+    if ok then
+        for entry in rest:gmatch(";([^;]*)") do
+            local seq, order, key = entry:match("^(%d+),(%a+),([^,;]+,[^,;]+)$")
+            if seq == nil or order_index(order) == nil then
+                ok = false
+                break
+            end
+            seq = tonumber(seq)
+            found[key] = { order = order, seq = seq, }
+            if seq > top then top = seq end
+        end
+        -- Anything between the entries that is not one.
+        if ok and rest:gsub(";[^;]*", "") ~= "" then ok = false end
+    end
+    if not ok then
+        SBQ.log("organize: the saved sort orders could not be read; every cabinet follows the default.")
+        return
+    end
+    stored, stored_seq = found, top
+end
+
+local function store_text()
+    local list = {}
+    for key, e in pairs(stored) do list[#list + 1] = { key = key, order = e.order, seq = e.seq, } end
+    table.sort(list, function(a, b) return a.seq < b.seq end)
+    local parts = { M.STORE_FORMAT, }
+    for _, e in ipairs(list) do parts[#parts + 1] = e.seq .. "," .. e.order .. "," .. e.key end
+    return table.concat(parts, ";")
+end
+
+-- Writes the store and saves it (ISettingBase<T>.TrySetValue, ISettingBase.cs:48; ILuaConfigService.SaveConfigValue,
+-- ILuaConfigService.cs:13); without the setting, or when it cannot be written, the choices last until the Lua reloads.
+local function write_store()
+    local setting = settings.store
     if setting == nil then return end
-    local ok, set = pcall(function() return setting.TrySetValue(order) end)
+    local value = store_text()
+    -- TrySetValue refuses a value equal to the current one (SettingEntry.TrySetValue): nothing to write then.
+    if setting_value(setting, "reading " .. M.STORE_SETTING) == value then return end
+    local ok, set = pcall(function() return setting.TrySetValue(value) end)
     if not ok or set ~= true then
-        log_error_once("writing " .. M.SORT_SETTING, ok and "the setting refused " .. order or set)
-        settings.sort = nil
+        log_error_once("writing " .. M.STORE_SETTING .. " (the sort orders last until the Lua reloads)",
+            ok and "the setting refused the value" or set)
+        settings.store = nil
         return
     end
     -- SaveConfigValue saves, then returns a FluentResults Result (ConfigService.cs:555), a type LuaCs does not
@@ -662,8 +940,48 @@ local function set_order(order)
     -- (ClrToScriptConversions.cs:95-144): that one is not a failure.
     local saved, err = pcall(function() ConfigService.SaveConfigValue(setting) end)
     if not saved and not tostring(err):find("cannot convert clr type", 1, true) then
-        log_error_once("saving " .. M.SORT_SETTING .. " (the order lasts until the Lua reloads)", err)
+        log_error_once("saving " .. M.STORE_SETTING .. " (the sort orders last until the Lua reloads)", err)
     end
+end
+
+-- A cabinet's order: its own choice, else the settings menu's.
+local function order_of(comp)
+    local ok, key = pcall(cabinet_key, comp)
+    if not ok then
+        log_error_once("a cabinet's key", key)
+        key = nil
+    end
+    local own
+    if key ~= nil then
+        own = stored[key] ~= nil and stored[key].order or nil
+    else
+        own = session_orders[comp.Item.ID]
+    end
+    if own ~= nil and order_index(own) ~= nil then return own end
+    return current_order()
+end
+M.order_of = function(comp) return order_of(comp) end
+
+-- Sets a cabinet's order and saves the store (the least recently changed choices dropped past the cap).
+local function set_cabinet_order(comp, order)
+    local ok, key = pcall(cabinet_key, comp)
+    if not ok or key == nil then
+        session_orders[comp.Item.ID] = order
+        return
+    end
+    stored_seq = stored_seq + 1
+    stored[key] = { order = order, seq = stored_seq, }
+    local n = 0
+    for _ in pairs(stored) do n = n + 1 end
+    while n > M.MAX_CABINET_ORDERS do
+        local oldest, oldest_seq = nil, nil
+        for k, e in pairs(stored) do
+            if oldest_seq == nil or e.seq < oldest_seq then oldest, oldest_seq = k, e.seq end
+        end
+        stored[oldest] = nil
+        n = n - 1
+    end
+    write_store()
 end
 
 -- Reading the cabinet (game side) ------------------------------------------------------------------------------
@@ -1084,11 +1402,13 @@ local function click(comp, main_only)
     local st = nil
     local ok, err = pcall(function()
         st = read_state(comp, ctl)
-        local plan = M.plan(st, { keep = keep_count(), order = current_order(), main_only = main_only, })
+        local plan = M.plan(st, { keep = keep_count(), order = order_of(comp), main_only = main_only,
+            pack_small = not main_only and is_packing(), })
         local moved, out, elsewhere = execute(st, plan)
         send_events(st)
         if moved > 0 then schedule_checks(st) end
-        SBQ.log(string.format("organize: %d items, %d moved (%s plan)%s%s, %.1f ms", #st.units, moved, plan.mode,
+        SBQ.log(string.format("organize: %d items, %d moved (%s plan)%s%s%s, %.1f ms", #st.units, moved, plan.mode,
+            (plan.packed or 0) > 0 and (", " .. plan.packed .. " small stacks into the containers") or "",
             elsewhere > 0 and (", " .. elsewhere .. " in another free slot") or "",
             out > 0 and (", " .. out .. " left out") or "", (M.clock() - started) * 1000))
     end)
@@ -1270,24 +1590,26 @@ local function prune_entries()
     end
 end
 
--- Every entry's tooltips (the order changed).
+-- Every entry's tooltips, each with its cabinet's order (the settings menu's order changed: the cabinets that follow
+-- it).
 local function refresh_tooltips()
-    local order = current_order()
-    last_order = order
+    last_order = current_order()
     prune_entries()
     for _, entry in pairs(entries) do
-        pcall(set_tooltips, entry, order)
+        pcall(function() set_tooltips(entry, order_of(entry.comp)) end)
     end
 end
 
--- The sort-order button: the next order, saved, and the main slots sorted by it at once. Does nothing when a click
--- would not run (see click).
+-- The sort-order button: this cabinet's next order, saved, and its main slots sorted by it at once. Does nothing when
+-- a click would not run (see click).
 local function next_order(comp)
     if busy or blocked() or not active then return end
     local ctl = controlled()
     if ctl == nil or not can_access(ctl, comp.Inventory) then return end
-    local i = order_index(current_order()) or 1
-    set_order(M.ORDERS[i % #M.ORDERS + 1])
+    local i = order_index(order_of(comp)) or 1
+    local order = M.ORDERS[i % #M.ORDERS + 1]
+    set_cabinet_order(comp, order)
+    -- Every tooltip: a choice dropped past the cap is another cabinet's default again.
     refresh_tooltips()
     click(comp, true)
 end
@@ -1323,7 +1645,7 @@ local function add_buttons(comp)
     -- A bar that had them already has its label sized for them.
     if removed == 0 then fit_label(entry, vanilla + 2) end
     bar.layout.Recalculate()
-    set_tooltips(entry, current_order())
+    set_tooltips(entry, order_of(comp))
 end
 
 local function remove_entry(entry)
@@ -1454,8 +1776,10 @@ function M.install()
     busy = false
     last_selected = nil
     last_order = nil
-    local_order = M.DEFAULT_ORDER
+    session_orders = {}
     settings = find_settings()
+    -- The cabinets' sort orders, read once per load.
+    read_store()
     shown = is_enabled()
     remove_patch()
     -- CreateGUI exists only in the client build; init.lua runs this file on clients only.
@@ -1486,8 +1810,10 @@ function M.install()
         local done, why = pcall(M.stop)
         if not done then log_error_once("stop", why) end
     end)
-    -- Round end: entries of removed items are dropped.
+    -- Round end: entries of removed items are dropped, and so are the orders of cabinets in no sub (kept by item ID,
+    -- and IDs are used again in the next round).
     Hook.Add("roundEnd", M.ROUND_END_HOOK_NAME, function()
+        session_orders = {}
         local done, why = pcall(prune_entries)
         if not done then log_error_once("roundEnd", why) end
     end)

@@ -60,6 +60,12 @@
   <quartermaster.sellpartial>Sold [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartial>
   <quartermaster.sellpartialsent>Sale sent: [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartialsent>
   <quartermaster.sellchanged>The cart changed, so nothing was sold. Click Sell again.</quartermaster.sellchanged>
+  <quartermaster.sellsuggest>Suggest</quartermaster.sellsuggest>
+  <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
+  <quartermaster.sellsuggestworking>Working out which materials the recipes use...</quartermaster.sellsuggestworking>
+  <quartermaster.sellsuggestfailed>Could not read the recipes. See the console (F3).</quartermaster.sellsuggestfailed>
+  <quartermaster.sellsuggesttip>Used in [count] recipes; suggested keep [keep].</quartermaster.sellsuggesttip>
+  <quartermaster.sellsuggesttipone>Used in 1 recipe; suggested keep [keep].</quartermaster.sellsuggesttipone>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>
   <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window during a round, for whichever crew member you control, without holding the tablet. With "Hotkey needs a tablet aboard" on, a Quartermaster Tablet must be aboard. A held tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>
@@ -92,6 +98,14 @@
   <Quartermaster.SellNeedsMerchant.Description>The Sell tab works only next to a merchant, and sells only to that merchant's store.</Quartermaster.SellNeedsMerchant.Description>
   <Quartermaster.SellNeedsMerchant.Tooltip>When on, the Sell tab works only while you can talk to a merchant, and sells only to that merchant's store. In multiplayer this applies anyway unless the server allows campaign interactions from anywhere.</Quartermaster.SellNeedsMerchant.Tooltip>
   <Quartermaster.SellNeedsMerchant.DisplayCategory>Quartermaster</Quartermaster.SellNeedsMerchant.DisplayCategory>
+  <Quartermaster.SellSuggest.DisplayName>Suggest button on the Sell tab</Quartermaster.SellSuggest.DisplayName>
+  <Quartermaster.SellSuggest.Description>Adds a Suggest button that fills the Sell tab's cart with surplus crafting materials.</Quartermaster.SellSuggest.Description>
+  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It puts in the cart every copy of a crafting material above what is worth keeping, lowest quality first, and sells nothing. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses are left alone. Hover over a row's name to see its numbers. The recipes are read once per load, the first time the Sell tab opens. When off, there is no button and nothing is read.</Quartermaster.SellSuggest.Tooltip>
+  <Quartermaster.SellSuggest.DisplayCategory>Quartermaster</Quartermaster.SellSuggest.DisplayCategory>
+  <Quartermaster.SellSuggestKeep.DisplayName>Suggest keeps</Quartermaster.SellSuggestKeep.DisplayName>
+  <Quartermaster.SellSuggestKeep.Description>How much of each crafting material the Suggest button keeps.</Quartermaster.SellSuggestKeep.Description>
+  <Quartermaster.SellSuggestKeep.Tooltip>Less keeps half the usual amount, More keeps double, rounded up; Normal keeps 64, 32, 16 or 8 by how many recipes use the material.</Quartermaster.SellSuggestKeep.Tooltip>
+  <Quartermaster.SellSuggestKeep.DisplayCategory>Quartermaster</Quartermaster.SellSuggestKeep.DisplayCategory>
   <Quartermaster.StoreQualityLines.DisplayName>Quality lines in the store</Quartermaster.StoreQualityLines.DisplayName>
   <Quartermaster.StoreQualityLines.Description>Lets you choose how many copies of each quality to sell at an outpost store.</Quartermaster.StoreQualityLines.Description>
   <Quartermaster.StoreQualityLines.Tooltip>When on, the store's two sell tabs list each item's qualities (and clean or tainted genetic material) on lines of their own, so you choose which copies are sold. Turning it on or off applies the next time the store builds its sell lists, such as when you open the store again.</Quartermaster.StoreQualityLines.Tooltip>
@@ -114,6 +128,14 @@
   <Quartermaster.OrganizeKeepStacks.DisplayCategory>Quartermaster</Quartermaster.OrganizeKeepStacks.DisplayCategory>
   <Quartermaster.OrganizeSort.DisplayName>Cabinet sort order</Quartermaster.OrganizeSort.DisplayName>
   <Quartermaster.OrganizeSort.Description>The order Organize sorts a cabinet in.</Quartermaster.OrganizeSort.Description>
-  <Quartermaster.OrganizeSort.Tooltip>Name; Category (the tablet's category order); Quantity (most copies first); Quality (highest first); Condition (emptiest first). The sort-order button on a cabinet changes it too.</Quartermaster.OrganizeSort.Tooltip>
+  <Quartermaster.OrganizeSort.Tooltip>Name; Category (the tablet's category order); Quantity (most copies first); Quality (highest first); Condition (emptiest first). The sort-order button on a cabinet changes that cabinet's order only, kept across rounds and restarts; cabinets whose button was never used follow this.</Quartermaster.OrganizeSort.Tooltip>
   <Quartermaster.OrganizeSort.DisplayCategory>Quartermaster</Quartermaster.OrganizeSort.DisplayCategory>
+  <Quartermaster.OrganizePackSmall.DisplayName>Small stacks go into the containers</Quartermaster.OrganizePackSmall.DisplayName>
+  <Quartermaster.OrganizePackSmall.Description>Organize moves small stacks from the cabinet's main slots into its bottom containers when that makes room for full stacks.</Quartermaster.OrganizePackSmall.Description>
+  <Quartermaster.OrganizePackSmall.Tooltip>When on, Organize swaps a small stack in a main slot with extra stacks from the bottom containers, but only when that frees space: the small stack fits in one container slot, and the extras it brings up would otherwise take more than one. Nothing is split or lost. When off, Organize leaves small stacks where its other rules put them.</Quartermaster.OrganizePackSmall.Tooltip>
+  <Quartermaster.OrganizePackSmall.DisplayCategory>Quartermaster</Quartermaster.OrganizePackSmall.DisplayCategory>
+  <Quartermaster.OrganizeSortByCabinet.DisplayName>Each cabinet's sort order</Quartermaster.OrganizeSortByCabinet.DisplayName>
+  <Quartermaster.OrganizeSortByCabinet.Description>The sort orders chosen with each cabinet's sort-order button, kept between rounds and restarts.</Quartermaster.OrganizeSortByCabinet.Description>
+  <Quartermaster.OrganizeSortByCabinet.Tooltip>Set by the sort-order buttons on the cabinets, not by hand. Up to 100 cabinets are kept; the one changed longest ago is dropped first and goes back to the cabinet sort order.</Quartermaster.OrganizeSortByCabinet.Tooltip>
+  <Quartermaster.OrganizeSortByCabinet.DisplayCategory>Quartermaster</Quartermaster.OrganizeSortByCabinet.DisplayCategory>
 </infotexts>

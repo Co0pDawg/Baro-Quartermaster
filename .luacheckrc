@@ -91,6 +91,7 @@ files["tests/run_tests.lua"] = {
         "Submarine",
         "Timer",
         "Item",
+        "ItemPrefab",
         "ConfigService",
         "SettingBase",
         "SettingControl",
