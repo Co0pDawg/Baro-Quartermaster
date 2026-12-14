@@ -29,6 +29,33 @@
   <quartermaster.finderoff>The Item Finder tab is turned off in the mod settings.</quartermaster.finderoff>
   <quartermaster.findernotablet>No Quartermaster Tablet aboard to use as an Item Finder.</quartermaster.findernotablet>
   <quartermaster.needtablet>A Quartermaster Tablet is needed aboard.</quartermaster.needtablet>
+  <quartermaster.tabsell>Sell</quartermaster.tabsell>
+  <quartermaster.selltab>Sell items from the sub to this outpost's stores.</quartermaster.selltab>
+  <quartermaster.sellunavailable>Selling from the window is not available. See the console (F3).</quartermaster.sellunavailable>
+  <quartermaster.sellcampaign>Selling works only in a campaign.</quartermaster.sellcampaign>
+  <quartermaster.selloutpost>Selling works only while the sub is at a friendly outpost with a store.</quartermaster.selloutpost>
+  <quartermaster.sellpermission>You do not have permission to sell the sub's items.</quartermaster.sellpermission>
+  <quartermaster.sellmerchant>Stand next to a merchant to sell.</quartermaster.sellmerchant>
+  <quartermaster.sellreading>Reading what can be sold...</quartermaster.sellreading>
+  <quartermaster.sellempty>Nothing aboard can be sold here.</quartermaster.sellempty>
+  <quartermaster.sellsellable>[count] sellable</quartermaster.sellsellable>
+  <quartermaster.sellnoprice>No store here buys this.</quartermaster.sellnoprice>
+  <quartermaster.sellnocash>No store here can pay for this.</quartermaster.sellnocash>
+  <quartermaster.sellleftout>[count] left out: no store can pay</quartermaster.sellleftout>
+  <quartermaster.sellall>All</quartermaster.sellall>
+  <quartermaster.sellnone>None</quartermaster.sellnone>
+  <quartermaster.sellclear>Clear</quartermaster.sellclear>
+  <quartermaster.sellconfirm>Sell</quartermaster.sellconfirm>
+  <quartermaster.sellone>Sell 1</quartermaster.sellone>
+  <quartermaster.selleverything>Sell all</quartermaster.selleverything>
+  <quartermaster.sellcart>Cart: [count] items, [money]</quartermaster.sellcart>
+  <quartermaster.sellboxheader>Sell from the sub</quartermaster.sellboxheader>
+  <quartermaster.sellboxtext>Sell [count] items for [money]?</quartermaster.sellboxtext>
+  <quartermaster.selldone>Sold [count] items for [money].</quartermaster.selldone>
+  <quartermaster.sellsent>Sale sent: [count] items for [money]. The server confirms it.</quartermaster.sellsent>
+  <quartermaster.sellnothing>Nothing was sold.</quartermaster.sellnothing>
+  <quartermaster.sellfailed>The sale stopped. See the console (F3).</quartermaster.sellfailed>
+  <quartermaster.sellchanged>The cart changed, so nothing was sold. Click Sell again.</quartermaster.sellchanged>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>
   <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window during a round, for whichever crew member you control, without holding the tablet. With "Hotkey needs a tablet aboard" on, a Quartermaster Tablet must be aboard. A held tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>
@@ -49,6 +76,18 @@
   <Quartermaster.LocateButton.Description>Adds a Locate button to each row of the Quartermaster window.</Quartermaster.LocateButton.Description>
   <Quartermaster.LocateButton.Tooltip>When on, each row ends with a Locate button that shows where those items are on the Item Finder. When off, the column is gone and the quality split gets its width.</Quartermaster.LocateButton.Tooltip>
   <Quartermaster.LocateButton.DisplayCategory>Quartermaster</Quartermaster.LocateButton.DisplayCategory>
+  <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
+  <Quartermaster.SellFromWindow.Description>Adds a Sell tab that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
+  <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab while the sub is at a friendly outpost with a store in a campaign. It lists what the store would buy from the sub, by quality, with the price each and the store that pays most; pick how many and Confirm once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
+  <Quartermaster.SellFromWindow.DisplayCategory>Quartermaster</Quartermaster.SellFromWindow.DisplayCategory>
+  <Quartermaster.QuickSell.DisplayName>Quick sell buttons</Quartermaster.QuickSell.DisplayName>
+  <Quartermaster.QuickSell.Description>Adds Sell 1 and Sell all buttons to each line of the Sell tab.</Quartermaster.QuickSell.Description>
+  <Quartermaster.QuickSell.Tooltip>When on, each line of the Sell tab gets Sell 1 and Sell all buttons that sell at once, with no question asked. Off by default.</Quartermaster.QuickSell.Tooltip>
+  <Quartermaster.QuickSell.DisplayCategory>Quartermaster</Quartermaster.QuickSell.DisplayCategory>
+  <Quartermaster.SellNeedsMerchant.DisplayName>Selling needs a merchant</Quartermaster.SellNeedsMerchant.DisplayName>
+  <Quartermaster.SellNeedsMerchant.Description>The Sell tab works only next to a merchant, and sells only to that merchant's store.</Quartermaster.SellNeedsMerchant.Description>
+  <Quartermaster.SellNeedsMerchant.Tooltip>When on, the Sell tab works only while you can talk to a merchant, and sells only to that merchant's store. In multiplayer this applies anyway unless the server allows campaign interactions from anywhere.</Quartermaster.SellNeedsMerchant.Tooltip>
+  <Quartermaster.SellNeedsMerchant.DisplayCategory>Quartermaster</Quartermaster.SellNeedsMerchant.DisplayCategory>
   <Quartermaster.StoreQualityLines.DisplayName>Quality lines in the store</Quartermaster.StoreQualityLines.DisplayName>
   <Quartermaster.StoreQualityLines.Description>Lets you choose how many copies of each quality to sell at an outpost store.</Quartermaster.StoreQualityLines.Description>
   <Quartermaster.StoreQualityLines.Tooltip>When on, the store's two sell tabs list each item's qualities (and clean or tainted genetic material) on lines of their own, so you choose which copies are sold. Turning it on or off applies the next time the store builds its sell lists, such as when you open the store again.</Quartermaster.StoreQualityLines.Tooltip>

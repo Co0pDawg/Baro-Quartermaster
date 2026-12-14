@@ -21,10 +21,12 @@ local core = SBQ.core
 local shared = SBQ.shared
 local manifest = dofile(SBQ.Path .. "/Lua/manifest.lua")
 local locate = dofile(SBQ.Path .. "/Lua/locate.lua")
+local sell = dofile(SBQ.Path .. "/Lua/sell.lua")
 
 local M = {}
 M.manifest = manifest
 M.locate = locate
+M.sell = sell
 
 M.TABLET_ID = "quartermastertablet"
 M.REFRESH_INTERVAL = 1.0 -- seconds from the end of one pass (finishing included) to the next, while a window is open
@@ -47,17 +49,29 @@ M.HOTKEY_SETTING = "Hotkey"
 M.NEEDS_TABLET_SETTING = "HotkeyNeedsTablet"
 M.FINDER_SETTING = "FinderTab"
 M.LOCATE_SETTING = "LocateButton"
-M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, }
+M.SELL_SETTING = "SellFromWindow"
+M.QUICK_SELL_SETTING = "QuickSell"
+M.SELL_MERCHANT_SETTING = "SellNeedsMerchant"
+M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, M.SELL_SETTING, M.QUICK_SELL_SETTING,
+    M.SELL_MERCHANT_SETTING, }
+-- A switch's value when its setting is not found or cannot be read: on, except these (quick selling sells with no
+-- question asked, so it is never on unless the player turned it on).
+M.SWITCH_DEFAULTS = { [M.QUICK_SELL_SETTING] = false, [M.SELL_MERCHANT_SETTING] = false, }
 -- The window's tabs.
 M.TAB_MANIFEST = "manifest"
 M.TAB_FINDER = "finder"
+M.TAB_SELL = "sell"
+-- Seconds between checks whether a sale may be made now (sell.status), while a window is open and selling is on.
+M.SELL_STATUS_INTERVAL = 0.5
+-- The sale messages' colour: GUIStyle.Green.
+M.SELL_MESSAGE_COLOR = { 117, 211, 86, 255, }
 -- Seconds between checks that the hotkey's tablet is still aboard, while its window is open.
 M.TABLET_CHECK_INTERVAL = 1.0
 -- The no-tablet message's colour: GUIStyle.Red (GUIStyle.cs:273), passed as a Color (GUI.AddMessage, GUI.cs:2647).
 M.MESSAGE_COLOR = { 245, 105, 105, 255, }
 -- The tab buttons on the finder's frame: their share of its size, top right (the finder's own mode buttons are at
 -- its top left, its search bar at its bottom, MiniMap.cs:241-316), and their inset from the corner.
-M.FINDER_TABS_SIZE = { 0.4, 0.06, }
+M.FINDER_TABS_SIZE = { 0.55, 0.06, }
 M.FINDER_TABS_OFFSET = { 0.03, 0.035, }
 -- A frame's time when the think hook gives none (seconds).
 M.DEFAULT_DT = 1 / 60
@@ -110,6 +124,17 @@ local texts_cache = nil
 local labels_cache = nil
 local gene_words_cache = nil
 local logged_errors = {}
+-- The Sell tab: whether a sale may be made now (sell.status: state, ctx) and when that was checked; the read in
+-- progress, the last complete one (sell.read_step's result) and when it was started (sell_read_at); the cart ({ [line
+-- key] = qty }), shared by every window; and the allocation of the cart over the stores for that result and cart.
+local sell_state, sell_ctx, sell_checked = "off", nil, nil
+local sell_read, sell_result, sell_read_at = nil, nil, nil
+local sell_version = 0 -- bumped with sell_result
+local cart, cart_version = {}, 0
+local sell_alloc, sell_alloc_key = nil, nil
+local sell_categories = {} -- { [category flag] = item types of sell_result with it }
+local sell_where = nil -- the stores the last status check may sell to (step_sell_status)
+local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened for }), one at a time
 
 -- Helpers ---------------------------------------------------------------------------------------------
 
@@ -134,16 +159,18 @@ local function value_of(setting)
 end
 
 -- Whether a feature switch (M.SWITCHES, found by find_switches) is on, read live (a change in the settings applies
--- at once); one not found is on.
+-- at once); one not found, or that cannot be read, has its default (M.SWITCH_DEFAULTS, else on).
 local function switch_on(name)
+    local default = M.SWITCH_DEFAULTS[name] ~= false
     local setting = switches[name]
-    if setting == nil then return true end
+    if setting == nil then return default end
     local ok, value = pcall(value_of, setting)
     if not ok then
         log_error_once("reading " .. name, value)
-        return true
+        return default
     end
-    return value ~= false
+    if default then return value ~= false end
+    return value == true
 end
 
 local function text(tag, fallback)
@@ -184,6 +211,40 @@ local function get_texts()
                 none = text("quartermaster.findernotablet", "No Quartermaster Tablet aboard to use as an Item Finder."),
             },
             need_tablet = text("quartermaster.needtablet", "A Quartermaster Tablet is needed aboard."),
+            -- The Sell tab's button and its tooltips by sell.status's state.
+            tab_sell = text("quartermaster.tabsell", "Sell"),
+            sell = {
+                ok = text("quartermaster.selltab", "Sell items from the sub to this outpost's stores."),
+                unavailable = text("quartermaster.sellunavailable",
+                    "Selling from the window is not available. See the console (F3)."),
+                campaign = text("quartermaster.sellcampaign", "Selling works only in a campaign."),
+                outpost = text("quartermaster.selloutpost",
+                    "Selling works only while the sub is at a friendly outpost with a store."),
+                permission = text("quartermaster.sellpermission", "You do not have permission to sell the sub's items."),
+                merchant = text("quartermaster.sellmerchant", "Stand next to a merchant to sell."),
+            },
+            sell_reading = text("quartermaster.sellreading", "Reading what can be sold..."),
+            sell_empty = text("quartermaster.sellempty", "Nothing aboard can be sold here."),
+            sell_sellable = text("quartermaster.sellsellable", "[count] sellable"),
+            sell_no_price = text("quartermaster.sellnoprice", "No store here buys this."),
+            sell_no_cash = text("quartermaster.sellnocash", "No store here can pay for this."),
+            sell_left_out = text("quartermaster.sellleftout", "[count] left out: no store can pay"),
+            sell_all = text("quartermaster.sellall", "All"),
+            sell_none = text("quartermaster.sellnone", "None"),
+            sell_clear = text("quartermaster.sellclear", "Clear"),
+            sell_confirm = text("quartermaster.sellconfirm", "Sell"),
+            sell_one = text("quartermaster.sellone", "Sell 1"),
+            sell_everything = text("quartermaster.selleverything", "Sell all"),
+            sell_cart = text("quartermaster.sellcart", "Cart: [count] items, [money]"),
+            sell_box_header = text("quartermaster.sellboxheader", "Sell from the sub"),
+            sell_box_text = text("quartermaster.sellboxtext", "Sell [count] items for [money]?"),
+            sell_done = text("quartermaster.selldone", "Sold [count] items for [money]."),
+            sell_sent = text("quartermaster.sellsent", "Sale sent: [count] items for [money]. The server confirms it."),
+            sell_nothing = text("quartermaster.sellnothing", "Nothing was sold."),
+            sell_failed = text("quartermaster.sellfailed", "The sale stopped. See the console (F3)."),
+            sell_changed = text("quartermaster.sellchanged", "The cart changed, so nothing was sold. Click Sell again."),
+            yes = text("Yes", "Yes"),
+            no = text("No", "No"),
             -- The condition states' words (manifest.CONDITION_STATES).
             conditions = {
                 empty = text("quartermaster.condempty", "empty"),
@@ -481,23 +542,53 @@ local function same_place(from, to)
     pcall(function() to.RectTransform.ScreenSpaceOffset = from.RectTransform.ScreenSpaceOffset end)
 end
 
--- Highlights the shown tab's button on both frames and greys the Item Finder's when it cannot be shown, with why.
+-- Highlights the shown tab's button on both frames and greys the Item Finder's when it cannot be shown, with why. The
+-- Sell button is greyed the same way (view.sell_state, sell.status's), and with the SellFromWindow switch off it is
+-- hidden and left out of its row (GUILayoutGroup skips only children with IgnoreLayoutGroups, GUILayoutGroup.cs:131,
+-- 202), the row laid out again when that changes.
 local function update_tab_buttons(view)
     local texts = get_texts()
     local sets = { view.tab_buttons, }
     if view.finder ~= nil and view.finder.buttons ~= nil then sets[2] = view.finder.buttons end
+    local sell_shown = view.sell_state ~= nil and view.sell_state ~= "off"
     for _, set in ipairs(sets) do
         set.manifest.Selected = view.tab == M.TAB_MANIFEST
         set.finder.Selected = view.tab == M.TAB_FINDER
         set.finder.Enabled = view.finder_state == "ok"
         set.finder.ToolTip = make_rich_string(texts.finder[view.finder_state] or texts.finder.none, false)
+        set.sell.Selected = view.tab == M.TAB_SELL
+        set.sell.Enabled = view.sell_state == "ok"
+        set.sell.ToolTip = make_rich_string(texts.sell[view.sell_state] or texts.sell.unavailable, false)
+        if set.sell_shown ~= sell_shown then
+            set.sell_shown = sell_shown
+            set.sell.Visible = sell_shown
+            set.sell.IgnoreLayoutGroups = not sell_shown
+            pcall(function() set.sell.Parent.Recalculate() end)
+        end
     end
 end
 
--- Shows a tab: the Item Finder's only when the view's finder can be shown (finder_state "ok"), else the Manifest.
+-- The Sell tab's panel shown in place of the manifest's list (on), or the list again (off), in the same body row, so
+-- the search box and the category buttons serve both.
+local function show_sell_panel(view, on)
+    local sv = view.sell
+    if sv == nil then return end
+    view.list.Visible = not on
+    view.list.IgnoreLayoutGroups = on
+    sv.panel.Visible = on
+    sv.panel.IgnoreLayoutGroups = not on
+    view.body.Recalculate()
+end
+
+local build_sell_panel
+local update_category_buttons
+
+-- Shows a tab: the Item Finder's only when the view's finder can be shown (finder_state "ok"), the Sell tab only when
+-- a sale may be made (sell_state "ok"), else the Manifest.
 local function show_tab(view, tab)
     local f = view.finder
     if tab == M.TAB_FINDER and (f == nil or view.finder_state ~= "ok") then tab = M.TAB_MANIFEST end
+    if tab == M.TAB_SELL and view.sell_state ~= "ok" then tab = M.TAB_MANIFEST end
     local was = view.tab
     view.tab = tab
     if tab == M.TAB_FINDER then
@@ -512,6 +603,11 @@ local function show_tab(view, tab)
         end
         if not view.closed then view.frame.Visible = true end
     end
+    if tab == M.TAB_SELL and view.sell == nil then build_sell_panel(view) end
+    if (tab == M.TAB_SELL) ~= (was == M.TAB_SELL) then
+        show_sell_panel(view, tab == M.TAB_SELL)
+        update_category_buttons(view)
+    end
     update_tab_buttons(view)
 end
 
@@ -521,11 +617,12 @@ local function pick_tab(view, tab)
     show_tab(view, tab)
 end
 
--- The two tab buttons (style GUITabButton) in a horizontal layout group; on_pick(tab) handles a click.
+-- The three tab buttons (style GUITabButton) in a horizontal layout group; on_pick(tab) handles a click.
 local function add_tab_buttons(parent_rt, width, on_pick)
     local texts = get_texts()
     local buttons = {}
-    for _, spec in ipairs({ { M.TAB_MANIFEST, "manifest", texts.tab_manifest, }, { M.TAB_FINDER, "finder", texts.tab_finder, }, }) do
+    for _, spec in ipairs({ { M.TAB_MANIFEST, "manifest", texts.tab_manifest, }, { M.TAB_FINDER, "finder", texts.tab_finder, },
+        { M.TAB_SELL, "sell", texts.tab_sell, }, }) do
         local tab = spec[1]
         local button = GUI.Button(GUI.RectTransform(Vector2(width, 1.0), parent_rt), make_raw_lstring(spec[3]),
             GUI.Alignment.Center, "GUITabButton")
@@ -557,7 +654,7 @@ local function ensure_finder_tabs(f)
         group.RectTransform.RelativeOffset = Vector2(M.FINDER_TABS_OFFSET[1], M.FINDER_TABS_OFFSET[2])
     end)
     f.group = group
-    f.buttons = add_tab_buttons(group.RectTransform, 0.49, function(tab) pick_tab(f.view, tab) end)
+    f.buttons = add_tab_buttons(group.RectTransform, 0.32, function(tab) pick_tab(f.view, tab) end)
     group.Recalculate()
 end
 
@@ -600,7 +697,7 @@ end
 
 local function close_view(view)
     pcall(function() view.search.Deselect() end)
-    if view.tab == M.TAB_FINDER then show_tab(view, M.TAB_MANIFEST) end
+    if view.tab == M.TAB_FINDER or view.tab == M.TAB_SELL then show_tab(view, M.TAB_MANIFEST) end
     if view.is_hotkey then
         hotkey_open = false
         return
@@ -621,12 +718,20 @@ end
 
 -- Highlights the selected category's button (All's when none is) and disables each category with no row
 -- listed, except the selected one, which stays clickable when its category empties. Eleven buttons, no rows read.
-local function update_category_buttons(view)
+-- On the Sell tab the same for the item types that can be sold.
+update_category_buttons = function(view)
+    local on_sell = view.tab == M.TAB_SELL
     for _, cb in ipairs(view.category_buttons) do
         local selected = cb.flag == view.category
         cb.button.Selected = selected
         if cb.flag ~= nil then
-            cb.button.Enabled = selected or (rows ~= nil and (row_categories[cb.flag] or 0) > 0)
+            local listed
+            if on_sell then
+                listed = sell_result ~= nil and (sell_categories[cb.flag] or 0) > 0
+            else
+                listed = rows ~= nil and (row_categories[cb.flag] or 0) > 0
+            end
+            cb.button.Enabled = selected or listed
         end
     end
 end
@@ -643,6 +748,7 @@ local function pick_category(view, flag)
     end
     if category ~= view.category then
         view.list.BarScroll = 0
+        if view.sell ~= nil then view.sell.list.BarScroll = 0 end
     end
     view.category = category
     update_category_buttons(view)
@@ -725,6 +831,8 @@ local function build_view(item, frame)
         tab = M.TAB_MANIFEST,
         finder = nil,
         finder_state = nil,
+        sell = nil,
+        sell_state = nil,
         locate_on = true,
         entries = {},
         placeholders = {},
@@ -750,15 +858,15 @@ local function build_view(item, frame)
     local header = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.08), root.RectTransform), true, GUI.Anchor.CenterLeft)
     header.Stretch = true
     local title = GUI.TextBlock(
-        GUI.RectTransform(Vector2(0.5, 1.0), header.RectTransform),
+        GUI.RectTransform(Vector2(0.36, 1.0), header.RectTransform),
         make_rich_string(texts.title, false),
         nil,
         GUI.Style.SubHeadingFont or GUI.Style.Font,
         GUI.Alignment.CenterLeft
     )
     title.CanBeFocused = false
-    -- The two tab buttons, between the title and the close button (the finder's frame has the same two).
-    view.tab_buttons = add_tab_buttons(header.RectTransform, 0.2, function(tab) pick_tab(view, tab) end)
+    -- The three tab buttons, between the title and the close button (the finder's frame has the same three).
+    view.tab_buttons = add_tab_buttons(header.RectTransform, 0.18, function(tab) pick_tab(view, tab) end)
     local close_button = GUI.Button(
         GUI.RectTransform(Vector2(0.1, 1.0), header.RectTransform),
         make_raw_lstring(""),
@@ -780,6 +888,7 @@ local function build_view(item, frame)
     local body = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.85), root.RectTransform), true)
     body.RelativeSpacing = 0.015
     body.Stretch = true
+    view.body = body
     local column = GUI.LayoutGroup(GUI.RectTransform(Vector2(M.CATEGORY_COLUMN_WIDTH, 1.0), body.RectTransform), false,
         GUI.Anchor.TopCenter)
     column.AbsoluteSpacing = M.CATEGORY_SPACING
@@ -1252,6 +1361,609 @@ render = function(view)
     view.dirty = false
 end
 
+-- Sell tab --------------------------------------------------------------------------------------------
+-- The Manifest's frame with its search box and category buttons, the list replaced by the Sell panel: one row per
+-- item type the game would sell from the sub (sell.read_step's groups), under it one line per variant (the store's
+-- own sell lines' split), each with how many are sellable, the price each, the store that would buy, a quantity picker
+-- (less, more, all, none) and the line's total; a footer with the cart's total, Clear and Confirm. With QuickSell on
+-- each line also gets Sell 1 and Sell all. The list is built and brought up to date as the Manifest's is: rows built
+-- once and kept, at most ROWS_PER_FRAME built and WALK_PER_FRAME item types walked a frame, only changed texts written.
+
+local function format_money(amount)
+    local ok, value = pcall(function() return shared.localized_value(TextManager.FormatCurrency(amount)) end)
+    if ok and type(value) == "string" and value ~= "" then return value end
+    return tostring(amount) .. " mk"
+end
+
+-- template with [count] and [money] filled in.
+local function fill(template, count, money)
+    local s = template:gsub("%[count%]", tostring(count))
+    if money ~= nil then s = s:gsub("%[money%]", (money:gsub("%%", "%%%%"))) end
+    return s
+end
+
+-- An item type's name and categories for the Sell list (sell.new_read's describe).
+local function sell_describe(item, pid)
+    local prefab = item.Prefab
+    local name = shared.localized_value(prefab.Name)
+    if name == "" then name = pid end
+    local ok, categories = pcall(manifest.category_set, prefab.Category)
+    return { name = name, categories = ok and categories or {}, }
+end
+
+-- A line's label: its gene variant's, else the quality's short name.
+local function variant_label(line)
+    if line.label ~= nil then return line.label end
+    local v = line.variant
+    if type(v) ~= "number" then return tostring(v) end
+    local names = get_quality_names()
+    return names[v] or (v > 3 and names[3]) or ("Q" .. tostring(v))
+end
+
+-- The cart spread over the stores (sell.allocate) for the shown read and the cart, computed again only when either
+-- changed.
+local function current_alloc()
+    if sell_result == nil then return nil end
+    local key = sell_version .. ":" .. cart_version
+    if sell_alloc_key ~= key then
+        local counts = {}
+        for pid, group in pairs(sell_result.by_pid) do counts[pid] = group.count_by_variant end
+        sell_alloc = sell.allocate(sell.clamp_lines(sell_result.order, cart, counts), sell.alloc_stores(sell_result))
+        sell_alloc_key = key
+    end
+    return sell_alloc
+end
+
+-- The best price for an item type among the stores that can pay for a copy, and that store's name; priced: some store
+-- here buys it at all.
+local function best_store(pid)
+    local best_price, best_name, priced = nil, nil, false
+    local prices = sell_result.prices[pid] or {}
+    for _, s in ipairs(sell_result.stores) do
+        local price = prices[s.id]
+        if price ~= nil then
+            priced = true
+            if s.balance >= price and (best_price == nil or price > best_price) then best_price, best_name = price, s.name end
+        end
+    end
+    return best_price, best_name, priced
+end
+
+local function store_name(id)
+    for _, s in ipairs(sell_result.stores) do
+        if s.id == id then return s.name end
+    end
+    return id
+end
+
+-- Sets a line's quantity in the cart, kept within 0 and the copies the last read found.
+local function set_cart(key, qty)
+    local line = sell_result ~= nil and sell_result.lines[key] or nil
+    if line == nil then return end
+    qty = math.max(0, math.min(line.count, qty))
+    if qty == 0 then qty = nil end
+    if cart[key] ~= qty then
+        cart[key] = qty
+        cart_version = cart_version + 1
+    end
+end
+
+-- An item type's quantity in the cart: the sum of its lines.
+local function row_qty(group)
+    local n = 0
+    for _, line in ipairs(group.variants) do n = n + (cart[line.key] or 0) end
+    return n
+end
+
+-- Sets an item type's quantity as a whole (its row's picker), kept within 0 and the copies the last read found: its
+-- lines filled in the store's default sale order, lowest variants first, and emptied the reverse way, keeping what
+-- the lines already hold where it fits (core.reconcile_choice, the store screen's own rule for a crate quantity).
+local function set_row(pid, qty)
+    local group = sell_result ~= nil and sell_result.by_pid[pid] or nil
+    if group == nil then return end
+    local prev = {}
+    for _, line in ipairs(group.variants) do prev[line.variant] = cart[line.key] end
+    local choice = core.reconcile_choice(group.count_by_variant, prev, math.max(0, math.min(group.total, qty))) or {}
+    local changed = false
+    for _, line in ipairs(group.variants) do
+        local q = choice[line.variant]
+        if q ~= nil and q <= 0 then q = nil end
+        if cart[line.key] ~= q then
+            cart[line.key] = q
+            changed = true
+        end
+    end
+    if changed then cart_version = cart_version + 1 end
+end
+
+-- A new read's lines may hold fewer copies: the cart is cut to them, and lines gone are dropped.
+local function clamp_cart()
+    local changed = false
+    for key, qty in pairs(cart) do
+        local line = sell_result.lines[key]
+        local max = line ~= nil and line.count or 0
+        if qty > max then
+            cart[key] = max > 0 and max or nil
+            changed = true
+        end
+    end
+    if changed then cart_version = cart_version + 1 end
+end
+
+local function say(message)
+    local c = M.SELL_MESSAGE_COLOR
+    pcall(function() GUI.AddMessage(message, Color(c[1], c[2], c[3], c[4])) end)
+end
+
+-- Sells sale_cart (sell.sell) and says what was sold; empties: the cart is emptied once the sale ran (a sale from
+-- Confirm). A sale no longer allowed (sell.status not "ok": the merchant walked away from, the sub undocked) sells
+-- nothing, keeps the cart and says why; the tab shows it at once. The list is read again at once. An error is logged
+-- once and turns selling off for this load (nothing more is sold).
+local function do_sell(sale_cart, empties)
+    if sell_result == nil then return end
+    local texts = get_texts()
+    local ok, summary = pcall(sell.sell, sell_result.order, sale_cart, switch_on(M.SELL_MERCHANT_SETTING))
+    sell_read, sell_read_at, sell_checked = nil, nil, nil
+    if not ok then
+        log_error_once("Sell", summary)
+        sell.disable()
+        say(texts.sell_failed)
+        return
+    end
+    if summary.state ~= "ok" then
+        say(texts.sell[summary.state] or texts.sell.unavailable)
+        return
+    end
+    if empties then cart = {} end
+    cart_version = cart_version + 1
+    if summary.count <= 0 then
+        say(texts.sell_nothing)
+        return
+    end
+    -- In multiplayer the server pays once it accepts the sale.
+    local template = summary.multiplayer and texts.sell_sent or texts.sell_done
+    say(fill(template, summary.count, format_money(summary.money)))
+end
+
+-- A GUIMessageBox's button i (1-based): Buttons reaches Lua as a table, or as a 0-based list once its type is
+-- registered.
+local function box_button(box, i)
+    local buttons = box.Buttons
+    if type(buttons) == "table" then return buttons[i] end
+    return buttons[i - 1]
+end
+
+-- Whether two carts hold the same lines and quantities.
+local function same_cart(a, b)
+    for key, qty in pairs(a) do
+        if b[key] ~= qty then return false end
+    end
+    for key in pairs(b) do
+        if a[key] == nil then return false end
+    end
+    return true
+end
+
+-- Whether the yes/no box is still open (GUIMessageBox.Closed, GUIMessageBox.cs:89).
+local function box_open(box)
+    local ok, closed = pcall(function() return box.Closed end)
+    return ok and closed ~= true
+end
+
+-- Confirm: the game's yes/no box (as the store's Sell, Store.cs:2580-2592), naming the count and the total, one open
+-- at a time. Yes sells the cart it was opened for; a cart changed since only closes the box and says so.
+local function confirm_sale()
+    if sell_box ~= nil and box_open(sell_box.box) then return end
+    sell_box = nil
+    local alloc = current_alloc()
+    if alloc == nil or alloc.count <= 0 then return end
+    local texts = get_texts()
+    local sale_cart = {}
+    for key, qty in pairs(cart) do sale_cart[key] = qty end
+    local box = GUI.MessageBox(make_rich_string(texts.sell_box_header, false),
+        make_rich_string(fill(texts.sell_box_text, alloc.count, format_money(alloc.total)), false),
+        { make_raw_lstring(texts.yes), make_raw_lstring(texts.no), })
+    local pending = { box = box, cart = sale_cart, }
+    sell_box = pending
+    local function close()
+        if sell_box == pending then sell_box = nil end
+        pcall(function() box.Close() end)
+    end
+    box_button(box, 1).OnClicked = function()
+        close()
+        try("sell.Yes", function()
+            if same_cart(sale_cart, cart) then
+                do_sell(sale_cart, true)
+            else
+                say(texts.sell_changed)
+            end
+        end)
+        return true
+    end
+    box_button(box, 2).OnClicked = function()
+        close()
+        return true
+    end
+end
+
+local function quick_sell(key, qty)
+    local line = sell_result ~= nil and sell_result.lines[key] or nil
+    if line == nil then return end
+    do_sell({ [key] = qty or line.count, }, false)
+end
+
+local function set_enabled(entry, field, button, value)
+    if entry[field] == value then return end
+    button.Enabled = value
+    entry[field] = value
+end
+
+-- The Sell panel, built the first time a view shows the Sell tab: in the body row beside the category buttons, hidden
+-- and left out of the row until shown (show_sell_panel).
+build_sell_panel = function(view)
+    local texts = get_texts()
+    local panel = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0 - M.CATEGORY_COLUMN_WIDTH, 1.0), view.body.RectTransform),
+        false)
+    panel.UserData = "qm_sell_panel"
+    panel.RelativeSpacing = 0.01
+    panel.Stretch = true
+    panel.Visible = false
+    panel.IgnoreLayoutGroups = true
+    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.9), panel.RectTransform))
+    list.UserData = "qm_sell_list"
+    local footer = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.08), panel.RectTransform), true, GUI.Anchor.CenterLeft)
+    footer.Stretch = true
+    footer.RelativeSpacing = 0.02
+    footer.UserData = "qm_sell_footer"
+    local cart_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.56, 1.0), footer.RectTransform), make_rich_string("", false),
+        nil, GUI.Style.Font, GUI.Alignment.CenterLeft)
+    cart_block.CanBeFocused = false
+    cart_block.UserData = "qm_sell_cart"
+    local clear = GUI.Button(GUI.RectTransform(Vector2(0.2, 1.0), footer.RectTransform), make_raw_lstring(texts.sell_clear),
+        GUI.Alignment.Center, "GUIButtonSmall")
+    clear.UserData = "qm_sell_clear"
+    clear.OnClicked = function()
+        try("sell.Clear", function()
+            if next(cart) ~= nil then
+                cart = {}
+                cart_version = cart_version + 1
+            end
+        end)
+        return true
+    end
+    local confirm = GUI.Button(GUI.RectTransform(Vector2(0.2, 1.0), footer.RectTransform),
+        make_raw_lstring(texts.sell_confirm), GUI.Alignment.Center, "GUIButtonSmall")
+    confirm.UserData = "qm_sell_confirm"
+    confirm.OnClicked = function()
+        try("sell.Confirm", confirm_sale)
+        return true
+    end
+    footer.Recalculate()
+    panel.Recalculate()
+    view.sell = { panel = panel, list = list, cart_block = cart_block, clear = clear, confirm = confirm, entries = {},
+        placeholders = {}, layout = nil, layout_full = false, width = nil, quick = nil, walk = nil, dirty = false,
+        rendered = nil, footer_key = nil, }
+end
+
+local function sell_block(layout, width, user_data, align, font)
+    local block = GUI.TextBlock(GUI.RectTransform(Vector2(width, 1.0), layout.RectTransform), make_rich_string("", false),
+        nil, font or GUI.Style.SmallFont or GUI.Style.Font, align or GUI.Alignment.CenterLeft)
+    block.CanBeFocused = false
+    block.UserData = user_data
+    return block
+end
+
+local function sell_button(layout, width, label, user_data, on_click)
+    local button = GUI.Button(GUI.RectTransform(Vector2(width, 0.9), layout.RectTransform), make_raw_lstring(label),
+        GUI.Alignment.Center, "GUIButtonSmall")
+    button.UserData = user_data
+    button.OnClicked = function()
+        try(user_data, on_click)
+        return true
+    end
+    return button
+end
+
+-- An item type's row: its name, how many are sellable, and its own picker (less, more, all, none) for the item type
+-- as a whole (set_row), its quantity the sum of its lines, and the total of its lines. Not a button: its buttons sit
+-- in it, as on a line, lined up with the lines' columns.
+local function add_sell_head(sv, pid, texts)
+    local layout = GUI.LayoutGroup(GUI.RectTransform(Point(sv.width, row_height()), sv.list.Content.RectTransform), true,
+        GUI.Anchor.CenterLeft)
+    layout.RectTransform.Parent = nil
+    layout.Stretch = true
+    layout.CanBeFocused = false
+    layout.UserData = "qm_sell_head:" .. pid
+    local entry = { comp = layout, }
+    entry.name = sell_block(layout, sv.quick and 0.31 or 0.38, "qm_sell_name", GUI.Alignment.CenterLeft, GUI.Style.Font)
+    entry.count = sell_block(layout, 0.16, "qm_sell_count", GUI.Alignment.CenterRight)
+    local function row_now()
+        local group = sell_result ~= nil and sell_result.by_pid[pid] or nil
+        return group ~= nil and row_qty(group) or 0, group
+    end
+    entry.less = sell_button(layout, 0.05, "-", "qm_sell_row_less", function() set_row(pid, row_now() - 1) end)
+    entry.qty = sell_block(layout, 0.05, "qm_sell_row_qty", GUI.Alignment.Center)
+    entry.more = sell_button(layout, 0.05, "+", "qm_sell_row_more", function() set_row(pid, row_now() + 1) end)
+    entry.all = sell_button(layout, 0.07, texts.sell_all, "qm_sell_row_all", function()
+        local _, group = row_now()
+        if group ~= nil then set_row(pid, group.total) end
+    end)
+    entry.none = sell_button(layout, 0.07, texts.sell_none, "qm_sell_row_none", function() set_row(pid, 0) end)
+    entry.total = sell_block(layout, 0.1, "qm_sell_row_total", GUI.Alignment.CenterRight)
+    -- Under the lines' quick buttons: empty, so the columns line up.
+    if sv.quick then sell_block(layout, 0.14, nil) end
+    layout.Recalculate()
+    entry.name_fit = fit_of(entry.name)
+    return entry
+end
+
+-- A variant's line. The buttons act on the line's key, read against the shown read when clicked.
+local function add_sell_line(sv, line, texts)
+    local layout = GUI.LayoutGroup(GUI.RectTransform(Point(sv.width, line_height()), sv.list.Content.RectTransform), true,
+        GUI.Anchor.CenterLeft)
+    layout.RectTransform.Parent = nil
+    layout.Stretch = true
+    layout.CanBeFocused = false
+    layout.UserData = "qm_sell_line:" .. line.key
+    local key = line.key
+    local entry = { comp = layout, }
+    sell_block(layout, 0.03, nil)
+    entry.label = sell_block(layout, 0.16, "qm_sell_label")
+    entry.avail = sell_block(layout, 0.06, "qm_sell_avail", GUI.Alignment.CenterRight)
+    entry.price = sell_block(layout, 0.1, "qm_sell_price", GUI.Alignment.CenterRight)
+    entry.store = sell_block(layout, sv.quick and 0.12 or 0.19, "qm_sell_store")
+    entry.less = sell_button(layout, 0.05, "-", "qm_sell_less", function() set_cart(key, (cart[key] or 0) - 1) end)
+    entry.qty = sell_block(layout, 0.05, "qm_sell_qty", GUI.Alignment.Center)
+    entry.more = sell_button(layout, 0.05, "+", "qm_sell_more", function() set_cart(key, (cart[key] or 0) + 1) end)
+    entry.all = sell_button(layout, 0.07, texts.sell_all, "qm_sell_all", function()
+        local l = sell_result ~= nil and sell_result.lines[key] or nil
+        if l ~= nil then set_cart(key, l.count) end
+    end)
+    entry.none = sell_button(layout, 0.07, texts.sell_none, "qm_sell_none", function() set_cart(key, 0) end)
+    entry.total = sell_block(layout, 0.1, "qm_sell_total", GUI.Alignment.CenterRight)
+    if sv.quick then
+        entry.one = sell_button(layout, 0.07, texts.sell_one, "qm_sell_one", function() quick_sell(key, 1) end)
+        entry.every = sell_button(layout, 0.07, texts.sell_everything, "qm_sell_every", function() quick_sell(key, nil) end)
+    end
+    layout.Recalculate()
+    entry.label_fit = fit_of(entry.label)
+    entry.store_fit = fit_of(entry.store)
+    return entry
+end
+
+-- A row's texts and buttons: its quantity the sum of its lines, its total theirs (alloc).
+local function update_sell_head(entry, group, texts, alloc)
+    set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
+    set_text(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
+    local qty, money = row_qty(group), 0
+    for _, line in ipairs(group.variants) do
+        local share = alloc ~= nil and alloc.lines[line.key] or nil
+        for _, part in ipairs(share ~= nil and share.parts or {}) do money = money + part.qty * part.price end
+    end
+    local _, _, priced = best_store(group.pid)
+    set_text(entry, "qty_text", entry.qty, tostring(qty))
+    set_text(entry, "total_text", entry.total, format_money(money))
+    set_enabled(entry, "less_on", entry.less, qty > 0)
+    set_enabled(entry, "none_on", entry.none, qty > 0)
+    set_enabled(entry, "more_on", entry.more, priced and qty < group.total)
+    set_enabled(entry, "all_on", entry.all, priced and qty < group.total)
+end
+
+-- A line's texts and buttons for the cart and its allocation over the stores (alloc).
+local function update_sell_line(entry, line, texts, alloc)
+    local qty = cart[line.key] or 0
+    set_fit(entry, "label_text", entry.label, entry.label_fit, variant_label(line))
+    set_text(entry, "avail_text", entry.avail, tostring(line.count))
+    local share = alloc ~= nil and alloc.lines[line.key] or nil
+    local price, store_text
+    local total = 0
+    local priced = true
+    if share ~= nil and share.qty > 0 then
+        local names = {}
+        for _, part in ipairs(share.parts) do
+            names[#names + 1] = store_name(part.store)
+            total = total + part.qty * part.price
+        end
+        price = share.parts[1].price
+        store_text = table.concat(names, " + ")
+    else
+        price, store_text, priced = best_store(line.pid)
+        if not priced then
+            store_text = texts.sell_no_price
+        elseif price == nil then
+            store_text = texts.sell_no_cash
+        end
+        -- In the cart but nothing of it allocated: the left-out mark says why.
+        if share ~= nil and share.short > 0 and priced then store_text = nil end
+    end
+    if share ~= nil and share.short > 0 then
+        local mark = fill(texts.sell_left_out, share.short)
+        store_text = store_text ~= nil and (store_text .. "; " .. mark) or mark
+    end
+    set_text(entry, "price_text", entry.price, price ~= nil and format_money(price) or "-")
+    set_fit(entry, "store_text", entry.store, entry.store_fit, store_text)
+    set_text(entry, "qty_text", entry.qty, tostring(qty))
+    set_text(entry, "total_text", entry.total, format_money(total))
+    set_enabled(entry, "less_on", entry.less, qty > 0)
+    set_enabled(entry, "none_on", entry.none, qty > 0)
+    set_enabled(entry, "more_on", entry.more, priced and qty < line.count)
+    set_enabled(entry, "all_on", entry.all, priced and qty < line.count)
+    if entry.one ~= nil then
+        set_enabled(entry, "one_on", entry.one, price ~= nil)
+        set_enabled(entry, "every_on", entry.every, price ~= nil)
+    end
+end
+
+-- Walks one item type for sell_render: builds its row and lines (within the frame's build budget, else false and it is
+-- walked again next frame) and brings them up to date.
+local function walk_sell_group(sv, walk, group, texts, alloc)
+    local head_key = "h\1" .. group.pid
+    local head = sv.entries[head_key]
+    if head == nil then
+        if walk.built >= M.ROWS_PER_FRAME then return false end
+        head = add_sell_head(sv, group.pid, texts)
+        sv.entries[head_key] = head
+        walk.built = walk.built + 1
+    end
+    for _, line in ipairs(group.variants) do
+        if sv.entries[line.key] == nil then
+            if walk.built >= M.ROWS_PER_FRAME then return false end
+            sv.entries[line.key] = add_sell_line(sv, line, texts)
+            walk.built = walk.built + 1
+        end
+    end
+    update_sell_head(head, group, texts, alloc)
+    walk.placed[#walk.placed + 1] = head.comp
+    walk.keys[#walk.keys + 1] = head_key
+    for _, line in ipairs(group.variants) do
+        local entry = sv.entries[line.key]
+        update_sell_line(entry, line, texts, alloc)
+        walk.placed[#walk.placed + 1] = entry.comp
+        walk.keys[#walk.keys + 1] = line.key
+    end
+    return true
+end
+
+-- Brings the Sell list up to date with the last read, the cart, the search text and the category, as render does for
+-- the Manifest; and the footer with the cart's count and total.
+local function sell_render(view, quick)
+    local sv = view.sell
+    local texts = get_texts()
+    local width = sv.list.Content.Rect.Width
+    if width <= 0 then width = math.floor(view.frame.Rect.Width * 0.8) end
+    if sv.width ~= width or sv.quick ~= quick then
+        -- Sized in pixels, and the quick buttons are columns of the lines: built again.
+        sv.width, sv.quick = width, quick
+        sv.entries, sv.placeholders = {}, {}
+        sv.layout, sv.layout_full, sv.walk, sv.rendered = nil, false, nil, nil
+    end
+    local alloc = current_alloc()
+    local footer_key = sell_version .. ":" .. cart_version
+    if sv.footer_key ~= footer_key then
+        local count, money = alloc ~= nil and alloc.count or 0, alloc ~= nil and alloc.total or 0
+        set_text(sv, "cart_text", sv.cart_block, fill(texts.sell_cart, count, format_money(money)))
+        set_enabled(sv, "confirm_on", sv.confirm, count > 0)
+        set_enabled(sv, "clear_on", sv.clear, next(cart) ~= nil)
+        sv.footer_key = footer_key
+    end
+    local rendered = table.concat({ sell_version, cart_version, view.query, tostring(view.category), }, "\1")
+    if sv.rendered ~= rendered then
+        sv.walk = nil
+        sv.rendered = rendered
+    elseif not sv.dirty then
+        return
+    end
+    local walk = sv.walk
+    if walk == nil then
+        walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), cat = view.category, }
+        sv.walk = walk
+        sv.dirty = true
+        update_category_buttons(view)
+    end
+    walk.built = 0
+    local groups = sell_result ~= nil and sell_result.groups or {}
+    local walked = 0
+    while walk.next <= #groups do
+        if walked >= M.WALK_PER_FRAME then break end
+        walked = walked + 1
+        local group = groups[walk.next]
+        if manifest.matches_key(group, walk.q) and manifest.matches_category(group, walk.cat) then
+            if not walk_sell_group(sv, walk, group, texts, alloc) then break end
+            walk.shown = walk.shown + 1
+        end
+        walk.next = walk.next + 1
+    end
+    if walk.next <= #groups then
+        if not sv.layout_full and #walk.placed > 0 then
+            apply_layout(sv, walk.placed, table.concat(walk.keys, "\n"))
+        end
+        return
+    end
+    local placed, keys = walk.placed, walk.keys
+    if walk.shown == 0 then
+        local tag, message = "qm_sell_empty", texts.sell_empty
+        if sell_result == nil then tag, message = "qm_sell_reading", texts.sell_reading end
+        placed[#placed + 1] = placeholder(sv, tag, message, width)
+        keys[#keys + 1] = "\2" .. tag
+    end
+    apply_layout(sv, placed, table.concat(keys, "\n"))
+    sv.layout_full = walk.shown > 0
+    sv.walk = nil
+    sv.dirty = false
+end
+
+-- A new complete read: shown, the categories with a sellable item type counted, and the cart cut to it.
+local function take_sell_result(result)
+    sell_result = result
+    sell_version = sell_version + 1
+    sell_categories = {}
+    for _, group in ipairs(result.groups) do
+        for flag in pairs(group.categories) do sell_categories[flag] = (sell_categories[flag] or 0) + 1 end
+    end
+    clamp_cart()
+end
+
+local function reset_sell()
+    sell_state, sell_ctx, sell_checked = "off", nil, nil
+    sell_read, sell_result, sell_read_at = nil, nil, nil
+    sell_version = sell_version + 1
+    cart, cart_version = {}, cart_version + 1
+    sell_alloc, sell_alloc_key = nil, nil
+    sell_categories = {}
+    sell_where = nil
+    sell_box = nil
+end
+
+-- Whether a sale may be made now (sell.status), checked at most every SELL_STATUS_INTERVAL while a window is open and
+-- the SellFromWindow switch is on. Where the sale would go changing (another location, or another merchant's store)
+-- drops the read shown, so a price or a store is never shown for stores the sale would not reach. A check that throws
+-- is logged once and turns selling off for this load.
+local function step_sell_status(now)
+    if sell_checked ~= nil and now - sell_checked < M.SELL_STATUS_INTERVAL then return end
+    sell_checked = now
+    local ok, state, ctx = pcall(sell.status, switch_on(M.SELL_MERCHANT_SETTING))
+    if not ok then
+        log_error_once("Sell.status", state)
+        sell.disable()
+        state, ctx = "unavailable", nil
+    end
+    local where = nil
+    if ctx ~= nil then
+        local ids = {}
+        for _, info in ipairs(ctx.stores) do ids[#ids + 1] = tostring(info.Identifier) end
+        -- The stores it may sell to (another location comes with a new round, which resets all this: M.round_end).
+        where = table.concat(ids, "\1")
+    end
+    if where ~= sell_where then
+        sell_where = where
+        sell_read, sell_result, sell_read_at = nil, nil, nil
+        sell_version = sell_version + 1
+    end
+    sell_state, sell_ctx = state, ctx
+end
+
+-- One frame of reading what can be sold, while a window shows the Sell tab: a read starts at once when there is none
+-- yet (the tab shown, or a sale made), else READ_INTERVAL after the last one, and goes on at most sell.ITEMS_PER_FRAME
+-- items or sell.PRICES_PER_FRAME prices a frame. A read that throws is logged once and tried again after the interval.
+local function step_sell_read(now)
+    if sell_read == nil then
+        if sell_read_at ~= nil and now - sell_read_at < sell.READ_INTERVAL then return end
+        sell_read = sell.new_read(sell_ctx, sell_describe)
+        sell_read_at = now
+    end
+    local ok, done = pcall(sell.read_step, sell_read)
+    if not ok then
+        log_error_once("Sell.read", done)
+        sell_read = nil
+        return
+    end
+    if done then
+        take_sell_result(sell_read.result)
+        sell_read = nil
+        sell_read_at = now
+    end
+end
+
 -- Hotkey ----------------------------------------------------------------------------------------------
 
 -- The setting, or nil and why not (the line the console shows).
@@ -1283,24 +1995,29 @@ local function find_hotkey()
 end
 
 -- The feature switches (M.SWITCHES, bool settings), as organize.lua finds its settings: one not found, or whose
--- lookup throws, counts as on, said once in the console. Without LuaCs's mod settings (find_hotkey said so) all are
--- on, said nothing more.
+-- lookup throws, has its default (on, except M.SWITCH_DEFAULTS), said once in the console. Without LuaCs's mod settings
+-- (find_hotkey said so) all have their default, said nothing more.
 local function find_switches()
     local found = {}
     if ConfigService == nil or SettingBase == nil or SBQ.Package == nil then return found end
-    local missing = {}
+    local missing_on, missing_off = {}, {}
     for _, name in ipairs(M.SWITCHES) do
         local ok, has, setting = pcall(function()
             return ConfigService.TryGetConfig(SettingBase.Boolean, SBQ.Package, name)
         end)
         if ok and has == true and setting ~= nil then
             found[name] = setting
+        elseif M.SWITCH_DEFAULTS[name] == false then
+            missing_off[#missing_off + 1] = name
         else
-            missing[#missing + 1] = name
+            missing_on[#missing_on + 1] = name
         end
     end
-    if #missing > 0 then
-        SBQ.log("setting not found: " .. table.concat(missing, ", ") .. "; treated as on.")
+    if #missing_on > 0 then
+        SBQ.log("setting not found: " .. table.concat(missing_on, ", ") .. "; treated as on.")
+    end
+    if #missing_off > 0 then
+        SBQ.log("setting not found: " .. table.concat(missing_off, ", ") .. "; treated as off.")
     end
     return found
 end
@@ -1514,7 +2231,7 @@ local function tick(dt)
                 views[id] = nil
             else
                 -- Put away: the window opens on the Manifest the next time the tablet is held.
-                if view.tab == M.TAB_FINDER then show_tab(view, M.TAB_MANIFEST) end
+                if view.tab == M.TAB_FINDER or view.tab == M.TAB_SELL then show_tab(view, M.TAB_MANIFEST) end
                 if view.closed then
                     -- Closed with the close button: the window comes back the next time the tablet is held.
                     view.closed = false
@@ -1577,10 +2294,11 @@ local function tick(dt)
     end
 
     if #open == 0 then
-        -- Closed: no scanning. A pass in progress, finishing work included, is dropped.
+        -- Closed: no scanning. A pass in progress, finishing work included, is dropped, and so is a Sell read.
         pass = nil
         stats = nil
         was_open = false
+        sell_read = nil
         return
     end
     local started = M.clock()
@@ -1595,10 +2313,31 @@ local function tick(dt)
         count_failed = false
         rows_version = rows_version + 1
         last_scan = nil
+        -- What can be sold is read again too (the cart is kept, cut to the new read).
+        sell_result, sell_read_at, sell_checked = nil, nil, nil
+        sell_version = sell_version + 1
+    end
+
+    local sell_on = switch_on(M.SELL_SETTING)
+    if sell_on then
+        step_sell_status(now)
+    elseif sell_state ~= "off" then
+        sell_state, sell_ctx, sell_read = "off", nil, nil
+    end
+    -- The manifest is counted only while a window shows a tab other than Sell: on the Sell tab a frame reads what can
+    -- be sold instead, never both.
+    local manifest_needed, sell_needed = false, false
+    for _, view in ipairs(open) do
+        if view.tab == M.TAB_SELL and sell_state == "ok" then sell_needed = true else manifest_needed = true end
+    end
+    if sell_needed then step_sell_read(now) else sell_read = nil end
+    if not manifest_needed then
+        pass = nil
+        stats = nil
     end
 
     -- Time-gated only, so a scan that keeps failing is retried once per interval, not every frame.
-    if pass == nil and (last_scan == nil or now - last_scan >= M.REFRESH_INTERVAL) then
+    if manifest_needed and pass == nil and (last_scan == nil or now - last_scan >= M.REFRESH_INTERVAL) then
         pass = manifest.new_pass(try, get_gene_words())
         if report_pending and stats == nil then
             stats = { frames = 0, total = 0, worst = 0, ended = nil, }
@@ -1628,12 +2367,21 @@ local function tick(dt)
         locate_version = locate.version()
     end
     local state = list_state()
+    local quick_on = sell_on and switch_on(M.QUICK_SELL_SETTING)
     local drawing = false
     for _, view in ipairs(open) do
         if view.is_hotkey and view.tab == M.TAB_FINDER then
             try("finder", function() run_hotkey_finder(view, ctl, dt, now, held) end)
         end
         update_finder(view, finder_on, ctl)
+        if view.sell_state ~= sell_state then
+            view.sell_state = sell_state
+            if view.tab == M.TAB_SELL and sell_state ~= "ok" then
+                show_tab(view, M.TAB_MANIFEST)
+            else
+                update_tab_buttons(view)
+            end
+        end
         if view.locate_on ~= locate_on then
             -- The Locate column shown or hidden: the rows are built again (as for a new width).
             view.locate_on = locate_on
@@ -1649,7 +2397,19 @@ local function tick(dt)
             view.category = nil
         end
         view.query = query
-        if view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state
+        if view.tab == M.TAB_SELL then
+            -- The manifest's list is hidden: only the Sell list is brought up to date. A redraw that throws is logged
+            -- once and turns selling off for this load; the window goes back to the Manifest.
+            local ok, err = pcall(sell_render, view, quick_on)
+            if not ok then
+                log_error_once("Sell.render", err)
+                sell.disable()
+                sell_state, sell_ctx, sell_checked = "unavailable", nil, nil
+                view.sell_state = sell_state
+                show_tab(view, M.TAB_MANIFEST)
+            end
+            drawing = drawing or view.sell.dirty
+        elseif view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state
             or view.rendered_category ~= view.category or view.rendered_locate ~= locate_version
             or view.width == nil then
             view.walk = nil
@@ -1728,6 +2488,14 @@ function M.round_end()
     count_failed = false
     rows_version = rows_version + 1
     last_scan = nil
+    -- The Sell tab forgets this round's read and cart.
+    reset_sell()
+end
+
+-- The Sell tab's state for tests and the console: { state (sell.status's, "off" with the switch off), result (the
+-- last complete read), cart ({ [line key] = qty }), reading (a read is in progress) }.
+function M.get_sell()
+    return { state = sell_state, result = sell_result, cart = cart, reading = sell_read ~= nil, }
 end
 
 -- Registers the per-frame check. Re-running it (cl_reloadlua) replaces the hook under the same name, removes the
@@ -1761,8 +2529,11 @@ function M.install()
     labels_cache = nil
     gene_words_cache = nil
     logged_errors = {}
+    reset_sell()
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.
     locate.install(try)
+    -- The Sell tab's types, statics and enums; a failure is logged once and greys the tab.
+    sell.install(try)
     remove_window_patch()
     -- The crew walk reads GameSession.CrewManager. Registering a type twice is harmless, and the store may not
     -- have loaded; a failure here shows up later as one logged scan error.

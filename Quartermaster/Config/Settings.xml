@@ -10,6 +10,9 @@
     <Setting Name="HotkeyNeedsTablet" Type="bool" Value="true" />
     <Setting Name="FinderTab" Type="bool" Value="true" />
     <Setting Name="LocateButton" Type="bool" Value="true" />
+    <Setting Name="SellFromWindow" Type="bool" Value="true" />
+    <Setting Name="QuickSell" Type="bool" Value="false" />
+    <Setting Name="SellNeedsMerchant" Type="bool" Value="false" />
     <Setting Name="OrganizeEnabled" Type="bool" Value="true" />
     <Setting Name="OrganizeKeepStacks" Type="rangeInt" Value="1" Min="1" Max="5" Steps="5" />
     <Setting Name="OrganizeSort" Type="listString" Value="Name">

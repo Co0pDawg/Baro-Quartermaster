@@ -46,6 +46,9 @@ local active = false
 local registered_patches = {} -- array of { id, class_name, method, param_types, hook_type }
 local logged_errors = {}
 local active_sale = nil -- set only for the duration of CargoManager.SellItems
+-- A sale from outside the store screen (M.sell_steered): { store_id, choices = { [prefab_id] = { [variant] = count } },
+-- ran, reason, sale }, set only for the duration of that one CargoManager.SellItems call.
+local steer = nil
 local owned_totals = {} -- prefab_id -> vanilla OwnedItems[prefab].Total
 local owned_high = {} -- prefab_id -> { [variant] = count } for every variant but the base (Normal, Clean)
 local owned_labels = {} -- prefab_id -> { [variant] = label } for genetic material's variants
@@ -211,33 +214,36 @@ end
 
 -- Item extraction helpers -------------------------------------------------------------------------
 
+-- One item's record, or nil when keep_all is false and the item is removed or has no prefab.
+local function read_item_record(item, keep_all)
+    if not keep_all and item.Removed == true then return nil end
+    local pid = prefab_id_of(item.Prefab)
+    if not keep_all and pid == nil then return nil end
+    local q = item.Quality
+    if type(q) ~= "number" then q = 0 end
+    local cond_pct = item.ConditionPercentage
+    if type(cond_pct) ~= "number" then cond_pct = 100 end
+    local cond = item.Condition
+    if type(cond) ~= "number" then cond = cond_pct end
+    local variant, variant_label = read_variant(item, pid)
+    return {
+        item = item,
+        id = item.ID or 0,
+        prefab_id = pid,
+        quality = q,
+        variant = variant,
+        variant_label = variant_label,
+        condition_pct = cond_pct,
+        condition = cond,
+        removed = item.Removed == true,
+    }
+end
+
 local function extract_item_records(coll, keep_all)
     local records = {}
     for item in iter_clr(coll) do
         if item ~= nil then
-            local rec = try("extract_item", function()
-                if not keep_all and item.Removed == true then return nil end
-                local pid = prefab_id_of(item.Prefab)
-                if not keep_all and pid == nil then return nil end
-                local q = item.Quality
-                if type(q) ~= "number" then q = 0 end
-                local cond_pct = item.ConditionPercentage
-                if type(cond_pct) ~= "number" then cond_pct = 100 end
-                local cond = item.Condition
-                if type(cond) ~= "number" then cond = cond_pct end
-                local variant, variant_label = read_variant(item, pid)
-                return {
-                    item = item,
-                    id = item.ID or 0,
-                    prefab_id = pid,
-                    quality = q,
-                    variant = variant,
-                    variant_label = variant_label,
-                    condition_pct = cond_pct,
-                    condition = cond,
-                    removed = item.Removed == true,
-                }
-            end)
+            local rec = try("extract_item", function() return read_item_record(item, keep_all) end)
             if rec ~= nil then
                 records[#records + 1] = rec
             elseif keep_all then
@@ -1042,7 +1048,79 @@ end
 
 -- Patch callbacks ---------------------------------------------------------------------------------
 
+-- The sale SellItems is about to make: what it was asked to sell, and the counts the multiplayer bookkeeping starts
+-- from. nil when the tab is not one of the two sell tabs.
+local function new_sale(instance, ptable)
+    local tab_key = tab_to_key(ptable["sellingMode"])
+    if tab_key == nil then return nil end
+    local store_id_obj = ptable["storeIdentifier"]
+    local store_id = store_id_obj ~= nil and tostring(store_id_obj) or ""
+    local target_quantities = {}
+    for pi in iter_clr(ptable["itemsToSell"]) do
+        if pi ~= nil then
+            local pid = prefab_id_of(pi.ItemPrefab)
+            if pid ~= nil and (pi.Quantity or 0) > 0 then
+                target_quantities[pid] = (target_quantities[pid] or 0) + pi.Quantity
+            end
+        end
+    end
+
+    local is_mp = Game.IsMultiplayer == true
+    local is_mp_sub = is_mp and (tab_key == TAB_SELL_SUB)
+    local prev_sold_items_count = 0
+    local prev_sold_entities_count = 0
+    if is_mp then
+        prev_sold_items_count = #to_list(instance.GetSoldItems(store_id_obj, false))
+    end
+    if is_mp_sub then
+        prev_sold_entities_count = #to_list(instance.SoldEntities)
+    end
+
+    return {
+        cm = instance,
+        tab_key = tab_key,
+        store_id = store_id,
+        store_id_obj = store_id_obj,
+        target_quantities = target_quantities,
+        prev_sold_items_count = prev_sold_items_count,
+        prev_sold_entities_count = prev_sold_entities_count,
+        mp_sub_candidates = nil,
+        handled_get_sellable = false,
+        ordered = false, -- its copies were put in the chosen order (handle_get_sellable_after)
+        is_mp = is_mp,
+        is_mp_sub = is_mp_sub,
+        choices = nil, -- a tablet sale's own choices; else the store screen's are read
+        steered = false,
+    }
+end
+
 local function on_sell_items_before(instance, ptable)
+    local steered = steer
+    if steered ~= nil then
+        -- The tablet's sale (M.sell_steered): steer is set only for its one SellItems call, so this call is it. It
+        -- runs only steered by its own choices (the store screen's are neither read nor changed, whatever the
+        -- StoreQualityLines switch says): a setup that fails, or a call on another tab or store, is stopped before the
+        -- game sells anything (LuaCs ParameterTable.PreventExecution, LuaPatcherService.cs:115, :728-734: the prefix
+        -- then returns false and the game skips SellItems), and sell_steered says why.
+        steered.ran = true
+        active_sale = nil
+        local ok, err = pcall(function()
+            if not active then error("the store feature is not active", 0) end
+            if tab_to_key(ptable["sellingMode"]) ~= TAB_SELL_SUB then error("not the Submarine tab", 0) end
+            if tostring(ptable["storeIdentifier"]) ~= steered.store_id then error("not the store asked for", 0) end
+            local sale = new_sale(instance, ptable)
+            sale.choices = steered.choices
+            sale.steered = true
+            steered.sale = sale
+            active_sale = sale
+        end)
+        if not ok then
+            active_sale = nil
+            steered.reason = tostring(err)
+            ptable.PreventExecution = true
+        end
+        return
+    end
     if not active then return end
     -- Turned off with the store open, a sale that is the first callback to see it still sells what the lines on
     -- screen chose (the lines are removed as it starts); the next sale is vanilla.
@@ -1052,47 +1130,7 @@ local function on_sell_items_before(instance, ptable)
         return
     end
     try("SellItems.Before", function()
-        local tab_key = tab_to_key(ptable["sellingMode"])
-        if tab_key == nil then
-            active_sale = nil
-            return
-        end
-        local store_id_obj = ptable["storeIdentifier"]
-        local store_id = store_id_obj ~= nil and tostring(store_id_obj) or ""
-        local target_quantities = {}
-        for pi in iter_clr(ptable["itemsToSell"]) do
-            if pi ~= nil then
-                local pid = prefab_id_of(pi.ItemPrefab)
-                if pid ~= nil and (pi.Quantity or 0) > 0 then
-                    target_quantities[pid] = (target_quantities[pid] or 0) + pi.Quantity
-                end
-            end
-        end
-
-        local is_mp = Game.IsMultiplayer == true
-        local is_mp_sub = is_mp and (tab_key == TAB_SELL_SUB)
-        local prev_sold_items_count = 0
-        local prev_sold_entities_count = 0
-        if is_mp then
-            prev_sold_items_count = #to_list(instance.GetSoldItems(store_id_obj, false))
-        end
-        if is_mp_sub then
-            prev_sold_entities_count = #to_list(instance.SoldEntities)
-        end
-
-        active_sale = {
-            cm = instance,
-            tab_key = tab_key,
-            store_id = store_id,
-            store_id_obj = store_id_obj,
-            target_quantities = target_quantities,
-            prev_sold_items_count = prev_sold_items_count,
-            prev_sold_entities_count = prev_sold_entities_count,
-            mp_sub_candidates = nil,
-            handled_get_sellable = false,
-            is_mp = is_mp,
-            is_mp_sub = is_mp_sub,
-        }
+        active_sale = new_sale(instance, ptable)
     end)
 end
 
@@ -1134,7 +1172,7 @@ local function handle_get_sellable_after(instance, ptable, expected_tab)
     local ok, reordered = pcall(function()
         local raw_records = extract_item_records(ptable.OriginalReturnValue, not is_mp)
         local records = is_mp and core.filter_recently_sold(raw_records, active_recent) or raw_records
-        local choices = core.get_choices_for_tab_store(state, sale.tab_key, sale.store_id)
+        local choices = sale.choices or core.get_choices_for_tab_store(state, sale.tab_key, sale.store_id)
         local ordered_items, chosen_by_prefab = core.order_items_for_sale(
             records,
             sale.target_quantities,
@@ -1151,6 +1189,7 @@ local function handle_get_sellable_after(instance, ptable, expected_tab)
         return
     end
     if reordered ~= nil then
+        sale.ordered = true
         return reordered
     end
 end
@@ -1253,6 +1292,8 @@ local function on_sell_items_after(instance, _ptable)
                 try("Timer.Wait", schedule_window_refresh)
             end
         end
+        -- A tablet sale leaves the store screen's choices as they are.
+        if sale.steered then return end
         -- Drop choices for prefabs sold in this transaction (B4); keep any skipped due to balance.
         local remaining_crate = get_crate_quantities(instance, sale.tab_key, sale.store_id_obj)
         for pid in pairs(sale.target_quantities) do
@@ -1340,6 +1381,7 @@ local function rollback_patches()
     registered_patches = {}
     active = false
     active_sale = nil
+    steer = nil
 end
 
 local function register_type_checked(type_name)
@@ -1497,6 +1539,45 @@ end
 
 function M.get_state()
     return state
+end
+
+-- A sale from outside the store screen (the tablet's Sell tab) --------------------------------------------------
+
+-- An item's record as the sell lines read it (prefab_id, variant, variant_label, ...): the same variant split as the
+-- store's own lines. nil for a removed item or one with no prefab; an item that throws raises.
+function M.item_record(item)
+    return read_item_record(item, false)
+end
+
+-- Calls cm.SellItems(store_id_obj, items, StoreTab.SellSub) with its copies steered by choices ({ [prefab_id] = {
+-- [variant] = count } }) instead of the store screen's choices, which it neither reads nor changes, whatever the
+-- StoreQualityLines switch says. The steering is cleared again before this returns, an error included. Returns true,
+-- or false and why: the store not installed (nothing called), the call throws, the SellItems patch could not set the
+-- sale up (it stopped the call: nothing sold), or the sale went through unsteered (the patch did not run for it, or
+-- its copies were not put in the chosen order: said in the console, as the copies sold may not be the ones picked).
+function M.sell_steered(cm, store_id_obj, items, choices)
+    if not active or StoreTab == nil then return false, "store not installed" end
+    local s = { store_id = tostring(store_id_obj), choices = choices, ran = false, reason = nil, sale = nil, }
+    steer = s
+    local ok, err = pcall(function() cm.SellItems(store_id_obj, items, StoreTab.SellSub) end)
+    steer = nil
+    if not ok then
+        active_sale = nil
+        return false, err
+    end
+    if s.reason ~= nil then return false, "the sale was stopped: " .. s.reason end
+    local why = nil
+    if not s.ran then
+        why = "the store's SellItems patch did not run"
+    elseif s.sale == nil or s.sale.ordered ~= true then
+        why = "its copies were not put in the order picked"
+    end
+    if why ~= nil then
+        SBQ.log("a sale from the tablet went through unsteered (" .. why .. "): the copies sold may not be the qualities "
+            .. "picked.")
+        return false, "unsteered: " .. why
+    end
+    return true
 end
 
 -- Registers all needed types, members and patches. On ANY failure, rolls back every patch and
