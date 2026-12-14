@@ -522,11 +522,21 @@ local function new_env(opts)
         end,
     }
 
+    -- The store's and the tablet's patches: Organize's one patch (ItemContainer.CreateGUI) is counted on its own by
+    -- env.count_organize_patches, so the store and tablet counts stay what they were.
+    env.ORGANIZE_PATCH_KEY = "Barotrauma.Items.Components.ItemContainer.CreateGUI.After"
     function env.count_patches()
         local n = 0
-        for _, bucket in pairs(env.patches) do
-            for _ in pairs(bucket) do n = n + 1 end
+        for key, bucket in pairs(env.patches) do
+            if key ~= env.ORGANIZE_PATCH_KEY then
+                for _ in pairs(bucket) do n = n + 1 end
+            end
         end
+        return n
+    end
+    function env.count_organize_patches()
+        local n = 0
+        for _ in pairs(env.patches[env.ORGANIZE_PATCH_KEY] or {}) do n = n + 1 end
         return n
     end
 
@@ -1059,14 +1069,29 @@ local function new_env(opts)
     -- LuaCs mod settings: ConfigService.TryGetConfig(type, package, name) returns (found, setting) for the
     -- settings Config/Settings.xml declares, when the type matches (SettingBase.Boolean: ISettingBase<bool>,
     -- SettingControl: ISettingControl). The control's IsHit is true while env.settings.Hotkey.hit is.
+    -- Organize's: OrganizeEnabled (bool), OrganizeKeepStacks (rangeInt: SettingRangeBase.Int32) and OrganizeSort
+    -- (listString: SettingList.String); TrySetValue(v) sets a list's value when v is one of its options
+    -- (ISettingBase<T>.TrySetValue, ISettingBase.cs:48), and ConfigService.SaveConfigValue records the save.
     env.package = { Name = "Quartermaster", }
     env.settings = {
         HotkeyEnabled = { _kind = "bool", Value = false, },
         Hotkey = { _kind = "control", hit = false, },
+        OrganizeEnabled = { _kind = "bool", Value = true, },
+        OrganizeKeepStacks = { _kind = "rangeInt", Value = 1, },
+        OrganizeSort = { _kind = "listString", Value = "Name",
+            _options = { Name = true, Category = true, Quantity = true, Quality = true, Condition = true, }, },
     }
     function env.settings.Hotkey.IsHit() return env.settings.Hotkey.hit end
+    function env.settings.OrganizeSort.TrySetValue(v)
+        if not env.settings.OrganizeSort._options[v] then return false end
+        env.settings.OrganizeSort.Value = v
+        return true
+    end
+    env.saved_settings = {}
     SettingBase = { Boolean = { _kind = "bool", }, }
     SettingControl = { _kind = "control", }
+    SettingRangeBase = { Int32 = { _kind = "rangeInt", }, }
+    SettingList = { String = { _kind = "listString", }, }
     ConfigService = {
         TryGetConfig = function(kind, package, name)
             local setting = env.settings[name]
@@ -1074,6 +1099,9 @@ local function new_env(opts)
                 return false, nil
             end
             return true, setting
+        end,
+        SaveConfigValue = function(setting)
+            env.saved_settings[#env.saved_settings + 1] = setting
         end,
     }
 
@@ -2009,11 +2037,12 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
     env.load_mod()
     eq("inactive on missing member", Quartermaster.store.is_active(), false)
     eq("zero patches remain", env.count_patches(), 0)
-    -- The store registers no roundEnd hook; the only one is the tablet's (it loads on its own).
+    -- The store registers no roundEnd hook; the only ones are the tablet's and Organize's (each loads on its own).
     local round_end_hooks = {}
     for name in pairs(env.hooks.roundEnd or {}) do round_end_hooks[#round_end_hooks + 1] = name end
-    eq("no store roundEnd hook registered: only the tablet's", table.concat(round_end_hooks, ","),
-        "Quartermaster.tablet.roundEnd")
+    table.sort(round_end_hooks)
+    eq("no store roundEnd hook registered: only the tablet's and Organize's", table.concat(round_end_hooks, ","),
+        "Quartermaster.organize.roundEnd,Quartermaster.tablet.roundEnd")
     eq("one clear log line, then the tablet-only load line", #env.logs, 2)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
     eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.2.0), tablet only.")
@@ -4641,9 +4670,13 @@ run_test("QM5 cl_reloadlua: one hook, one window, the old load's content replace
     qm_find(old_view.root, "qm_close").OnClicked()
     eq("QM5 closed before reload", W.frame.Visible, false)
     env.load_mod()
+    -- The tablet's think hooks (Organize has its own, "Quartermaster.organize", one per load as well).
     local hooks = 0
-    for _ in pairs(env.hooks.think) do hooks = hooks + 1 end
+    for name in pairs(env.hooks.think) do
+        if name ~= "Quartermaster.organize" then hooks = hooks + 1 end
+    end
     eq("QM5 one think hook after reload", hooks, 1)
+    eq("QM5 one think hook after reload (Organize's)", env.hooks.think["Quartermaster.organize"] ~= nil, true)
     eq("QM5 still 10 patches", env.count_patches(), 10)
     qm_think(env)
     local view = Quartermaster.tablet.get_views()[W.tablet.ID]
@@ -5388,9 +5421,13 @@ run_test("QM18 cl_reloadlua with the hotkey's window open: one patch, one hook, 
     eq("QM18 11 patches before reload", env.count_patches(), 11)
     env.load_mod()
     eq("QM18 the old load's window patch removed", env.count_patches(), 10)
+    -- The tablet's think hooks (Organize has its own, "Quartermaster.organize", one per load as well).
     local hooks = 0
-    for _ in pairs(env.hooks.think) do hooks = hooks + 1 end
+    for name in pairs(env.hooks.think) do
+        if name ~= "Quartermaster.organize" then hooks = hooks + 1 end
+    end
     eq("QM18 one think hook", hooks, 1)
+    eq("QM18 one think hook (Organize's)", env.hooks.think["Quartermaster.organize"] ~= nil, true)
     qm_frame(env)
     eq("QM18 nothing drawn after reload", #env.gui_update_list, 0)
     eq("QM18 the new load has no window yet", (Quartermaster.tablet.get_hotkey_view()), nil)
@@ -5463,10 +5500,20 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     end
     -- LuaCs reads the Value attribute with XMLExtensions.GetAttributeKeyOrMouse, which takes a Keys name
     -- (Enum.TryParse<Keys>, ignoring case): "F5" is Keys.F5.
-    eq("QM20 the hotkey settings: off by default, key F5", table.concat(declared, ","),
-        "HotkeyEnabled:bool=false,Hotkey:control=F5")
+    eq("QM20 the hotkey settings: off by default, key F5; then Organize's: on, 1 stack, by name",
+        table.concat(declared, ","),
+        "HotkeyEnabled:bool=false,Hotkey:control=F5,OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
+        .. "OrganizeSort:listString=Name")
+    -- OG20: the keep slider runs 1 to 5, one step each; the sort list offers the five orders, in organize.ORDERS'
+    -- order.
+    check("OG20 keep slider 1 to 5", settings:find('Name="OrganizeKeepStacks" Type="rangeInt" Value="1" Min="1" '
+        .. 'Max="5" Steps="5"', 1, true) ~= nil)
+    local sort_block = settings:match('<Setting Name="OrganizeSort".-</Setting>') or ""
+    local options = {}
+    for v in sort_block:gmatch('<Value Value="([^"]+)"') do options[#options + 1] = v end
+    eq("OG20 sort orders", table.concat(options, ","), "Name,Category,Quantity,Quality,Condition")
     local english = read(mod_dir .. "/Texts/English.xml")
-    for _, name in ipairs({ "HotkeyEnabled", "Hotkey", }) do
+    for _, name in ipairs({ "HotkeyEnabled", "Hotkey", "OrganizeEnabled", "OrganizeKeepStacks", "OrganizeSort", }) do
         for _, field in ipairs({ "DisplayName", "Description", "Tooltip", "DisplayCategory", }) do
             local tag = ("Quartermaster." .. name .. "." .. field):gsub("%.", "%%.")
             check("QM20 text " .. name .. "." .. field, english:find("<" .. tag .. ">[^<]+</" .. tag .. ">") ~= nil)
@@ -5878,7 +5925,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     end)
     eq("QM30 tablet.lua fails: logged", qm_count_logs(env, "tablet disabled", "simulated error loading tablet.lua"), 1)
     eq("QM30 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
-    eq("QM30 tablet.lua fails: no think hook", env.hooks.think, nil)
+    eq("QM30 tablet.lua fails: no tablet think hook", env.hooks.think["Quartermaster.tablet"], nil)
     eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0), store only.")
 
     env = new_env({ multiplayer = false, })
@@ -7114,7 +7161,8 @@ run_test("QM55 Locate runs the game's search as the finder's autocomplete pick d
 end)
 
 run_test("QM56 Locate's device: usable ones only (on the sub or a docked same-team one, finder on, powered, portable), "
-    .. "a built map first, then one the player carries, then the nearest; a map built once when none is", function()
+    .. "one the player carries first, a built map first among equals, then the nearest; a map built once when none is",
+    function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local W = qm_locate_world(env)
@@ -7150,22 +7198,22 @@ run_test("QM56 Locate's device: usable ones only (on the sub or a docked same-te
     eq("QM56 the docked same-team sub's monitor searched once the near one is off", #docked.searches, 1)
     near.HasPower = true
 
-    -- One the player carries beats a nearer one; a built map beats one the player carries.
+    -- One the player carries beats a nearer one, even one whose map is built (QM62 has the whole order).
     local _, carried = W.finder(W.captain, 5000, { framed = true, })
     qm_refresh(env)
     qm_click_locate(env, view, "toolbox")
     eq("QM56 the carried finder searched", #carried.searches, 1)
     eq("QM56 the nearer monitor not", #near.searches, 1)
+    -- Among the player's own: a built map first.
     local _, unbuilt = W.finder(W.captain, 0, {})
-    carried.priv.miniMapFrame = nil
-    carried.HasPower = false
     qm_refresh(env)
     qm_click_locate(env, view, "weldingtool")
-    eq("QM56 a built map first: the monitor searched", #near.searches, 2)
-    eq("QM56 the carried finder's map not built", unbuilt.refreshes, 0)
+    eq("QM56 a built map first: the built carried finder searched", #carried.searches, 2)
+    eq("QM56 the nearer carried finder's map not built", unbuilt.refreshes, 0)
 
     -- Only a device whose map nobody showed: RefreshHUD once, then the search.
-    near.HasPower, docked.HasPower = false, false
+    carried.priv.miniMapFrame = nil
+    carried.HasPower = false
     qm_refresh(env)
     qm_click_locate(env, view, "revolver")
     eq("QM56 the map built once", unbuilt.refreshes, 1)
@@ -7175,8 +7223,9 @@ run_test("QM56 Locate's device: usable ones only (on the sub or a docked same-te
     qm_click_locate(env, view, "revolver")
     eq("QM56 not built again", unbuilt.refreshes, 1)
     eq("QM56 searched again", #unbuilt.searches, 2)
-    -- The player outside the sub: no device.
+    -- The player outside the sub: no device (the located row drops 0.5 s later, QM61).
     W.captain.Submarine = nil
+    qm_refresh(env)
     qm_refresh(env)
     eq("QM56 outside the sub: located no more", qm_locate_look(view, "revolver"), "none")
     eq("QM56 nothing logged", #qm_tablet_logs(env), 0)
@@ -7229,8 +7278,9 @@ run_test("QM57 Locate's states: again clears the search and the plugin's marks; 
     eq("QM57 the row located on a no more", qm_locate_look(view, "revolver"), "ready")
     eq("QM57 a's search cleared", a.priv.searchedPrefab, nil)
     eq("QM57 a's bar cleared", a.priv.searchBar.text_changes, 1)
-    -- A located device that loses its power: the row drops (the next frame, QM61), and its search is cleared.
+    -- A located device that loses its power: the row drops (0.5 s later, QM61), and its search is cleared.
     b.HasPower = false
+    qm_refresh(env)
     qm_refresh(env)
     eq("QM57 b's power gone: the located row drops", qm_locate_look(view, "toolbox"), "ready")
     eq("QM57 b's search cleared", b.priv.searchedPrefab, nil)
@@ -7465,7 +7515,7 @@ run_test("QM60 Locate opens a status monitor's Item Finder tab (it starts on Hul
 end)
 
 run_test("QM61 Locate: a located row stays clearable when the crew picks up every copy; a device that loses power "
-    .. "or leaves the player's sub, or a new character, drops the row the next frame and clears the device's search",
+    .. "or leaves the player's sub for 0.5 s, or a new character at once, drops the row and clears the device's search",
     function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
@@ -7490,30 +7540,41 @@ run_test("QM61 Locate: a located row stays clearable when the crew picks up ever
     eq("QM61 cleared", qm_locate_look(view, "divingknife"), "carried")
     eq("QM61 the device's search cleared", comp.priv.searchedPrefab, nil)
 
-    -- Power lost: dropped the very next frame, before any count ends, and the search cleared.
+    -- Power lost: kept for 0.5 s (a dip), then dropped on the first frame after, before any count ends, and the
+    -- search cleared.
     qm_click_locate(env, view, "revolver")
     eq("QM61 located again", qm_locate_look(view, "revolver"), "located")
     local scans = W.sub_scans
     comp.HasPower = false
     qm_frame(env)
-    eq("QM61 no count ran in that frame", W.sub_scans, scans)
-    eq("QM61 power lost: not located", Quartermaster.tablet.locate.located_pid(), nil)
-    eq("QM61 power lost: the search cleared", comp.priv.searchedPrefab, nil)
+    eq("QM61 power lost: still located the next frame", Quartermaster.tablet.locate.located_pid(), "revolver")
+    env.advance(env.now + 0.49)
+    qm_frame(env)
+    eq("QM61 power lost for 0.49 s: still located", Quartermaster.tablet.locate.located_pid(), "revolver")
+    eq("QM61 power lost for 0.49 s: the search kept", comp.priv.searchedPrefab, W.P.revolver)
+    env.advance(env.now + 0.01)
+    qm_frame(env)
+    eq("QM61 no count ran in those frames", W.sub_scans, scans)
+    eq("QM61 power lost for 0.5 s: not located", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM61 power lost for 0.5 s: the search cleared", comp.priv.searchedPrefab, nil)
     qm_frame(env)
     check("QM61 power lost: the row's outline gone", qm_locate_look(view, "revolver") ~= "located",
         qm_locate_look(view, "revolver"))
     comp.HasPower = true
     qm_refresh(env)
 
-    -- The player leaves the sub: dropped the next frame, the search cleared.
+    -- The player leaves the sub: dropped once 0.5 s have passed, the search cleared.
     qm_click_locate(env, view, "revolver")
     eq("QM61 located before leaving", Quartermaster.tablet.locate.located_pid(), "revolver")
     scans = W.sub_scans
     W.captain.Submarine = nil
     qm_frame(env)
-    eq("QM61 off the sub: no count ran in that frame", W.sub_scans, scans)
-    eq("QM61 off the sub: not located", Quartermaster.tablet.locate.located_pid(), nil)
-    eq("QM61 off the sub: the search cleared", comp.priv.searchedPrefab, nil)
+    eq("QM61 off the sub: still located the next frame", Quartermaster.tablet.locate.located_pid(), "revolver")
+    env.advance(env.now + 0.5)
+    qm_frame(env)
+    eq("QM61 off the sub: no count ran in those frames", W.sub_scans, scans)
+    eq("QM61 off the sub for 0.5 s: not located", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM61 off the sub for 0.5 s: the search cleared", comp.priv.searchedPrefab, nil)
     W.captain.Submarine = W.sub
     qm_refresh(env)
 
@@ -7526,6 +7587,1730 @@ run_test("QM61 Locate: a located row stays clearable when the crew picks up ever
     eq("QM61 another character: not located", Quartermaster.tablet.locate.located_pid(), nil)
     eq("QM61 another character: the search cleared", comp.priv.searchedPrefab, nil)
     eq("QM61 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("QM62 Locate's device order: one the player carries, then devices nobody carries, then ones another character "
+    .. "carries; within each a built map first, then the nearest", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    -- Another character's finder: built and nearest. A monitor far away with its map built, one near with none, and
+    -- the player's own finder, farthest, with none.
+    local _, others = W.finder(W.security, 0, { framed = true, })
+    local _, far = W.monitor(500, { framed = true, })
+    local _, near = W.monitor(10, {})
+    local _, mine = W.finder(W.captain, 900, {})
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    qm_click_locate(env, view, "revolver")
+    eq("QM62 the player's own finder first, its map built", mine.refreshes .. "," .. #mine.searches, "1,1")
+    eq("QM62 nothing else searched", #others.searches + #far.searches + #near.searches, 0)
+    mine.HasPower = false
+    qm_refresh(env)
+    qm_click_locate(env, view, "toolbox")
+    eq("QM62 then nobody's devices: the built map before the nearer unbuilt one", #far.searches, 1)
+    eq("QM62 the nearer one's map not built", near.refreshes, 0)
+    eq("QM62 another character's finder not used", #others.searches, 0)
+    far.HasPower = false
+    qm_refresh(env)
+    qm_click_locate(env, view, "weldingtool")
+    eq("QM62 then the nearest of nobody's, its map built", near.refreshes .. "," .. #near.searches, "1,1")
+    near.HasPower = false
+    qm_refresh(env)
+    qm_click_locate(env, view, "revolver")
+    eq("QM62 last, another character's finder", #others.searches, 1)
+    -- Two of nobody's devices, both built: the nearer.
+    local _, close = W.monitor(5, { framed = true, })
+    far.HasPower = true
+    qm_refresh(env)
+    qm_click_locate(env, view, "toolbox")
+    eq("QM62 both built: the nearer", #close.searches .. "," .. #far.searches, "1,1")
+    eq("QM62 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("QM63 Locate: a power dip shorter than 0.5 s keeps the located row and its search; the device removed, or "
+    .. "another character, drops it at once even during a dip", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    local monitor, comp = W.monitor(100, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    qm_click_locate(env, view, "revolver")
+    -- A dip of 0.4 s, twice: each time the clock starts again.
+    for i = 1, 2 do
+        comp.HasPower = false
+        qm_frame(env)
+        env.advance(env.now + 0.4)
+        qm_frame(env)
+        comp.HasPower = true
+        qm_frame(env)
+        eq("QM63 dip " .. i .. ": still located", Quartermaster.tablet.locate.located_pid(), "revolver")
+        eq("QM63 dip " .. i .. ": the search kept", comp.priv.searchedPrefab, W.P.revolver)
+        env.advance(env.now + 0.2)
+    end
+    qm_frame(env)
+    eq("QM63 the row still outlined", qm_locate_look(view, "revolver"), "located")
+    eq("QM63 the search ran once", #comp.searches, 1)
+
+    -- Another character during a dip: dropped at once, the search cleared.
+    comp.HasPower = false
+    qm_frame(env)
+    Character.Controlled = W.security
+    W.hold(W.security, W.tablet)
+    qm_frame(env)
+    eq("QM63 another character during a dip: dropped at once", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM63 and the search cleared", comp.priv.searchedPrefab, nil)
+    Character.Controlled = W.captain
+    W.hold(W.captain, W.tablet)
+    comp.HasPower = true
+    qm_refresh(env)
+
+    -- The device removed during a dip: dropped at once.
+    qm_click_locate(env, view, "revolver")
+    comp.HasPower = false
+    qm_frame(env)
+    monitor.Removed = true
+    qm_frame(env)
+    eq("QM63 removed during a dip: dropped at once", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM63 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("QM64 Locate: a row dropped because the player typed in, or searched on, the device leaves that text and that "
+    .. "search as they are", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = qm_locate_world(env)
+    local _, comp = W.monitor(100, { framed = true, })
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    local bar = comp.priv.searchBar
+
+    -- The player types in the device's bar: the row drops, the typed text stays.
+    qm_click_locate(env, view, "revolver")
+    bar.selected_once = true
+    bar.Text = "wel"
+    local changes = bar.text_changes
+    qm_frame(env)
+    eq("QM64 typed: not located", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM64 typed: the text left as typed", bar.Text, "wel")
+    eq("QM64 typed: the bar not written again", bar.text_changes, changes)
+    eq("QM64 typed: no search run", #comp.searches, 1)
+
+    -- The player picks another item in the device's search: the row drops, that search and its text stay.
+    bar.selected_once = false
+    qm_click_locate(env, view, "revolver")
+    comp.searchedPrefab = W.P.toolbox
+    bar.TextBlock.Text = RichString.Plain(RawLString("Toolbox"))
+    comp.SearchItems("Toolbox")
+    changes = bar.text_changes
+    local searches = #comp.searches
+    qm_frame(env)
+    eq("QM64 searched: not located", Quartermaster.tablet.locate.located_pid(), nil)
+    eq("QM64 searched: the player's search kept", comp.priv.searchedPrefab, W.P.toolbox)
+    eq("QM64 searched: its text kept", bar.Text, "Toolbox")
+    eq("QM64 searched: its marks kept", comp.priv.blips ~= nil, true)
+    eq("QM64 searched: the bar not written", bar.text_changes, changes)
+    eq("QM64 searched: no search run by the mod", #comp.searches, searches)
+    eq("QM64 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+-- =================================================================================================
+-- Organize: the cabinet buttons (Quartermaster/Lua/organize.lua)
+-- =================================================================================================
+
+local OG_CLASS = "Barotrauma.Items.Components.ItemContainer"
+local OG_INT_MAX = 2147483647
+
+-- Park-Miller: the same numbers under reference Lua and MoonSharp (doubles hold every product exactly).
+local function og_random(seed)
+    local x = seed
+    return function(n)
+        x = (x * 16807) % 2147483647
+        return x % n + 1
+    end
+end
+
+-- Organize's stub world: item prefabs with the game's stack sizes (ItemPrefab.GetMaxStackSize, ItemPrefab.cs:918-
+-- 980: the holdable/character size inside a holdable container such as the toolbox, else the prefab's own, at most
+-- 63), items, ItemContainers whose inventories keep the game's put rules (ItemInventory.CanBePutInSlot,
+-- ItemInventory.cs:115-134; ItemSlot.CanBePut, Inventory.cs:249-288; TryPutItem's two overloads, Inventory.cs:2693-
+-- 2754, FindAllowedSlot, ItemInventory.cs:100-115; HowManyCanBePut, ItemInventory.cs:153-168), the window's top bar
+-- as ItemContainer.CreateGUI builds it (ItemContainer.cs:411-540) and the controlled character.
+local function og_world(env)
+    local W = {
+        prefabs = {},
+        calls = { put_slot = 0, put_any = 0, howmany = 0, drop = 0, },
+        events = {},
+        floor = {},
+        refuse = nil, -- function(item, inv, i): the game refuses this put (beyond its slot rules)
+        bars = {},
+    }
+    GUI.Style.ItemFrameTopBarHeight = 40
+
+    function W.prefab(id, o)
+        o = o or {}
+        local tags = {}
+        for _, t in ipairs(o.tags or { "smallitem", }) do tags[t] = true end
+        local p = {
+            _clr_type = "Barotrauma.ItemPrefab",
+            Identifier = id,
+            Name = o.name or id,
+            Category = o.cat or 0x8000,
+            _max = o.max or 1,
+            _char = o.char or 0,
+            _tags = tags,
+        }
+        function p.GetMaxStackSize(inv)
+            if inv == nil then return 0 end
+            local n = p._max
+            if inv.Owner ~= nil and inv.Owner._holdable and p._char > 0 then n = p._char end
+            return math.min(n, 63)
+        end
+        W.prefabs[id] = p
+        return p
+    end
+
+    function W.item(prefab, o)
+        o = o or {}
+        env.next_id = env.next_id + 1
+        local cond = o.condition or 100
+        local it = {
+            _clr_type = "Barotrauma.Item",
+            ID = env.next_id,
+            Prefab = prefab,
+            Name = prefab.Name,
+            Quality = o.quality or 0,
+            Condition = cond,
+            ConditionPercentage = cond,
+            IsFullCondition = cond >= 100,
+            Removed = false,
+            ParentInventory = nil,
+        }
+        -- Item.Drop(dropper, createNetworkEvent, setTransform, ignoreStuckInHand) (Item.cs:6948): out of its slot,
+        -- onto the floor.
+        function it.Drop(...)
+            local n = select("#", ...)
+            assert(n == 4, "Item.Drop: every argument given, got " .. n)
+            W.calls.drop = W.calls.drop + 1
+            if it.ParentInventory ~= nil then it.ParentInventory._remove(it) end
+            it.ParentInventory = nil
+            W.floor[it] = true
+        end
+        return it
+    end
+
+    -- spec: main (slots), main_ms (default 64), main_tags (default smallitem, mediumitem), main_exclude (default
+    -- mobilecontainer), sub (slots), sub_tags (default mobilecontainer), sub_exclude, sub_ms (default 1), holdable (a
+    -- holdable container: the toolbox), indicator (ContainedStateIndicatorSlot, default -1), main_effects /
+    -- sub_effects (the main / sub Containable carries status effects: RelatedItem.StatusEffects).
+    function W.container(prefab, spec)
+        local item = W.item(prefab)
+        item._holdable = spec.holdable == true
+        local cap = spec.main + (spec.sub or 0)
+        local comp = {
+            _clr_type = OG_CLASS,
+            Item = item,
+            Capacity = cap,
+            MainContainerCapacity = spec.main,
+            -- List<RelatedItem> (ItemContainer.cs:400, 402): ILists, Lua tables on MoonSharp; each RelatedItem's
+            -- StatusEffects (a List<StatusEffect>, RelatedItem.cs:48) too.
+            ContainableItems = { { StatusEffects = spec.main_effects and { { effect = true, }, } or {}, }, },
+            AllSubContainableItems = nil,
+            ContainedStateIndicatorSlot = spec.indicator or -1,
+            GuiFrame = nil,
+        }
+        if (spec.sub or 0) > 0 then
+            comp.AllSubContainableItems = {
+                { JoinedIdentifiers = table.concat(spec.sub_tags or { "mobilecontainer", }, ","),
+                    StatusEffects = spec.sub_effects and { { effect = true, }, } or {}, },
+            }
+        end
+        local function has(p, words)
+            for _, w in ipairs(words) do
+                if p._tags[w] or p.Identifier == w then return true end
+            end
+            return false
+        end
+        function comp.CanBeContained(p, i)
+            if i < spec.main then
+                if has(p, spec.main_exclude or { "mobilecontainer", }) then return false end
+                return has(p, spec.main_tags or { "smallitem", "mediumitem", })
+            end
+            if has(p, spec.sub_exclude or {}) then return false end
+            return has(p, spec.sub_tags or { "mobilecontainer", })
+        end
+        function comp.GetMaxStackSize(i)
+            if i < 0 or i >= cap then return 0 end
+            if i < spec.main then return spec.main_ms or 64 end
+            return spec.sub_ms or 1
+        end
+        local inv = {
+            _clr_type = "Barotrauma.ItemInventory",
+            Owner = item,
+            Capacity = cap,
+            Container = comp,
+            Locked = false,
+            _slots = {},
+        }
+        for s = 1, cap do inv._slots[s] = {} end
+        comp.Inventory = inv
+        item.OwnInventory = inv
+
+        -- Inventory.GetItemsAt: the slot's own list (Inventory.cs:2500-2507), here iterated live, so a reader
+        -- that moves items while it walks one sees the change.
+        function inv.GetItemsAt(i)
+            local list = inv._slots[i + 1] or {}
+            local k = 0
+            return function()
+                k = k + 1
+                return list[k]
+            end
+        end
+        function inv.GetItemAt(i)
+            local list = inv._slots[i + 1]
+            return list ~= nil and list[1] or nil
+        end
+        function inv._remove(it)
+            for s = 1, cap do
+                local list = inv._slots[s]
+                for k = #list, 1, -1 do
+                    if list[k] == it then table.remove(list, k) end
+                end
+            end
+        end
+        local function owns_self(it)
+            local cur = item
+            while cur ~= nil do
+                if cur == it then return true end
+                local parent = cur.ParentInventory
+                cur = parent ~= nil and parent.Owner or nil
+            end
+            return false
+        end
+        local function slot_takes(it, list)
+            if #list == 0 then return true end
+            if it.IsFullCondition then
+                for _, o in ipairs(list) do
+                    if not o.IsFullCondition then return false end
+                end
+            else
+                if math.abs(it.Condition) > 0.0001 then return false end
+                for _, o in ipairs(list) do
+                    if math.abs(o.Condition) > 0.0001 then return false end
+                end
+            end
+            if list[1].Quality ~= it.Quality then return false end
+            return list[1].Prefab.Identifier == it.Prefab.Identifier and #list + 1 <= it.Prefab.GetMaxStackSize(inv)
+        end
+        local function can_put(it, i)
+            if owns_self(it) or i < 0 or i >= cap then return false end
+            if not comp.CanBeContained(it.Prefab, i) then return false end
+            if W.refuse ~= nil and W.refuse(it, inv, i) then return false end
+            local list = inv._slots[i + 1]
+            return slot_takes(it, list) and #list < comp.GetMaxStackSize(i)
+        end
+        local function put(it, i)
+            if it.ParentInventory ~= nil then it.ParentInventory._remove(it) end
+            W.floor[it] = nil
+            local list = inv._slots[i + 1]
+            list[#list + 1] = it
+            it.ParentInventory = inv
+        end
+        inv._can_put = can_put
+        -- Setting up the world: s is 1-based, and the put must be one the game allows.
+        function inv._place(it, s)
+            assert(can_put(it, s - 1), "world setup: " .. it.Prefab.Identifier .. " does not go in slot " .. s)
+            put(it, s - 1)
+        end
+        function inv.TryPutItem(...)
+            local n = select("#", ...)
+            local it, i = ...
+            if n == 10 then
+                assert(type(i) == "number", "TryPutItem slot overload: a slot index")
+                W.calls.put_slot = W.calls.put_slot + 1
+                if can_put(it, i) then
+                    put(it, i)
+                    return true
+                end
+                return false
+            end
+            assert(n == 8, "TryPutItem: every argument given (10 or 8), got " .. n)
+            W.calls.put_any = W.calls.put_any + 1
+            for j = 0, cap - 1 do
+                if #inv._slots[j + 1] > 0 and can_put(it, j) then
+                    put(it, j)
+                    return true
+                end
+            end
+            for j = 0, cap - 1 do
+                if can_put(it, j) then
+                    put(it, j)
+                    return true
+                end
+            end
+            return false
+        end
+        function inv.HowManyCanBePut(...)
+            local n = select("#", ...)
+            assert(n == 4, "HowManyCanBePut: every argument given, got " .. n)
+            local p, i = ...
+            W.calls.howmany = W.calls.howmany + 1
+            if i < 0 or i >= cap or not comp.CanBeContained(p, i) then return 0 end
+            return math.min(p.GetMaxStackSize(inv), comp.GetMaxStackSize(i))
+        end
+        function inv.CreateNetworkEvent()
+            W.events[#W.events + 1] = inv
+        end
+        return comp
+    end
+
+    -- ItemContainer.CreateGUI (ItemContainer.cs:411-540) through the patch runner: the drag handle, the content frame,
+    -- the label, the button row with Sort and Merge, and the label sized for those two buttons.
+    -- label_rel: the label's relative height (RectTransform.RelativeSize.Y, default 0.05). The frame is 600x500 with
+    -- the content 560x460 (GUIStyle.ItemFrameMargin 40,40); the inventory's area (a GUICustomComponent) takes
+    -- max(1 - the label's share, 0.5) of the content (ItemContainer.cs:541-542).
+    GUI.Style.ItemFrameMargin = Point(40, 40)
+    function W.create_gui(comp, text, label_rel)
+        text = text or comp.Item.Prefab.Name
+        env.call_patched(OG_CLASS, "CreateGUI", comp, {}, function()
+            local frame = env.new_frame()
+            frame.RectTransform.MinSize = Point(0, 0)
+            frame.RectTransform.MaxSize = Point(OG_INT_MAX, OG_INT_MAX)
+            local content = GUI.Frame(GUI.RectTransform(Point(560, 460), frame.RectTransform), nil)
+            local label = GUI.TextBlock(GUI.RectTransform(Point(560, 20), content.RectTransform),
+                RichString.Plain(RawLString(text)), nil, nil, nil)
+            label.RectTransform.RelativeSize = Vector2(1, label_rel or 0.05)
+            label.WrappedText = RawLString(text)
+            label.TextSize = { X = #text * 8, Y = 16, }
+            label.height_calcs = 0
+            function label.CalculateHeightFromText() label.height_calcs = label.height_calcs + 1 end
+            local layout = GUI.LayoutGroup(GUI.RectTransform(Point(560, 30), content.RectTransform), true)
+            for _, style in ipairs({ "SortItemsButton", "MergeStacksButton", }) do
+                GUI.Button(GUI.RectTransform(Vector2(1, 1), layout.RectTransform), nil, nil, style)
+            end
+            local width = content.Rect.Width - 2 * 40
+            if label.TextSize.X < width then
+                label.RectTransform.MaxSize = Point(width, OG_INT_MAX)
+            else
+                label.RectTransform.AbsoluteOffset = Point(0, 40)
+            end
+            local custom = GUI.Frame(GUI.RectTransform(Vector2(1, 0.9), content.RectTransform), nil)
+            custom._clr_type = "Barotrauma.GUICustomComponent"
+            local share = label.RectTransform.RelativeSize.Y + label.RectTransform.AbsoluteOffset.Y / content.Rect.Height
+            custom.RectTransform.RelativeSize = Vector2(1, math.max(1 - share, 0.5))
+            comp.GuiFrame = frame
+            W.bars[comp] = { frame = frame, content = content, label = label, layout = layout, custom = custom, }
+        end)
+    end
+
+    function W.buttons(comp)
+        local bar = W.bars[comp]
+        local list = {}
+        for _, child in ipairs(bar.layout._children) do list[#list + 1] = child end
+        return list
+    end
+
+    function W.mine(comp)
+        local found = {}
+        for _, child in ipairs(W.buttons(comp)) do
+            if child.UserData == "qm_organize" then found.organize = child end
+            if child.UserData == "qm_organize_sort" then found.sort = child end
+            if child.UserData == "qm_organize" or child.UserData == "qm_organize_sort" then
+                found.n = (found.n or 0) + 1
+            end
+        end
+        found.n = found.n or 0
+        return found
+    end
+
+    W.ctl = {
+        ID = 1,
+        Removed = false,
+        IsDead = false,
+        SelectedItem = nil,
+        CanAccessInventory = function(inv) return inv._denied ~= true end,
+    }
+    Character = { Controlled = W.ctl, CharacterList = { W.ctl, }, }
+
+    function W.tick()
+        env.hooks.think["Quartermaster.organize"]()
+    end
+
+    -- Every item in the world's containers, by where it is: "c<container>:<slot>".
+    function W.where(it, conts)
+        local parent = it.ParentInventory
+        if parent == nil then return "floor" end
+        for c, comp in ipairs(conts) do
+            if comp.Inventory == parent then
+                for s, list in ipairs(parent._slots) do
+                    for _, o in ipairs(list) do
+                        if o == it then return "c" .. c .. ":" .. s end
+                    end
+                end
+            end
+        end
+        return "elsewhere"
+    end
+
+    -- A slot's contents as text: "<pid>[q<quality>][ <condition>]x<count>", "" when empty.
+    function W.slot_text(comp, s)
+        local list = comp.Inventory._slots[s]
+        if #list == 0 then return "" end
+        local first = list[1]
+        local t = first.Prefab.Identifier
+        if first.Quality ~= 0 then t = t .. "q" .. first.Quality end
+        if not first.IsFullCondition then t = t .. " " .. first.Condition end
+        return t .. "x" .. #list
+    end
+
+    function W.layout_text(comp, from, to)
+        local parts = {}
+        for s = from or 1, to or comp.Inventory.Capacity do parts[#parts + 1] = W.slot_text(comp, s) end
+        return table.concat(parts, ",")
+    end
+
+    -- The standard cabinet: a steel cabinet (35 main slots, 5 bottom slots for mobile containers;
+    -- containers.xml:53-62) and toolboxes ("Storage Container": 12 slots, 32 a slot, small items only, a holdable;
+    -- tools.xml:72).
+    W.P = {
+        steelcabinet = W.prefab("steelcabinet", { tags = {}, }),
+        toolbox = W.prefab("toolbox", { tags = { "mediumitem", "mobilecontainer", "tool", }, name = "Storage Container", }),
+        wire = W.prefab("wire", { max = 32, char = 8, cat = 0x100, }),
+        bandage = W.prefab("bandage", { max = 32, char = 8, cat = 0x8, name = "Bandage", }),
+        oxygentank = W.prefab("oxygentank", { max = 8, char = 1, cat = 0x20, }),
+        revolver = W.prefab("revolver", { max = 1, cat = 0x10, }),
+        harpoongun = W.prefab("harpoongun", { max = 1, cat = 0x10, tags = { "mediumitem", }, }),
+        fpga = W.prefab("fpga", { max = 32, char = 8, cat = 0x100, }),
+    }
+    function W.cabinet(main, sub)
+        return W.container(W.P.steelcabinet, { main = main or 35, sub = sub or 5, })
+    end
+    function W.toolbox()
+        return W.container(W.P.toolbox, { main = 12, main_ms = 32, main_tags = { "smallitem", }, main_exclude = {},
+            holdable = true, })
+    end
+    -- Puts n new items of prefab into slot s of comp (1-based), all alike.
+    function W.fill(comp, s, prefab, n, o)
+        local made = {}
+        for _ = 1, n do
+            local it = W.item(prefab, o)
+            comp.Inventory._place(it, s)
+            made[#made + 1] = it
+        end
+        return made
+    end
+    -- A cabinet with inner toolboxes in its first bottom slots.
+    function W.with_boxes(cab, n)
+        local boxes = {}
+        for k = 1, n do
+            local box = W.toolbox()
+            cab.Inventory._place(box.Item, cab.MainContainerCapacity + k)
+            boxes[k] = box
+        end
+        return boxes
+    end
+    -- All the items in the main slots of cab and in boxes.
+    function W.all_items(cab, boxes)
+        local all = {}
+        for s = 1, cab.MainContainerCapacity do
+            for _, it in ipairs(cab.Inventory._slots[s]) do all[#all + 1] = it end
+        end
+        for _, box in ipairs(boxes) do
+            for s = 1, box.Inventory.Capacity do
+                for _, it in ipairs(box.Inventory._slots[s]) do all[#all + 1] = it end
+            end
+        end
+        return all
+    end
+    function W.open(comp)
+        W.ctl.SelectedItem = comp.Item
+    end
+    return W
+end
+
+local function og_load(opts)
+    local env = new_env(opts)
+    local W = og_world(env)
+    env.load_mod()
+    return env, W, Quartermaster.organize
+end
+
+local function og_logs(env, needle)
+    local n = 0
+    for _, line in ipairs(env.logs) do
+        if line:find(needle, 1, true) then n = n + 1 end
+    end
+    return n
+end
+
+-- Planner checks ------------------------------------------------------------------------------------------------
+
+-- A planner state from a compact description. conts: { { slots = n, lim = { [pid] = n or { per slot } } } };
+-- units: { { pid, quality, cls ("full", "partial", "empty"), pct, c, s, n (count, default 1), cat } }.
+local function og_state(conts, units)
+    local st = { containers = {}, units = {}, }
+    for c, spec in ipairs(conts) do
+        local limit = {}
+        for pid, l in pairs(spec.lim) do
+            local per = {}
+            for s = 1, spec.slots do per[s] = type(l) == "table" and (l[s] or 0) or l end
+            limit[pid] = per
+        end
+        st.containers[c] = { slots = spec.slots, limit = limit, }
+    end
+    for _, u in ipairs(units) do
+        for _ = 1, u.n or 1 do
+            local cls = u.cls or "full"
+            st.units[#st.units + 1] = {
+                id = #st.units + 1,
+                pid = u.pid,
+                lname = u.name or u.pid,
+                cat = u.cat or 11,
+                quality = u.q or 0,
+                cls = cls,
+                pct = u.pct or (cls == "full" and 100 or (cls == "empty" and 0 or 50)),
+                c = u.c,
+                s = u.s,
+            }
+        end
+    end
+    return st
+end
+
+-- The plan's checks: every unit in exactly one stack, every stack in a slot that takes that many of its type, one
+-- kind of unit per stack (what the game stacks: same type and quality, all full or all empty; a partly used one
+-- alone). Returns a description of the first problem, or nil.
+local function og_plan_problem(M, st, plan)
+    local seen = {}
+    for c, slots in pairs(plan.layout) do
+        local cont = st.containers[c]
+        if cont == nil then return "no container " .. tostring(c) end
+        for s, units in pairs(slots) do
+            if type(s) ~= "number" or s < 1 or s > cont.slots then return "slot " .. tostring(s) .. " out of range" end
+            if #units > 0 then
+                local key = M.unit_key(units[1])
+                local per = cont.limit[units[1].pid]
+                local lim = per ~= nil and per[s] or 0
+                if #units > lim then
+                    return string.format("c%d:%d holds %d %s, the slot takes %d", c, s, #units, units[1].pid, lim)
+                end
+                for _, u in ipairs(units) do
+                    if M.unit_key(u) ~= key then return string.format("c%d:%d mixes %s and %s", c, s, key, M.unit_key(u)) end
+                    if seen[u] then return "unit " .. u.id .. " placed twice" end
+                    seen[u] = true
+                end
+            end
+        end
+    end
+    for _, u in ipairs(st.units) do
+        if not seen[u] then return "unit " .. u.id .. " (" .. u.pid .. ") not placed" end
+    end
+    return nil
+end
+
+-- A container's planned slots as text: "<pid>[q<quality>][ <cls> <pct>]x<count>" for each slot 1..slots, "" when empty.
+local function og_plan_text(st, plan, c)
+    local parts = {}
+    local slots = plan.layout[c] or {}
+    for s = 1, st.containers[c].slots do
+        local units = slots[s]
+        if units == nil or #units == 0 then
+            parts[#parts + 1] = ""
+        else
+            local u = units[1]
+            local t = u.pid
+            if u.quality ~= 0 then t = t .. "q" .. u.quality end
+            if u.cls ~= "full" then t = t .. " " .. u.cls .. " " .. u.pct end
+            parts[#parts + 1] = t .. "x" .. #units
+        end
+    end
+    return table.concat(parts, ",")
+end
+
+run_test("OG1 planner, many random layouts: every unit placed once, no stack over its slot's limit, none mixed", function()
+    local _, _, M = og_load()
+    local orders = M.ORDERS
+    local modes = {}
+    local problems = 0
+    for seed = 1, 400 do
+        local r = og_random(seed)
+        local conts = {}
+        local n_inner = r(4) - 1
+        local pids = {}
+        local n_types = r(6) + 1
+        for k = 1, n_types do pids[k] = "t" .. k end
+        -- Each type's limit in the main slots and in each inner container (0: refused there); an inner container may
+        -- take a type in some slots only, as a container with sub slots does.
+        local limits = { 0, 1, 1, 4, 8, 32, }
+        local main_lim = {}
+        for _, pid in ipairs(pids) do main_lim[pid] = r(10) == 1 and 0 or limits[r(5) + 1] end
+        conts[1] = { slots = r(10) + 1, lim = main_lim, }
+        for c = 2, n_inner + 1 do
+            local slots = r(6)
+            local lim = {}
+            for _, pid in ipairs(pids) do
+                local l = limits[r(6)]
+                if r(4) == 1 then
+                    local per = {}
+                    for s = 1, slots do per[s] = r(2) == 1 and l or 0 end
+                    lim[pid] = per
+                else
+                    lim[pid] = l
+                end
+            end
+            conts[c] = { slots = slots, lim = lim, }
+        end
+        -- A starting layout the game allows: each slot empty or one stack of one kind within its limit.
+        local units = {}
+        for c, spec in ipairs(conts) do
+            for s = 1, spec.slots do
+                if r(3) ~= 1 then
+                    local pid = pids[r(n_types)]
+                    local l = spec.lim[pid]
+                    l = type(l) == "table" and l[s] or l
+                    if l > 0 then
+                        local cls = ({ "full", "full", "full", "partial", "empty", })[r(5)]
+                        local n = cls == "partial" and 1 or r(l)
+                        units[#units + 1] = { pid = pid, q = r(4) - 1, cls = cls, pct = cls == "partial" and r(99) or nil,
+                            c = c, s = s, n = n, cat = r(11), }
+                    end
+                end
+            end
+        end
+        local st = og_state(conts, units)
+        local keep = r(3)
+        local order = orders[r(#orders)]
+        for _, main_only in ipairs({ false, true, }) do
+            local plan = M.plan(st, { keep = keep, order = order, main_only = main_only, })
+            modes[plan.mode] = (modes[plan.mode] or 0) + 1
+            local problem = og_plan_problem(M, st, plan)
+            if problem ~= nil and problems < 5 then
+                check("OG1 seed " .. seed .. (main_only and " (sort)" or ""), false, problem)
+            end
+            if problem ~= nil then problems = problems + 1 end
+            if main_only then
+                -- The sort moves nothing between containers.
+                for c = 2, #st.containers do
+                    for s, list in pairs(plan.layout[c] or {}) do
+                        for _, u in ipairs(list) do
+                            if u.c ~= c or u.s ~= s then
+                                check("OG1 seed " .. seed .. " sort left inner containers as they were", false)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    eq("OG1 no layout broke a rule", problems, 0)
+    check("OG1 most layouts got the full plan", (modes.full or 0) > 300, "full " .. tostring(modes.full))
+end)
+
+run_test("OG2 planner: the best of each type stays up, the rest goes down, each kind on its own", function()
+    local _, _, M = og_load()
+    local function plan(conts, units, opts)
+        local st = og_state(conts, units)
+        local p = M.plan(st, { keep = opts and opts.keep or 1, order = opts and opts.order or "Name", })
+        local problem = og_plan_problem(M, st, p)
+        check("OG2 rules hold", problem == nil, problem)
+        return st, p
+    end
+
+    -- Mixed qualities: the highest quality's stack is kept; the others go down, best first.
+    local st, p = plan({ { slots = 4, lim = { wire = 32, }, }, { slots = 3, lim = { wire = 8, }, }, }, {
+        { pid = "wire", q = 0, c = 1, s = 1, n = 5, },
+        { pid = "wire", q = 2, c = 1, s = 2, n = 3, },
+        { pid = "wire", q = 1, c = 1, s = 3, n = 2, },
+    })
+    eq("OG2 qualities: mode", p.mode, "full")
+    eq("OG2 qualities: main", og_plan_text(st, p, 1), "wireq2x3,,,")
+    eq("OG2 qualities: inner", og_plan_text(st, p, 2), "wireq1x2,wirex5,")
+
+    -- Full before partly used before empty; a partly used one stands alone.
+    st, p = plan({ { slots = 4, lim = { tank = 8, }, }, { slots = 6, lim = { tank = 1, }, }, }, {
+        { pid = "tank", cls = "empty", c = 1, s = 1, n = 3, },
+        { pid = "tank", cls = "partial", pct = 40, c = 1, s = 2, },
+        { pid = "tank", cls = "partial", pct = 70, c = 1, s = 3, },
+        { pid = "tank", c = 1, s = 4, n = 2, },
+    })
+    eq("OG2 condition: main keeps the full ones", og_plan_text(st, p, 1), "tankx2,,,")
+    eq("OG2 condition: inner, fullest first, one a slot (inner takes 1)", og_plan_text(st, p, 2),
+        "tank partial 70x1,tank partial 40x1,tank empty 0x1,tank empty 0x1,tank empty 0x1,")
+    -- Only partly used copies: the fullest one is kept.
+    st, p = plan({ { slots = 2, lim = { tank = 8, }, }, { slots = 2, lim = { tank = 8, }, }, }, {
+        { pid = "tank", cls = "partial", pct = 40, c = 1, s = 1, },
+        { pid = "tank", cls = "partial", pct = 70, c = 2, s = 2, },
+    })
+    eq("OG2 partly used: the fullest kept", og_plan_text(st, p, 1), "tank partial 70x1,")
+    eq("OG2 partly used: the other down", og_plan_text(st, p, 2), "tank partial 40x1,")
+
+    -- The kept stack is topped up from the inner containers; the rest goes back to the one that held the type.
+    st, p = plan({ { slots = 3, lim = { wire = 32, }, }, { slots = 4, lim = { wire = 8, }, }, { slots = 4, lim = { wire = 8, }, }, }, {
+        { pid = "wire", c = 1, s = 1, n = 10, },
+        { pid = "wire", c = 2, s = 1, n = 8, },
+        { pid = "wire", c = 3, s = 1, n = 8, },
+        { pid = "wire", c = 3, s = 2, n = 8, },
+        { pid = "wire", c = 3, s = 3, n = 8, },
+    })
+    eq("OG2 top-up: main stack full", og_plan_text(st, p, 1), "wirex32,,")
+    eq("OG2 top-up: what is left goes to the container that held most (c3)", og_plan_text(st, p, 3), "wirex8,wirex2,,")
+    eq("OG2 top-up: the other container gives first", og_plan_text(st, p, 2), ",,,")
+
+    -- Several containers held it: the one with most gets the overflow; a type no container held goes to the first
+    -- one with room that takes it.
+    st, p = plan({ { slots = 3, lim = { wire = 32, fpga = 32, }, },
+        { slots = 2, lim = { wire = 8, fpga = 0, }, }, { slots = 3, lim = { wire = 8, fpga = 8, }, }, }, {
+        { pid = "wire", c = 1, s = 1, n = 32, },
+        { pid = "wire", c = 1, s = 2, n = 12, },
+        { pid = "wire", c = 2, s = 1, n = 8, },
+        { pid = "wire", c = 2, s = 2, n = 1, },
+        { pid = "wire", c = 3, s = 1, n = 2, },
+        { pid = "fpga", c = 1, s = 3, n = 20, },
+    })
+    eq("OG2 theme: main", og_plan_text(st, p, 1), "fpgax20,wirex32,")
+    eq("OG2 theme: c2 held most wire: it takes what fits", og_plan_text(st, p, 2), "wirex8,wirex8")
+    eq("OG2 theme: the rest of the wire spills over to the next", og_plan_text(st, p, 3), "wirex7,,")
+
+    st, p = plan({ { slots = 2, lim = { fpga = 32, }, }, { slots = 2, lim = { fpga = 0, }, }, { slots = 2, lim = { fpga = 8, }, }, }, {
+        { pid = "fpga", c = 1, s = 1, n = 32, },
+        { pid = "fpga", c = 1, s = 2, n = 8, },
+    })
+    eq("OG2 no holder: to the first container that takes it", og_plan_text(st, p, 3), "fpgax8,")
+    eq("OG2 no holder: none left in main", og_plan_text(st, p, 1), "fpgax32,")
+
+    -- A full cabinet: the types already in the main slots keep their place; the others stay where they were.
+    st, p = plan({ { slots = 3, lim = { a = 8, b = 8, c = 8, d = 8, e = 8, }, },
+        { slots = 4, lim = { a = 8, b = 8, c = 8, d = 8, e = 8, }, }, }, {
+        { pid = "e", c = 1, s = 1, },
+        { pid = "c", c = 1, s = 2, },
+        { pid = "d", c = 1, s = 3, },
+        { pid = "a", c = 2, s = 2, n = 2, },
+        { pid = "b", c = 2, s = 4, },
+    })
+    eq("OG2 full cabinet: main keeps its types, sorted", og_plan_text(st, p, 1), "cx1,dx1,ex1")
+    eq("OG2 full cabinet: the others stay below, sorted", og_plan_text(st, p, 2), "ax2,bx1,,")
+    -- Room for some: the ones in main first, then the rest in sort order.
+    st, p = plan({ { slots = 3, lim = { a = 8, b = 8, c = 8, d = 8, }, },
+        { slots = 4, lim = { a = 8, b = 8, c = 8, d = 8, }, }, }, {
+        { pid = "d", c = 1, s = 1, },
+        { pid = "c", c = 2, s = 1, },
+        { pid = "a", c = 2, s = 2, },
+        { pid = "b", c = 2, s = 3, },
+    })
+    eq("OG2 part room: main first, then by name", og_plan_text(st, p, 1), "ax1,bx1,dx1")
+    eq("OG2 part room: the last by name stays below", og_plan_text(st, p, 2), "cx1,,,")
+
+    -- Full inner containers: the overflow stays in the main slots, after the kept stacks.
+    st, p = plan({ { slots = 5, lim = { wire = 32, bandage = 32, }, }, { slots = 2, lim = { wire = 8, bandage = 8, }, }, }, {
+        { pid = "wire", c = 1, s = 1, n = 32, },
+        { pid = "wire", c = 1, s = 2, n = 8, },
+        { pid = "bandage", c = 1, s = 3, n = 32, },
+        { pid = "bandage", c = 2, s = 1, n = 8, },
+        { pid = "bandage", c = 2, s = 2, n = 8, },
+    })
+    eq("OG2 inner full: kept first, then what found no room below", og_plan_text(st, p, 1),
+        "bandagex32,wirex32,wirex8,,")
+    eq("OG2 inner full: its own overflow stays below", og_plan_text(st, p, 2), "bandagex8,bandagex8")
+
+    -- Refused below: a type the inner containers do not take stays in the main slots after the kept ones.
+    st, p = plan({ { slots = 5, lim = { harpoon = 1, wire = 32, }, }, { slots = 4, lim = { harpoon = 0, wire = 8, }, }, }, {
+        { pid = "harpoon", q = 1, c = 1, s = 1, },
+        { pid = "harpoon", q = 0, c = 1, s = 2, },
+        { pid = "harpoon", q = 3, c = 1, s = 3, },
+        { pid = "wire", c = 1, s = 4, n = 2, },
+    })
+    eq("OG2 refused: best kept, the others after the kept stacks", og_plan_text(st, p, 1),
+        "harpoonq3x1,wirex2,harpoonq1x1,harpoonx1,")
+
+    -- A different stack limit below: 32 a slot in the cabinet, 8 in the toolbox.
+    st, p = plan({ { slots = 4, lim = { wire = 32, }, }, { slots = 12, lim = { wire = 8, }, }, }, {
+        { pid = "wire", c = 1, s = 1, n = 20, },
+        { pid = "wire", c = 1, s = 2, n = 20, },
+        { pid = "wire", c = 1, s = 3, n = 20, },
+    })
+    eq("OG2 limits: one full stack of 32 up", og_plan_text(st, p, 1), "wirex32,,,")
+    eq("OG2 limits: stacks of 8 down", og_plan_text(st, p, 2), "wirex8,wirex8,wirex8,wirex4,,,,,,,,")
+
+    -- No inner container: stacks combined and sorted, no gaps.
+    st, p = plan({ { slots = 6, lim = { wire = 32, bandage = 32, }, }, }, {
+        { pid = "wire", c = 1, s = 2, n = 5, },
+        { pid = "bandage", c = 1, s = 4, n = 1, },
+        { pid = "wire", c = 1, s = 6, n = 3, },
+        { pid = "wire", c = 1, s = 5, n = 30, },
+    })
+    eq("OG2 no inner: combined and sorted", og_plan_text(st, p, 1), "bandagex1,wirex32,wirex6,,,")
+
+    -- Keep 3 against keep 1: three stacks (three single items of a type that does not stack) stay up.
+    local conts = { { slots = 8, lim = { wire = 32, revolver = 1, }, }, { slots = 12, lim = { wire = 8, revolver = 1, }, }, }
+    local units = {
+        { pid = "wire", c = 1, s = 1, n = 32, },
+        { pid = "wire", c = 1, s = 2, n = 32, },
+        { pid = "wire", c = 1, s = 3, n = 32, },
+        { pid = "wire", c = 1, s = 4, n = 4, },
+        { pid = "revolver", q = 0, c = 1, s = 5, },
+        { pid = "revolver", q = 2, c = 1, s = 6, },
+        { pid = "revolver", q = 1, c = 1, s = 7, },
+        { pid = "revolver", q = 3, c = 1, s = 8, },
+    }
+    st, p = plan(conts, units, { keep = 3, })
+    -- Only the best quality stays up: one Masterwork revolver, though three stacks are kept.
+    eq("OG2 keep 3: main", og_plan_text(st, p, 1), "revolverq3x1,wirex32,wirex32,wirex32,,,,")
+    eq("OG2 keep 3: below", og_plan_text(st, p, 2), "revolverq2x1,revolverq1x1,revolverx1,wirex4,,,,,,,,")
+    -- Kept stacks all of the top quality: full before partly used before empty within it; lower qualities go down.
+    st, p = plan({ { slots = 6, lim = { tank = 8, }, }, { slots = 6, lim = { tank = 1, }, }, }, {
+        { pid = "tank", q = 2, cls = "empty", c = 1, s = 1, n = 2, },
+        { pid = "tank", q = 2, cls = "partial", pct = 60, c = 1, s = 2, },
+        { pid = "tank", q = 2, c = 1, s = 3, n = 1, },
+        { pid = "tank", q = 3, cls = "partial", pct = 10, c = 1, s = 4, },
+        { pid = "tank", q = 3, c = 1, s = 5, n = 1, },
+        { pid = "tank", q = 3, cls = "empty", c = 1, s = 6, n = 1, },
+    }, { keep = 3, })
+    eq("OG2 keep 3, top quality only: main", og_plan_text(st, p, 1),
+        "tankq3x1,tankq3 partial 10x1,tankq3 empty 0x1,,,")
+    eq("OG2 keep 3, top quality only: below", og_plan_text(st, p, 2),
+        "tankq2x1,tankq2 partial 60x1,tankq2 empty 0x1,tankq2 empty 0x1,,")
+    st, p = plan(conts, units, { keep = 1, })
+    eq("OG2 keep 1: main", og_plan_text(st, p, 1), "revolverq3x1,wirex32,,,,,,")
+    eq("OG2 keep 1: below", og_plan_text(st, p, 2),
+        "revolverq2x1,revolverq1x1,revolverx1,wirex8,wirex8,wirex8,wirex8,wirex8,wirex8,wirex8,wirex8,wirex4")
+end)
+
+run_test("OG3 sort orders: name, category, quantity, quality, condition (emptiest first), then name", function()
+    local _, _, M = og_load()
+    local conts = { { slots = 7, lim = { a = 1, b = 1, c = 1, d = 1, }, }, }
+    local units = {
+        { pid = "a", cat = 5, q = 0, c = 1, s = 1, },
+        { pid = "a", cat = 5, q = 0, c = 1, s = 2, },
+        { pid = "a", cat = 5, q = 0, c = 1, s = 3, },
+        { pid = "b", cat = 1, q = 3, c = 1, s = 4, },
+        { pid = "c", cat = 2, q = 1, cls = "partial", pct = 30, c = 1, s = 5, },
+        { pid = "d", cat = 1, q = 0, c = 1, s = 6, n = 1, },
+        { pid = "d", cat = 1, q = 0, c = 1, s = 7, n = 1, },
+    }
+    local want = {
+        Name = "ax1,ax1,ax1,bq3x1,cq1 partial 30x1,dx1,dx1",
+        Category = "bq3x1,dx1,dx1,cq1 partial 30x1,ax1,ax1,ax1",
+        Quantity = "ax1,ax1,ax1,dx1,dx1,bq3x1,cq1 partial 30x1",
+        Quality = "bq3x1,cq1 partial 30x1,ax1,ax1,ax1,dx1,dx1",
+        Condition = "cq1 partial 30x1,ax1,ax1,ax1,bq3x1,dx1,dx1",
+    }
+    for _, order in ipairs(M.ORDERS) do
+        local st = og_state(conts, units)
+        local p = M.plan(st, { keep = 5, order = order, main_only = true, })
+        eq("OG3 " .. order, og_plan_text(st, p, 1), want[order])
+    end
+end)
+
+-- The steel cabinet the owner described: one full stack of each item up, five toolboxes below.
+local function og_cabinet_world(W)
+    local cab = W.cabinet()
+    local boxes = W.with_boxes(cab, 2)
+    W.fill(cab, 1, W.P.wire, 20)
+    W.fill(cab, 2, W.P.revolver, 1, { quality = 1, })
+    W.fill(cab, 3, W.P.revolver, 1, { quality = 3, })
+    W.fill(cab, 5, W.P.wire, 20)
+    W.fill(cab, 6, W.P.oxygentank, 1, { condition = 40, })
+    W.fill(cab, 7, W.P.oxygentank, 2)
+    W.fill(cab, 9, W.P.harpoongun, 1)
+    W.fill(cab, 10, W.P.harpoongun, 1, { quality = 2, })
+    W.fill(boxes[1], 1, W.P.bandage, 8)
+    W.fill(boxes[1], 3, W.P.bandage, 8)
+    W.fill(boxes[2], 2, W.P.fpga, 5)
+    W.fill(boxes[2], 3, W.P.wire, 8)
+    return cab, boxes
+end
+
+run_test("OG4 Organize in single player: the planned layout, nothing outside the cabinet, every put fully argued", function()
+    local env, W = og_load()
+    local cab, boxes = og_cabinet_world(W)
+    W.create_gui(cab)
+    local items = W.all_items(cab, boxes)
+    W.mine(cab).organize.OnClicked()
+    eq("OG4 main", W.layout_text(cab, 1, 8),
+        "bandagex16,fpgax5,harpoongunq2x1,oxygentankx2,revolverq3x1,wirex32,harpoongunx1,")
+    -- The bandage box emptied (its bandages make the kept stack), so it is the first with room for the types no
+    -- box held; the harpoon gun (a medium item) stays up, after the kept stacks.
+    eq("OG4 bandage box: types no box held", W.layout_text(boxes[1]), "oxygentank 40x1,revolverq1x1,,,,,,,,,,")
+    eq("OG4 second box: the wire it held, and the rest of it", W.layout_text(boxes[2]), "wirex8,wirex8,,,,,,,,,,")
+    local conts = { cab, boxes[1], boxes[2], }
+    local out = 0
+    for _, it in ipairs(items) do
+        local at = W.where(it, conts)
+        if at == "floor" or at == "elsewhere" then out = out + 1 end
+    end
+    eq("OG4 nothing outside the cabinet and its containers", out, 0)
+    eq("OG4 the bottom slots keep their boxes", W.where(boxes[1].Item, { cab, }), "c1:36")
+    eq("OG4 no fallback put needed", W.calls.put_any, 0)
+    eq("OG4 one console line", og_logs(env, "organize"), 1)
+    check("OG4 the line counts the items", og_logs(env, "organize: " .. #items .. " items") == 1, env.logs[#env.logs])
+    -- Single player: CreateNetworkEvent is the game's own no-op there (Inventory.cs:3088); called once a touched
+    -- inventory, the cabinet last.
+    eq("OG4 one event a touched inventory", #W.events, 3)
+    eq("OG4 the cabinet's last", W.events[3], cab.Inventory)
+    -- Again: nothing moves.
+    local drops = W.calls.drop
+    W.mine(cab).organize.OnClicked()
+    eq("OG4 a second click moves nothing", W.calls.drop, drops)
+end)
+
+run_test("OG5 a put the game refuses: any free slot, else the item's own slot; nothing is lost", function()
+    local _, W = og_load()
+    local cab = W.cabinet(6, 1)
+    local boxes = W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.wire, 32)
+    local spare = W.fill(cab, 2, W.P.wire, 8)
+    local odd = W.fill(cab, 4, W.P.revolver, 1, { quality = 1, })[1]
+    W.fill(cab, 5, W.P.revolver, 1, { quality = 3, })
+    W.create_gui(cab)
+    -- The box refuses the spare wire and the spare revolver though it says it takes them.
+    W.refuse = function(it, inv, _i)
+        return inv == boxes[1].Inventory and (it.Prefab == W.P.wire or it == odd)
+    end
+    W.mine(cab).organize.OnClicked()
+    for _, it in ipairs(spare) do
+        check("OG5 refused wire stays in the cabinet", it.ParentInventory == cab.Inventory)
+    end
+    eq("OG5 refused revolver in the cabinet", odd.ParentInventory, cab.Inventory)
+    check("OG5 the fallback tried other slots", W.calls.put_slot > 4)
+    eq("OG5 never the any-slot put (it could fill a device slot)", W.calls.put_any, 0)
+    eq("OG5 nothing on the floor", next(W.floor), nil)
+
+    -- Refused everywhere but its own slot: back where it was.
+    _, W = og_load()
+    cab = W.cabinet(6, 1)
+    boxes = W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.wire, 32)
+    odd = W.fill(cab, 3, W.P.revolver, 1, { quality = 1, })[1]
+    W.fill(cab, 5, W.P.revolver, 1, { quality = 3, })
+    W.create_gui(cab)
+    W.refuse = function(it, inv, i)
+        return it == odd and not (inv == cab.Inventory and i == 2)
+    end
+    W.mine(cab).organize.OnClicked()
+    eq("OG5 back in its own slot", W.where(odd, { cab, }), "c1:3")
+    eq("OG5 nothing on the floor either", next(W.floor), nil)
+end)
+
+run_test("OG6 multiplayer: an event for every touched inventory; 1.5 s later an item left on the floor is put back", function()
+    local env, W = og_load({ multiplayer = true, })
+    local cab, boxes = og_cabinet_world(W)
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    local touched = {}
+    for _, inv in ipairs(W.events) do touched[inv] = (touched[inv] or 0) + 1 end
+    eq("OG6 the cabinet's event", touched[cab.Inventory], 1)
+    eq("OG6 the first box's", touched[boxes[1].Inventory], 1)
+    eq("OG6 the second box's", touched[boxes[2].Inventory], 1)
+    eq("OG6 the cabinet's sent last", W.events[#W.events], cab.Inventory)
+    -- The server dropped one of the moved items (an inventory event read before the other).
+    local tank = cab.Inventory._slots[4][1]
+    tank.Drop(nil, false, false, false)
+    local drops = W.calls.drop
+    -- A click while the check is pending does nothing.
+    W.mine(cab).organize.OnClicked()
+    W.mine(cab).sort.OnClicked()
+    eq("OG6 no click while the check is pending", W.calls.drop, drops)
+    eq("OG6 the order unchanged while pending", env.settings.OrganizeSort.Value, "Name")
+    eq("OG6 nothing saved while pending", #env.saved_settings, 0)
+    env.now = env.now + 1.4
+    W.tick()
+    eq("OG6 not yet at 1.4 s", tank.ParentInventory, nil)
+    env.now = env.now + 0.1
+    local events = #W.events
+    W.tick()
+    eq("OG6 put back at 1.5 s, in its planned slot", W.where(tank, { cab, }), "c1:4")
+    eq("OG6 logged", og_logs(env, "1 items the server left on the floor were put back"), 1)
+    eq("OG6 its inventory's event", #W.events, events + 1)
+    -- Then clicks work again.
+    W.mine(cab).organize.OnClicked()
+    eq("OG6 a later click runs", og_logs(env, " moved ("), 2)
+end)
+
+run_test("OG7 buttons: two in the top bar of a cabinet with container slots, vanilla styles, the label narrowed", function()
+    local env, W, M = og_load()
+    local cab = W.cabinet()
+    W.create_gui(cab, "Steel Cabinet")
+    local buttons = W.buttons(cab)
+    eq("OG7 four buttons", #buttons, 4)
+    eq("OG7 Sort first", buttons[1].Style, "SortItemsButton")
+    eq("OG7 Merge", buttons[2].Style, "MergeStacksButton")
+    eq("OG7 Organize", buttons[3].UserData, "qm_organize")
+    eq("OG7 Organize's style", buttons[3].Style, M.ORGANIZE_STYLE)
+    eq("OG7 sort order", buttons[4].UserData, "qm_organize_sort")
+    eq("OG7 sort order's style", buttons[4].Style, M.SORT_STYLE)
+    eq("OG7 scaled as the game's (ScaleBasis.Smallest)", buttons[3].RectTransform.ScaleBasis, 3)
+    eq("OG7 a square in the row", buttons[3].RectTransform.NonScaledSize.Y, 30)
+    check("OG7 Organize's tooltip names the order", buttons[3].ToolTip.SanitizedValue:find("sort by name", 1, true) ~= nil,
+        buttons[3].ToolTip.SanitizedValue)
+    check("OG7 the order's tooltip names it", buttons[4].ToolTip.SanitizedValue:find("Sort order: name", 1, true) ~= nil,
+        buttons[4].ToolTip.SanitizedValue)
+    eq("OG7 label narrowed for four buttons (ItemContainer.cs:528)", W.bars[cab].label.RectTransform.MaxSize.X, 560 - 4 * 40)
+
+    -- A label that fits beside two buttons but not four goes below the bar.
+    local cab2 = W.cabinet()
+    W.create_gui(cab2, string.rep("x", 55))
+    eq("OG7 long label: fitted beside the game's two", W.bars[cab2].label.RectTransform.AbsoluteOffset.Y, 40)
+
+    -- No buttons on a container without container slots, or whose bottom slots take something else.
+    local shelf = W.container(W.prefab("suppliescabinet", { tags = {}, }), { main = 6, })
+    W.create_gui(shelf)
+    eq("OG7 no sub slots: none", W.mine(shelf).n, 0)
+    local suit = W.container(W.prefab("clownexosuit", { tags = {}, }), { main = 4, sub = 1, sub_tags = { "clownmask", }, })
+    W.create_gui(suit)
+    eq("OG7 sub slots for something else: none", W.mine(suit).n, 0)
+    local medium = W.container(W.prefab("mediumsteelcabinet", { tags = {}, }), { main = 20, sub = 3, })
+    W.create_gui(medium)
+    eq("OG7 medium cabinet: two", W.mine(medium).n, 2)
+
+    -- Rebuilt (RefreshGUIIfOutdated, a resolution change): one set on the new bar.
+    W.create_gui(cab, "Steel Cabinet")
+    eq("OG7 rebuilt: one set", W.mine(cab).n, 2)
+    eq("OG7 rebuilt: four in all", #W.buttons(cab), 4)
+    eq("OG7 nothing logged but the load line", #env.logs, 1)
+end)
+
+run_test("OG8 buttons on bars built before the load, and none left bound to an old load", function()
+    local env = new_env()
+    local W = og_world(env)
+    local cab = W.cabinet()
+    W.create_gui(cab, "Steel Cabinet")
+    local linked = W.cabinet()
+    W.create_gui(linked, "Steel Cabinet")
+    local shelf = W.container(W.prefab("suppliescabinet", { tags = {}, }), { main = 6, })
+    W.create_gui(shelf)
+    eq("OG8 before the load: none", W.mine(cab).n, 0)
+    -- Item.ItemList (a List<Item>: a Lua table on MoonSharp), with an item that has no inventory.
+    Item = { ItemList = { W.item(W.P.wire), cab.Item, linked.Item, shelf.Item, }, }
+    env.load_mod()
+    Item = nil
+    eq("OG8 every existing cabinet window gets them at load", W.mine(cab).n + W.mine(linked).n, 4)
+    eq("OG8 not a container without container slots", W.mine(shelf).n, 0)
+    -- cl_reloadlua leaves LuaCs's Running state, which runs "stop" (LuaScriptManagementService.cs:97-103,
+    -- LuaCsSetup.cs:676-683, 788): every button of the old load goes.
+    env.hooks.stop["Quartermaster.organize.stop"]()
+    eq("OG8 stopped: none", W.mine(cab).n + W.mine(linked).n, 0)
+    -- Without the Item static: the open cabinet's window gets them when it is opened.
+    env.load_mod()
+    eq("OG8 no Item static: none yet", W.mine(cab).n, 0)
+    W.open(cab)
+    W.tick()
+    eq("OG8 the open cabinet gets them", W.mine(cab).n, 2)
+    eq("OG8 one patch", env.count_organize_patches(), 1)
+    -- cl_reloadlua without "stop": the new load replaces the old set.
+    local old = W.mine(cab).organize
+    env.load_mod()
+    W.tick()
+    eq("OG8 reload: one set", W.mine(cab).n, 2)
+    check("OG8 reload: a new button", W.mine(cab).organize ~= old)
+    eq("OG8 reload: still one patch", env.count_organize_patches(), 1)
+    eq("OG8 reload: the label sized once for four", W.bars[cab].label.RectTransform.MaxSize.X, 400)
+    -- Unloading ("stop", LuaCsSetup.cs:788): every button gone, the label as the game left it, the patch removed.
+    env.hooks.stop["Quartermaster.organize.stop"]()
+    eq("OG8 stop: none left", W.mine(cab).n, 0)
+    eq("OG8 stop: the game's two remain", #W.buttons(cab), 2)
+    eq("OG8 stop: label back to two buttons' width", W.bars[cab].label.RectTransform.MaxSize.X, 480)
+    eq("OG8 stop: patch removed", env.count_organize_patches(), 0)
+    -- A pushed label comes back up.
+    env.load_mod()
+    local cab2 = W.cabinet()
+    W.create_gui(cab2, string.rep("x", 55))
+    eq("OG8 pushed", W.bars[cab2].label.RectTransform.AbsoluteOffset.Y, 40)
+    env.hooks.stop["Quartermaster.organize.stop"]()
+    eq("OG8 stop: back up", W.bars[cab2].label.RectTransform.AbsoluteOffset.Y, 0)
+    eq("OG8 stop: fitted for two", W.bars[cab2].label.RectTransform.MaxSize.X, 480)
+end)
+
+run_test("OG9 settings: off removes the buttons without a reload; keep 3; the start order; the order saved", function()
+    local env, W, M = og_load()
+    local cab = W.cabinet()
+    W.create_gui(cab)
+    W.open(cab)
+    W.tick()
+    eq("OG9 on: buttons", W.mine(cab).n, 2)
+    env.settings.OrganizeEnabled.Value = false
+    W.tick()
+    eq("OG9 off: removed at once", W.mine(cab).n, 0)
+    W.create_gui(cab)
+    eq("OG9 off: none on a rebuilt bar", W.mine(cab).n, 0)
+    env.settings.OrganizeEnabled.Value = true
+    W.tick()
+    eq("OG9 on again: back on the open cabinet", W.mine(cab).n, 2)
+
+    -- Keep 3, and an order set in the Mods tab.
+    env.settings.OrganizeKeepStacks.Value = 3
+    env.settings.OrganizeSort.Value = "Quality"
+    W.tick()
+    check("OG9 tooltip follows the setting", W.mine(cab).sort.ToolTip.SanitizedValue:find("quality", 1, true) ~= nil)
+    W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })
+    W.fill(cab, 2, W.P.revolver, 1, { quality = 1, })
+    W.fill(cab, 3, W.P.revolver, 1, { quality = 3, })
+    W.fill(cab, 4, W.P.revolver, 1, { quality = 3, })
+    W.fill(cab, 5, W.P.bandage, 1, { quality = 2, })
+    W.fill(cab, 6, W.P.revolver, 1, { quality = 3, })
+    local boxes = W.with_boxes(cab, 1)
+    W.mine(cab).organize.OnClicked()
+    eq("OG9 keep 3, by quality", W.layout_text(cab, 1, 5), "revolverq3x1,revolverq3x1,revolverq3x1,bandageq2x1,")
+    eq("OG9 the fourth and the lower quality below", W.layout_text(boxes[1], 1, 3), "revolverq3x1,revolverq1x1,")
+
+    -- The order button: the next order, saved, and the main slots sorted again at once, nothing else moved.
+    W.fill(boxes[1], 5, W.P.wire, 3)
+    local below = W.layout_text(boxes[1])
+    W.mine(cab).sort.OnClicked()
+    eq("OG9 next order", env.settings.OrganizeSort.Value, "Condition")
+    eq("OG9 saved", #env.saved_settings, 1)
+    eq("OG9 saved the sort setting", env.saved_settings[1], env.settings.OrganizeSort)
+    check("OG9 tooltip names it", W.mine(cab).sort.ToolTip.SanitizedValue:find("condition", 1, true) ~= nil)
+    eq("OG9 sorted by condition (all full: by name)", W.layout_text(cab, 1, 5),
+        "bandageq2x1,revolverq3x1,revolverq3x1,revolverq3x1,")
+    eq("OG9 nothing moved below", W.layout_text(boxes[1]), below)
+    for _ = 1, 3 do W.mine(cab).sort.OnClicked() end
+    eq("OG9 round the five", env.settings.OrganizeSort.Value, "Quantity")
+    eq("OG9 order list", table.concat(M.ORDERS, ","), "Name,Category,Quantity,Quality,Condition")
+    -- SaveConfigValue's FluentResults return cannot be handed to Lua (not registered): saved, nothing logged; any
+    -- other failure is logged once.
+    ConfigService.SaveConfigValue = function(setting)
+        env.saved_settings[#env.saved_settings + 1] = setting
+        error("cannot convert clr type FluentResults.Result")
+    end
+    W.mine(cab).sort.OnClicked()
+    eq("OG9 unconvertible result: saved", #env.saved_settings, 5)
+    eq("OG9 unconvertible result: not logged", og_logs(env, "saving OrganizeSort"), 0)
+    ConfigService.SaveConfigValue = function() error("simulated save failure") end
+    W.mine(cab).sort.OnClicked()
+    W.mine(cab).sort.OnClicked()
+    eq("OG9 a failed save: logged once", og_logs(env, "simulated save failure"), 1)
+
+    -- Without the sort setting: the order still moves on, until the Lua reloads.
+    env, W = og_load()
+    env.settings.OrganizeSort = nil
+    env.load_mod()
+    eq("OG9 missing setting said once", og_logs(env, "organize setting not found: OrganizeSort"), 1)
+    cab = W.cabinet()
+    W.create_gui(cab)
+    check("OG9 starts by name", W.mine(cab).sort.ToolTip.SanitizedValue:find("name", 1, true) ~= nil)
+    W.mine(cab).sort.OnClicked()
+    check("OG9 then category", W.mine(cab).sort.ToolTip.SanitizedValue:find("category", 1, true) ~= nil)
+end)
+
+run_test("OG10 fail-safe: no character, no access, or an error: nothing moves, one log line, the game's buttons stay", function()
+    local env, W = og_load()
+    local cab, boxes = og_cabinet_world(W)
+    W.create_gui(cab)
+    local before = W.layout_text(cab) .. "|" .. W.layout_text(boxes[1]) .. "|" .. W.layout_text(boxes[2])
+    local function now_text()
+        return W.layout_text(cab) .. "|" .. W.layout_text(boxes[1]) .. "|" .. W.layout_text(boxes[2])
+    end
+    Character.Controlled = nil
+    W.mine(cab).organize.OnClicked()
+    W.mine(cab).sort.OnClicked()
+    eq("OG10 no character: nothing", now_text(), before)
+    eq("OG10 no character: the order unchanged", env.settings.OrganizeSort.Value, "Name")
+    Character.Controlled = W.ctl
+    cab.Inventory._denied = true
+    W.mine(cab).organize.OnClicked()
+    W.mine(cab).sort.OnClicked()
+    eq("OG10 no access: nothing", now_text(), before)
+    eq("OG10 no access: the order unchanged", env.settings.OrganizeSort.Value, "Name")
+    eq("OG10 no access: nothing saved", #env.saved_settings, 0)
+    cab.Inventory._denied = nil
+    -- An inner container the character cannot use is left out.
+    boxes[2].Inventory._denied = true
+    W.mine(cab).organize.OnClicked()
+    eq("OG10 a box it cannot use is untouched", W.layout_text(boxes[2]), ",fpgax5,wirex8,,,,,,,,,")
+    boxes[2].Inventory._denied = nil
+
+    -- An error while planning: logged once, nothing moved.
+    env, W = og_load()
+    cab, boxes = og_cabinet_world(W)
+    W.create_gui(cab)
+    before = now_text()
+    cab.Inventory.HowManyCanBePut = function() error("simulated limit failure") end
+    W.mine(cab).organize.OnClicked()
+    W.mine(cab).organize.OnClicked()
+    eq("OG10 error: nothing moved", now_text(), before)
+    eq("OG10 error: logged once", og_logs(env, "simulated limit failure"), 1)
+    eq("OG10 error: the game's buttons still there", W.buttons(cab)[1].Style, "SortItemsButton")
+
+    -- An error part way through the moves: every lifted item put back, none on the floor.
+    env, W = og_load()
+    cab, boxes = og_cabinet_world(W)
+    W.create_gui(cab)
+    local items = W.all_items(cab, boxes)
+    local real_put = boxes[2].Inventory.TryPutItem
+    local puts = 0
+    boxes[2].Inventory.TryPutItem = function(...)
+        puts = puts + 1
+        if puts == 2 then error("simulated put failure") end
+        return real_put(...)
+    end
+    W.mine(cab).organize.OnClicked()
+    local out = 0
+    for _, it in ipairs(items) do
+        if it.ParentInventory == nil then out = out + 1 end
+    end
+    eq("OG10 put error: nothing on the floor", out, 0)
+    eq("OG10 put error: logged once", og_logs(env, "simulated put failure"), 1)
+end)
+
+run_test("OG11 timing: one click on a full steel cabinet with five full toolboxes", function()
+    local env, W, M = og_load()
+    local cab = W.cabinet()
+    local boxes = W.with_boxes(cab, 5)
+    local types = {}
+    for k = 1, 20 do types[k] = W.prefab(string.format("item%02d", k), { max = 32, char = 8, }) end
+    for s = 1, 35 do
+        W.fill(cab, s, types[(s - 1) % 20 + 1], 16, { quality = s % 3, })
+    end
+    for b, box in ipairs(boxes) do
+        for s = 1, 12 do
+            W.fill(box, s, types[(b * 12 + s) % 20 + 1], 8, { quality = (b + s) % 2, })
+        end
+    end
+    W.create_gui(cab)
+    local items = W.all_items(cab, boxes)
+    -- The planner on its own (reading the cabinet first), then the whole click.
+    local st = M.read_state(cab, false)
+    local plan_started = os.clock()
+    M.plan(st, { keep = 1, order = "Name", })
+    local plan_ms = (os.clock() - plan_started) * 1000
+    local started = os.clock()
+    W.mine(cab).organize.OnClicked()
+    local ms = (os.clock() - started) * 1000
+    local out = 0
+    for _, it in ipairs(items) do
+        local parent = it.ParentInventory
+        if parent ~= cab.Inventory then
+            local inside = false
+            for _, box in ipairs(boxes) do
+                if parent == box.Inventory then inside = true end
+            end
+            if not inside then out = out + 1 end
+        end
+    end
+    eq("OG11 nothing outside", out, 0)
+    real_print(string.format("OG11 timing: %d items, click %.1f ms of which plan %.1f ms (%s), %d drops, %d slot puts, "
+        .. "%d fallback puts, %d limit reads", #items, ms, plan_ms, env.logs[#env.logs], W.calls.drop, W.calls.put_slot,
+        W.calls.put_any, W.calls.howmany))
+end)
+
+-- Rework 1: the safety nets each seen at work, device slots, kept quality, pinned items, the late check, the label
+-- below the bar, Quantity on the sort button, tooltips and pruning.
+
+run_test("OG12 a put refused everywhere and its own slot taken: every moved item goes back (full restore)", function()
+    local env, W = og_load()
+    local cab = W.cabinet(6, 1)
+    W.with_boxes(cab, 1)
+    local wire = W.fill(cab, 1, W.P.wire, 32)
+    local odd = W.fill(cab, 2, W.P.revolver, 1, { quality = 1, })[1]
+    local best = W.fill(cab, 3, W.P.revolver, 1, { quality = 3, })[1]
+    W.create_gui(cab)
+    -- The q1 revolver goes only in cabinet slot 2 (index 1), which the plan gives the wire.
+    W.refuse = function(it, inv, i)
+        return it == odd and not (inv == cab.Inventory and i == 1)
+    end
+    W.mine(cab).organize.OnClicked()
+    eq("OG12 odd back in its own slot", W.where(odd, { cab, }), "c1:2")
+    eq("OG12 nothing on the floor", next(W.floor), nil)
+    eq("OG12 wire back", W.where(wire[1], { cab, }), "c1:1")
+    eq("OG12 best back", W.where(best, { cab, }), "c1:3")
+    eq("OG12 said so", og_logs(env, "everything moved goes back where it was"), 1)
+end)
+
+run_test("OG13 a refused put that fits its own slot stays there; the rest stays organized", function()
+    local env, W = og_load()
+    local cab = W.cabinet(6, 1)
+    W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.wire, 32)
+    local odd = W.fill(cab, 3, W.P.revolver, 1, { quality = 1, })[1]
+    W.fill(cab, 5, W.P.revolver, 1, { quality = 3, })
+    W.create_gui(cab)
+    W.refuse = function(it, inv, i)
+        return it == odd and not (inv == cab.Inventory and i == 2)
+    end
+    W.mine(cab).organize.OnClicked()
+    eq("OG13 organized, the refused one in its own slot", W.layout_text(cab, 1, 6), "revolverq3x1,wirex32,revolverq1x1,,,")
+    eq("OG13 no full restore", og_logs(env, "everything moved goes back"), 0)
+end)
+
+run_test("OG14 multiplayer check: the item's planned slot taken, it goes to any free slot", function()
+    local env, W = og_load({ multiplayer = true, })
+    local cab = W.cabinet(6, 1)
+    W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.wire, 32)
+    W.fill(cab, 3, W.P.revolver, 1, { quality = 3, })
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    local rev = cab.Inventory._slots[1][1]
+    check("OG14 revolver first", rev ~= nil and rev.Prefab == W.P.revolver)
+    rev.Drop(nil, false, false, false)
+    cab.Inventory._place(W.item(W.P.harpoongun), 1)
+    env.now = env.now + 1.6
+    W.tick()
+    eq("OG14 revolver back in the cabinet", rev.ParentInventory, cab.Inventory)
+end)
+
+run_test("OG15 multiplayer: a second check at 4 s catches a late drop; a later click does not cancel it", function()
+    local env, W = og_load({ multiplayer = true, })
+    local cab, _ = og_cabinet_world(W)
+    W.create_gui(cab)
+    local start = env.now
+    W.mine(cab).organize.OnClicked()
+    env.now = start + 1.5
+    W.tick()
+    eq("OG15 first check: nothing to do", og_logs(env, "left on the floor"), 0)
+    -- The server's answer arrives late and drops an item.
+    env.now = start + 2
+    local tank = cab.Inventory._slots[4][1]
+    tank.Drop(nil, false, false, false)
+    W.tick()
+    -- Clicks wait for the first check only.
+    W.mine(cab).organize.OnClicked()
+    eq("OG15 a click after the first check runs", og_logs(env, " moved ("), 2)
+    env.now = start + 3.9
+    W.tick()
+    eq("OG15 not yet", tank.ParentInventory, nil)
+    env.now = start + 4
+    W.tick()
+    check("OG15 put back by the first click's late check", tank.ParentInventory == cab.Inventory)
+    eq("OG15 logged", og_logs(env, "1 items the server left on the floor were put back"), 1)
+end)
+
+run_test("OG16 an inner container that was only a source sends its event too", function()
+    local _, W = og_load({ multiplayer = true, })
+    local cab = W.cabinet(4, 1)
+    local boxes = W.with_boxes(cab, 1)
+    W.fill(boxes[1], 1, W.P.wire, 8)
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    eq("OG16 the wire went up", W.layout_text(cab, 1, 4), "wirex8,,,")
+    local box_events = 0
+    for _, inv in ipairs(W.events) do
+        if inv == boxes[1].Inventory then box_events = box_events + 1 end
+    end
+    eq("OG16 the box's event", box_events, 1)
+end)
+
+run_test("OG17 planner: the safe plan when the full one has no room; its layout", function()
+    local _, _, M = og_load()
+    local st = og_state({ { slots = 2, lim = { a = 32, b = 32, }, }, { slots = 2, lim = { a = 8, b = 8, }, }, }, {
+        { pid = "a", c = 1, s = 1, n = 32, },
+        { pid = "a", c = 1, s = 2, n = 32, },
+        { pid = "b", c = 2, s = 1, n = 8, },
+    })
+    local p = M.plan(st, { keep = 1, order = "Name", })
+    eq("OG17 mode", p.mode, "safe")
+    eq("OG17 rules hold", og_plan_problem(M, st, p), nil)
+    eq("OG17 main", og_plan_text(st, p, 1), "ax32,ax24")
+    eq("OG17 box", og_plan_text(st, p, 2), "ax8,bx8")
+end)
+
+run_test("OG18 planner: one type's overflow does not push another type's own overflow out of its box", function()
+    local _, _, M = og_load()
+    local st = og_state({ { slots = 3, lim = { t = 32, u = 32, }, }, { slots = 2, lim = { t = 8, u = 8, }, },
+        { slots = 2, lim = { t = 8, u = 8, }, }, }, {
+        { pid = "t", c = 1, s = 1, n = 32, },
+        { pid = "u", c = 1, s = 2, n = 32, },
+        { pid = "t", c = 1, s = 3, n = 8, },
+        { pid = "t", c = 2, s = 1, n = 8, },
+        { pid = "u", c = 2, s = 2, n = 8, },
+    })
+    local p = M.plan(st, { keep = 1, order = "Name", })
+    eq("OG18 rules hold", og_plan_problem(M, st, p), nil)
+    eq("OG18 the box keeps t and u", og_plan_text(st, p, 2), "tx8,ux8")
+    eq("OG18 t's spill goes on", og_plan_text(st, p, 3), "tx8,")
+end)
+
+run_test("OG19 planner: an item its own slot no longer takes stays put; the rest is planned around it", function()
+    local _, _, M = og_load()
+    local conts = { { slots = 4, lim = { x = 0, a = 8, b = 8, }, }, { slots = 2, lim = { x = 0, a = 8, b = 8, }, }, }
+    local units = {
+        { pid = "x", c = 1, s = 1, },
+        { pid = "b", c = 1, s = 3, },
+        { pid = "a", c = 1, s = 4, },
+        { pid = "a", c = 2, s = 2, n = 2, },
+    }
+    local st = og_state(conts, units)
+    local p = M.plan(st, { keep = 1, order = "Name", })
+    eq("OG19 planned", p.mode, "full")
+    eq("OG19 rules hold but the pinned slot", og_plan_text(st, p, 1), "xx1,ax3,bx1,")
+    st = og_state(conts, units)
+    p = M.plan(st, { keep = 1, order = "Name", main_only = true, })
+    eq("OG19 sort: planned", p.mode, "main")
+    eq("OG19 sort: around it", og_plan_text(st, p, 1), "xx1,ax1,bx1,")
+end)
+
+-- A cabinet with a cargo scooter in a bottom slot (engineer_talent_items.xml:494-545: main slot 0 takes a battery,
+-- containedstateindicatorslot 0; 11 sub slots of 32 take small and medium items) and a battery in it.
+local function og_scooter(W, cab, slot)
+    local scooter = W.container(W.prefab("cargoscooter", { tags = { "mediumitem", "mobilecontainer", }, }), {
+        main = 1, main_ms = 1, main_tags = { "mobilebattery", }, main_exclude = {}, sub = 11, sub_ms = 32,
+        sub_tags = { "smallitem", "mediumitem", },
+        sub_exclude = { "toolbelt", "toolbox", "bandolier", "cargoscooter", "largemobilecontainer", },
+        holdable = true, indicator = 0, })
+    cab.Inventory._place(scooter.Item, slot)
+    return scooter
+end
+
+run_test("OG20 device slots: the scooter's battery stays, no spare goes in its battery slot, its cargo slots fill", function()
+    local _, W = og_load()
+    local battery = W.prefab("batterycell", { max = 8, tags = { "smallitem", "mobilebattery", }, })
+    local cab = W.cabinet(6, 2)
+    local scooter = og_scooter(W, cab, 7)
+    local own = W.fill(scooter, 1, battery, 1, { condition = 30, })[1]
+    W.fill(cab, 1, battery, 3)
+    W.fill(cab, 2, battery, 1, { condition = 0, })
+    W.fill(cab, 3, W.P.wire, 32)
+    W.fill(cab, 4, W.P.wire, 8)
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    eq("OG20 the scooter's battery stays", W.where(own, { scooter, }), "c1:1")
+    eq("OG20 alone in its slot", #scooter.Inventory._slots[1], 1)
+    eq("OG20 main", W.layout_text(cab, 1, 6), "batterycellx3,wirex32,,,,")
+    eq("OG20 the cargo slots take the rest", W.layout_text(scooter, 2, 4), "batterycell 0x1,wirex8,")
+
+    -- The transport case (containers.xml:437-476): its battery sub slot is the indicator slot (1) and its Containable
+    -- carries status effects.
+    local _, W2 = og_load()
+    local battery2 = W2.prefab("batterycell", { max = 8, tags = { "smallitem", "mobilebattery", }, })
+    local artifact = W2.prefab("alienartifact", { tags = { "alienartifact", }, })
+    cab = W2.cabinet(4, 1)
+    local case = W2.container(W2.prefab("artifacttransportcase", { tags = { "mediumitem", "mobilecontainer", }, }), {
+        main = 1, main_ms = 1, main_tags = { "alienartifact", }, main_exclude = {}, sub = 1, sub_ms = 1,
+        sub_tags = { "mobilebattery", }, sub_effects = true, indicator = 1, })
+    cab.Inventory._place(case.Item, 5)
+    local cell = W2.fill(case, 2, battery2, 1, { condition = 50, })[1]
+    W2.fill(case, 1, artifact, 1)
+    W2.fill(cab, 1, battery2, 2)
+    W2.create_gui(cab)
+    W2.mine(cab).organize.OnClicked()
+    eq("OG20 the case's battery stays", W2.where(cell, { case, }), "c1:2")
+    eq("OG20 the cabinet: its batteries (an artifact does not go in a cabinet)", W2.layout_text(cab, 1, 4),
+        "batterycellx2,,,")
+    eq("OG20 the case's artifact slot is storage: the artifact stays", W2.layout_text(case, 1, 1), "alienartifactx1")
+    eq("OG20 no spare battery in the case", #case.Inventory._slots[2], 1)
+end)
+
+run_test("OG21 the label below the bar: the inventory's area shrinks, the window grows if needed, undone on stop", function()
+    local env, W = og_load()
+    local cab = W.cabinet()
+    W.create_gui(cab, string.rep("x", 55))
+    local bar = W.bars[cab]
+    -- 0.05 + 40/460 of the content: the inventory's area takes the rest.
+    local want = 1 - (0.05 + 40 / 460)
+    check("OG21 pushed: area shrunk", math.abs(bar.custom.RectTransform.RelativeSize.Y - want) < 1e-9,
+        tostring(bar.custom.RectTransform.RelativeSize.Y))
+    eq("OG21 small label: the window keeps its height", bar.frame.Rect.Height, 500)
+    -- A label taking most of the window: it grows (ItemContainer.cs:549-564).
+    local tall = W.cabinet()
+    W.create_gui(tall, string.rep("x", 55), 0.45)
+    local tb = W.bars[tall]
+    eq("OG21 tall: the window grows", tb.frame.Rect.Height, math.floor(500 + 2 * (0.45 + 40 / 460 - 0.5) * 460))
+    eq("OG21 tall: its minimum too", tb.frame.RectTransform.MinSize.Y, tb.frame.Rect.Height)
+    eq("OG21 tall: the content follows", tb.content.Rect.Height, tb.frame.Rect.Height - 40)
+    eq("OG21 tall: the area at least half", tb.custom.RectTransform.RelativeSize.Y, 0.5)
+    check("OG21 tall: label re-measured", tb.label.height_calcs > 0)
+    env.hooks.stop["Quartermaster.organize.stop"]()
+    eq("OG21 stop: label back up", bar.label.RectTransform.AbsoluteOffset.Y, 0)
+    eq("OG21 stop: area back", bar.custom.RectTransform.RelativeSize.Y, 0.95)
+    eq("OG21 stop: tall window back", tb.frame.Rect.Height, 500)
+    eq("OG21 stop: its minimum back", tb.frame.RectTransform.MinSize.Y, 0)
+    eq("OG21 stop: content back", tb.content.Rect.Height, 460)
+    check("OG21 stop: tall area back", math.abs(tb.custom.RectTransform.RelativeSize.Y - 0.55) < 1e-9)
+end)
+
+run_test("OG22 the sort button's Quantity counts the copies below too, as Organize does", function()
+    local env, W = og_load()
+    local aaa = W.prefab("aaa", { max = 1, })
+    local bbb = W.prefab("bbb", { max = 1, })
+    local cab = W.cabinet(4, 1)
+    local boxes = W.with_boxes(cab, 1)
+    W.fill(cab, 1, bbb, 1)
+    W.fill(cab, 2, bbb, 1)
+    W.fill(cab, 3, aaa, 1)
+    for s = 1, 3 do W.fill(boxes[1], s, aaa, 1) end
+    W.create_gui(cab)
+    env.settings.OrganizeSort.Value = "Category"
+    W.mine(cab).sort.OnClicked()
+    eq("OG22 now Quantity", env.settings.OrganizeSort.Value, "Quantity")
+    eq("OG22 aaa (4 copies) first", W.layout_text(cab, 1, 4), "aaax1,bbbx1,bbbx1,")
+    eq("OG22 below untouched", W.layout_text(boxes[1], 1, 4), "aaax1,aaax1,aaax1,")
+end)
+
+run_test("OG23 tooltips: a new bar sets only its own; an order change sets all; removed items' entries dropped", function()
+    local env, W, M = og_load()
+    local cab = W.cabinet()
+    W.create_gui(cab)
+    W.mine(cab).organize.ToolTip = "sentinel"
+    local other = W.cabinet()
+    W.create_gui(other)
+    eq("OG23 the first bar untouched", W.mine(cab).organize.ToolTip, "sentinel")
+    env.settings.OrganizeSort.Value = "Quality"
+    W.tick()
+    check("OG23 an order change sets every bar", W.mine(cab).organize.ToolTip ~= "sentinel")
+    eq("OG23 two entries", M.get_entries()[cab.Item.ID] ~= nil and M.get_entries()[other.Item.ID] ~= nil, true)
+    cab.Item.Removed = true
+    env.hooks.roundEnd["Quartermaster.organize.roundEnd"]()
+    eq("OG23 removed item dropped at round end", M.get_entries()[cab.Item.ID], nil)
+    check("OG23 the other kept", M.get_entries()[other.Item.ID] ~= nil)
+    other.Item.Removed = true
+    W.open(W.cabinet())
+    W.tick()
+    eq("OG23 dropped on the next open too", M.get_entries()[other.Item.ID], nil)
+end)
+
+run_test("OG24 an item in a device slot is not read: Quantity does not count the scooters' batteries", function()
+    local env, W = og_load()
+    local battery = W.prefab("batterycell", { max = 1, tags = { "smallitem", "mobilebattery", }, })
+    local bbb = W.prefab("bbb", { max = 1, })
+    local cab = W.cabinet(4, 2)
+    for slot = 5, 6 do W.fill(og_scooter(W, cab, slot), 1, battery, 1) end
+    W.fill(cab, 1, battery, 1)
+    W.fill(cab, 2, bbb, 1)
+    W.fill(cab, 3, bbb, 1)
+    env.settings.OrganizeSort.Value = "Quantity"
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    -- One stack of each kept; the second bbb goes to a scooter's cargo slots.
+    eq("OG24 bbb (2 copies) before the one counted battery", W.layout_text(cab, 1, 4), "bbbx1,batterycellx1,,")
+end)
+
+-- Rework 2: a container with a powered slot is a device as a whole; the fallbacks and the checks each seen at work.
+
+run_test("OG25 the fallback never puts an item in a device slot", function()
+    local _, W = og_load()
+    local battery = W.prefab("batterycell", { max = 1, tags = { "smallitem", "mobilebattery", }, })
+    local cab = W.cabinet(2, 1)
+    local scooter = og_scooter(W, cab, 3)
+    local a = W.fill(cab, 1, battery, 1)[1]
+    local b = W.fill(cab, 2, battery, 1)[1]
+    local rev = W.fill(scooter, 6, W.P.revolver, 1)[1]
+    W.create_gui(cab)
+    -- The scooter's cargo slots refuse the spare battery: only its battery slot would take it.
+    W.refuse = function(it, inv, i) return it == b and inv == scooter.Inventory and i >= 1 end
+    W.mine(cab).organize.OnClicked()
+    eq("OG25 the battery slot stays empty", #scooter.Inventory._slots[1], 0)
+    eq("OG25 a back", W.where(a, { cab, scooter, }), "c1:1")
+    eq("OG25 b back", W.where(b, { cab, scooter, }), "c1:2")
+    eq("OG25 the revolver back", W.where(rev, { cab, scooter, }), "c2:6")
+    eq("OG25 nothing on the floor", next(W.floor), nil)
+end)
+
+run_test("OG26 status effects on a main or a sub Containable make the whole container a device; none, all storage", function()
+    local _, W = og_load()
+    local function box(id, spec)
+        spec.main_tags, spec.main_exclude, spec.sub_tags, spec.sub_ms = { "smallitem", }, {}, { "smallitem", }, 1
+        spec.holdable = true
+        return W.container(W.prefab(id, { tags = { "mediumitem", "mobilecontainer", }, }), spec)
+    end
+    local cab = W.cabinet(2, 3)
+    local main_fx = box("mainfxbox", { main = 1, sub = 2, main_effects = true, })
+    local sub_fx = box("subfxbox", { main = 2, sub = 1, sub_effects = true, })
+    local plain = box("plainbox", { main = 2, sub = 1, })
+    cab.Inventory._place(main_fx.Item, 3)
+    cab.Inventory._place(sub_fx.Item, 4)
+    cab.Inventory._place(plain.Item, 5)
+    local in_main_fx = W.fill(main_fx, 2, W.P.fpga, 1)[1]
+    local in_sub_fx = W.fill(sub_fx, 1, W.P.fpga, 1)[1]
+    W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })
+    local spare = W.fill(cab, 2, W.P.revolver, 1, { quality = 1, })[1]
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    eq("OG26 the spare revolver skips both devices", W.where(spare, { cab, main_fx, sub_fx, plain, }), "c4:1")
+    eq("OG26 main-effects box untouched", W.layout_text(main_fx, 1, 3), ",fpgax1,")
+    eq("OG26 sub-effects box untouched", W.layout_text(sub_fx, 1, 3), "fpgax1,,")
+    eq("OG26 their items not read", W.where(in_main_fx, { main_fx, }) .. " " .. W.where(in_sub_fx, { sub_fx, }),
+        "c1:2 c1:1")
+    eq("OG26 the cabinet keeps one revolver and no fpga", W.layout_text(cab, 1, 2), "revolverq3x1,")
+end)
+
+run_test("OG27 multiplayer check: a dropped item goes back to its planned slot, not its old one", function()
+    local env, W = og_load({ multiplayer = true, })
+    local cab = W.cabinet(4, 1)
+    W.with_boxes(cab, 1)
+    local wire = W.fill(cab, 3, W.P.wire, 32)
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    eq("OG27 moved up", W.where(wire[1], { cab, }), "c1:1")
+    wire[1].Drop(nil, false, false, false)
+    env.now = env.now + 1.5
+    W.tick()
+    eq("OG27 back in its planned slot", W.where(wire[1], { cab, }), "c1:1")
+end)
+
+run_test("OG28 full restore: an item its own slot refuses on the way back goes to any free slot", function()
+    local env, W = og_load()
+    local cab = W.cabinet(6, 1)
+    W.with_boxes(cab, 1)
+    local wire = W.fill(cab, 1, W.P.wire, 32)
+    local odd = W.fill(cab, 2, W.P.revolver, 1, { quality = 1, })[1]
+    local best = W.fill(cab, 3, W.P.revolver, 1, { quality = 3, })[1]
+    W.create_gui(cab)
+    -- As OG12, and once the restore has begun the best revolver is refused in the first three slots, its own too.
+    W.refuse = function(it, inv, i)
+        if it == odd then return not (inv == cab.Inventory and i == 1) end
+        return it == best and og_logs(env, "found no slot") > 0 and i <= 2
+    end
+    W.mine(cab).organize.OnClicked()
+    eq("OG28 restore ran", og_logs(env, "everything moved goes back where it was"), 1)
+    eq("OG28 best in the first free slot", W.where(best, { cab, }), "c1:4")
+    eq("OG28 wire back", W.where(wire[1], { cab, }), "c1:1")
+    eq("OG28 odd back", W.where(odd, { cab, }), "c1:2")
+    eq("OG28 nothing on the floor", next(W.floor), nil)
+end)
+
+run_test("OG29 a refused put falls back to a free slot in a container below", function()
+    local env, W = og_load()
+    local cab = W.cabinet(2, 1)
+    local boxes = W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })
+    local odd = W.fill(cab, 2, W.P.revolver, 1, { quality = 1, })[1]
+    W.fill(boxes[1], 1, W.P.wire, 8)
+    W.create_gui(cab)
+    W.refuse = function(it, inv, i) return it == odd and inv == boxes[1].Inventory and i == 0 end
+    W.mine(cab).organize.OnClicked()
+    eq("OG29 the wire went up", W.layout_text(cab, 1, 2), "revolverq3x1,wirex8")
+    eq("OG29 odd in the box's next slot", W.where(odd, { cab, boxes[1], }), "c2:2")
+    eq("OG29 no full restore", og_logs(env, "everything moved goes back"), 0)
+end)
+
+run_test("OG30 full restore lifts first: two items that swapped slots both get their own back", function()
+    local env, W = og_load()
+    local cab = W.cabinet(6, 1)
+    W.with_boxes(cab, 1)
+    local best = W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })[1]
+    local band = W.fill(cab, 2, W.P.bandage, 1)[1]
+    local odd = W.fill(cab, 3, W.P.revolver, 1, { quality = 1, })[1]
+    local wire = W.fill(cab, 4, W.P.wire, 32)
+    W.create_gui(cab)
+    -- The plan swaps the bandage and the best revolver and gives the wire odd's slot, the only one odd goes in.
+    W.refuse = function(it, inv, i) return it == odd and not (inv == cab.Inventory and i == 2) end
+    W.mine(cab).organize.OnClicked()
+    eq("OG30 restore ran", og_logs(env, "everything moved goes back where it was"), 1)
+    eq("OG30 best back", W.where(best, { cab, }), "c1:1")
+    eq("OG30 bandage back", W.where(band, { cab, }), "c1:2")
+    eq("OG30 odd back", W.where(odd, { cab, }), "c1:3")
+    eq("OG30 wire back", W.where(wire[1], { cab, }), "c1:4")
+end)
+
+run_test("OG31 multiplayer checks put back only items the click moved; one the player dropped stays down", function()
+    local env, W = og_load({ multiplayer = true, })
+    local cab = W.cabinet(4, 1)
+    W.with_boxes(cab, 1)
+    local rev = W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })[1]
+    local wire = W.fill(cab, 3, W.P.wire, 32)
+    W.create_gui(cab)
+    local start = env.now
+    W.mine(cab).organize.OnClicked()
+    eq("OG31 the revolver stayed, the wire moved", W.layout_text(cab, 1, 4), "revolverq3x1,wirex32,,")
+    env.now = start + 1.6
+    W.tick()
+    rev.Drop(nil, false, false, false)
+    wire[1].Drop(nil, false, false, false)
+    env.now = start + 4
+    W.tick()
+    eq("OG31 the player's drop stays on the floor", W.where(rev, { cab, }), "floor")
+    eq("OG31 the moved wire is put back", W.where(wire[1], { cab, }), "c1:2")
 end)
 
 -- Summary -----------------------------------------------------------------------------------------

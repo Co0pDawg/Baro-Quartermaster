@@ -28,6 +28,9 @@ M.FINDER_MODE_VALUE = 3 -- MiniMapMode.ItemFinder's value, as the enum reaches L
 -- The located row's button: selected, plus an outline in this colour (the style's selected look is faint).
 M.OUTLINE = { 90, 200, 110, 255, }
 M.OUTLINE_THICKNESS = 2
+-- Seconds the located row's device may be unable to search (a power dip) before the row is dropped.
+M.GRACE = 0.5
+M.CHARACTER_CLASS = "Barotrauma.Character"
 
 -- Module state (reset on install, round end) -------------------------------------------------------------
 
@@ -38,7 +41,8 @@ local popup_ok = false
 local devices = {}
 -- "off" (no members), "none" (no usable device), "no_map" (usable devices, none whose map could be built), "ok".
 local status = "off"
--- The located row: { pid, comp, item, id (device item ID), char_id (who located it) }, or nil.
+-- The located row: { pid, comp, item, id (device item ID), char_id (who located it), unusable_since (when its
+-- device was first seen unable to search, nil while it can) }, or nil.
 local located = nil
 local refresh_failed = {} -- device item ID -> true: RefreshHUD threw or left the map unbuilt
 local version = 0 -- bumped whenever a row's button would show differently
@@ -68,29 +72,39 @@ local function is_usable(dev, ctl)
     return ctl_sub ~= nil and ctl_sub.IsEntityFoundOnThisSub(item, true) == true
 end
 
--- The usable devices for ctl, best first: one whose map is built (no RefreshHUD needed), then one ctl carries,
--- then the nearest. A device that throws is logged once and left out.
+-- Who holds a device, as its order: 1 ctl carries it, 2 nobody carries it (a status monitor, one in a cabinet or on
+-- the floor), 3 another character carries it. owner: Item.GetRootInventoryOwner (the item itself when in no
+-- inventory, else the character or outermost container holding it).
+local function holder_rank(owner, ctl)
+    if owner == nil then return 2 end
+    if owner.ID == ctl.ID then return 1 end
+    if LuaUserData.IsTargetType(owner, M.CHARACTER_CLASS) then return 3 end
+    return 2
+end
+
+-- The usable devices for ctl, best first: one ctl carries, then ones nobody carries, then ones another character
+-- carries; within each, one whose map is built (no RefreshHUD needed) first, then the nearest. A device that throws
+-- is logged once and left out.
 local function candidates(ctl)
     local list = {}
     local pos = ctl.WorldPosition
     for _, dev in ipairs(devices) do
         local entry = try("Locate.device", function()
             if not is_usable(dev, ctl) then return nil end
-            local owner = dev.item.GetRootInventoryOwner()
             local p = dev.item.WorldPosition
             local dx, dy = p.X - pos.X, p.Y - pos.Y
             return {
                 dev = dev,
                 framed = dev.comp.miniMapFrame ~= nil,
-                carried = owner ~= nil and owner.ID == ctl.ID,
+                holder = holder_rank(dev.item.GetRootInventoryOwner(), ctl),
                 dist = dx * dx + dy * dy,
             }
         end)
         if entry ~= nil then list[#list + 1] = entry end
     end
     table.sort(list, function(a, b)
+        if a.holder ~= b.holder then return a.holder < b.holder end
         if a.framed ~= b.framed then return a.framed end
-        if a.carried ~= b.carried then return a.carried end
         return a.dist < b.dist
     end)
     return list
@@ -263,10 +277,11 @@ function M.set_devices(list)
 end
 
 -- Per frame while a window is open: the located row stays located only while its device is there and its search
--- is still the row's (typing in the device's bar, or another pick, drops it), and is dropped with its device's
--- search cleared (so the plugin's marks do not come back with the power) when another character is controlled or
--- the device can no longer search (power lost, finder mode off, the player off its sub). Cheap: nothing unless a
--- row is located, then that one device.
+-- is still the row's (typing in the device's bar, or another pick, drops it, leaving the player's text and search
+-- as they are), and is dropped with its device's search cleared (so the plugin's marks do not come back with the
+-- power) when another character is controlled (at once) or the device has been unable to search for GRACE seconds
+-- (power lost, finder mode off, the player off its sub; a shorter dip keeps it). Cheap: nothing unless a row is
+-- located, then that one device.
 function M.check()
     if located == nil then return end
     local verdict = try("Locate.check", function()
@@ -274,7 +289,14 @@ function M.check()
         local prefab = located.comp.searchedPrefab
         if prefab == nil or tostring(prefab.Identifier) ~= located.pid then return "gone" end
         local ctl = controlled()
-        if ctl == nil or ctl.ID ~= located.char_id or not is_usable(located, ctl) then return "clear" end
+        if ctl == nil or ctl.ID ~= located.char_id then return "clear" end
+        if is_usable(located, ctl) then
+            located.unusable_since = nil
+            return "keep"
+        end
+        local now = shared.get_time()
+        if located.unusable_since == nil then located.unusable_since = now end
+        if now - located.unusable_since >= M.GRACE then return "clear" end
         return "keep"
     end)
     if verdict ~= "keep" then drop_located(verdict == "clear") end

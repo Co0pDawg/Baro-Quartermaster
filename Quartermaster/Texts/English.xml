@@ -30,4 +30,23 @@
   <Quartermaster.Hotkey.Description>The key that opens and closes the Quartermaster window.</Quartermaster.Hotkey.Description>
   <Quartermaster.Hotkey.Tooltip>Opens and closes the Quartermaster window when the hotkey setting is on. It does nothing while you type in the chat, the console or a text box.</Quartermaster.Hotkey.Tooltip>
   <Quartermaster.Hotkey.DisplayCategory>Quartermaster</Quartermaster.Hotkey.DisplayCategory>
+  <quartermaster.organize>Organize: keep the best stack of each item here, put the extras in the containers in the bottom slots, and sort by [order].</quartermaster.organize>
+  <quartermaster.organizesort>Sort order: [order]. Click for the next order; sorts this cabinet again at once.</quartermaster.organizesort>
+  <quartermaster.sortby.name>name</quartermaster.sortby.name>
+  <quartermaster.sortby.category>category</quartermaster.sortby.category>
+  <quartermaster.sortby.quantity>quantity</quartermaster.sortby.quantity>
+  <quartermaster.sortby.quality>quality</quartermaster.sortby.quality>
+  <quartermaster.sortby.condition>condition</quartermaster.sortby.condition>
+  <Quartermaster.OrganizeEnabled.DisplayName>Organize buttons on cabinets</Quartermaster.OrganizeEnabled.DisplayName>
+  <Quartermaster.OrganizeEnabled.Description>Adds Organize and sort-order buttons to storage cabinets.</Quartermaster.OrganizeEnabled.Description>
+  <Quartermaster.OrganizeEnabled.Tooltip>When on, storage cabinets with bottom slots for containers get two buttons beside Sort and Merge: Organize, and the sort order. Turning it off removes them at once.</Quartermaster.OrganizeEnabled.Tooltip>
+  <Quartermaster.OrganizeEnabled.DisplayCategory>Quartermaster</Quartermaster.OrganizeEnabled.DisplayCategory>
+  <Quartermaster.OrganizeKeepStacks.DisplayName>Stacks kept in the cabinet</Quartermaster.OrganizeKeepStacks.DisplayName>
+  <Quartermaster.OrganizeKeepStacks.Description>How many stacks of each item Organize keeps in the cabinet's main slots.</Quartermaster.OrganizeKeepStacks.Description>
+  <Quartermaster.OrganizeKeepStacks.Tooltip>Organize keeps this many stacks of each item (the best quality, fullest first) in the cabinet's main slots, and puts the rest in the containers in its bottom slots.</Quartermaster.OrganizeKeepStacks.Tooltip>
+  <Quartermaster.OrganizeKeepStacks.DisplayCategory>Quartermaster</Quartermaster.OrganizeKeepStacks.DisplayCategory>
+  <Quartermaster.OrganizeSort.DisplayName>Cabinet sort order</Quartermaster.OrganizeSort.DisplayName>
+  <Quartermaster.OrganizeSort.Description>The order Organize sorts a cabinet in.</Quartermaster.OrganizeSort.Description>
+  <Quartermaster.OrganizeSort.Tooltip>Name; Category (the tablet's category order); Quantity (most copies first); Quality (highest first); Condition (emptiest first). The sort-order button on a cabinet changes it too.</Quartermaster.OrganizeSort.Tooltip>
+  <Quartermaster.OrganizeSort.DisplayCategory>Quartermaster</Quartermaster.OrganizeSort.DisplayCategory>
 </infotexts>

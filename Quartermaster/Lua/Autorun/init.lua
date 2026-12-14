@@ -68,6 +68,16 @@ if SBQ.tablet ~= nil then
     tablet_ok = ok_call and ok == true
 end
 
+-- Organize feature (storage cabinets' Organize and sort-order buttons) ---------------------------------
+
+SBQ.organize = load_feature("organize")
+if SBQ.organize ~= nil then
+    local ok_call, err = pcall(SBQ.organize.install)
+    if not ok_call then
+        SBQ.log("organize disabled: " .. tostring(err))
+    end
+end
+
 -- One load line: plain with both features, naming the one that loaded otherwise (the other logged why not).
 if store_ok and tablet_ok then
     SBQ.log("loaded (v" .. SBQ.VERSION .. ").")
