@@ -427,7 +427,13 @@ local function pack_small(bins, types)
                 end
                 if all_kept then
                     kept_up[st.pid] = true
-                    if #st.units < lim(main, st.pid, s) then smalls[#smalls + 1] = { s = s, st = st, } end
+                    if #st.units < lim(main, st.pid, s) then
+                        local up = 0
+                        for _, u in ipairs(st.units) do
+                            if u.c == 1 then up = up + 1 end
+                        end
+                        smalls[#smalls + 1] = { s = s, st = st, up = up, }
+                    end
                 else
                     loose_up[st.pid] = true
                 end
@@ -497,6 +503,7 @@ local function pack_small(bins, types)
         end)
         table.sort(smalls, function(a, b)
             if #a.st.units ~= #b.st.units then return #a.st.units < #b.st.units end
+            if a.up ~= b.up then return a.up < b.up end
             return a.s < b.s
         end)
         local swap = nil
@@ -639,7 +646,86 @@ local function with_pinned(layout, pinned)
     return layout
 end
 
-function M.plan(state, opts)
+-- The plan's units of one kind (unit_key: the same type and quality, all full or all empty) are interchangeable, so
+-- which of them goes where is chosen here: each planned stack takes first the units of its kind already in that slot,
+-- then the rest of its kind in the order the plan gave them. The counts per slot and kind stay the plan's; a unit moves
+-- only when its slot holds more of its kind than the plan leaves there (so a layout already in place moves nothing).
+local function settle(state, layout)
+    local kinds, order, n_kinds = {}, {}, 0 -- key -> { pool = units in plan order, np, stacks, ns, at }
+    local slots_used, n_used = {}, 0 -- { c, s, stacks (each { n, k, units }) } for each planned slot
+    for c = 1, #state.containers do
+        local slots = layout[c]
+        for s = 1, state.containers[c].slots do
+            local list = slots ~= nil and slots[s] or nil
+            if list ~= nil and #list > 0 then
+                local used = { c = c, s = s, stacks = {}, n = 0, }
+                n_used = n_used + 1
+                slots_used[n_used] = used
+                local mine = {}
+                for _, u in ipairs(list) do
+                    local key = unit_key(u)
+                    local kind = kinds[key]
+                    if kind == nil then
+                        kind = { pool = {}, np = 0, stacks = {}, ns = 0, at = {}, }
+                        kinds[key] = kind
+                        n_kinds = n_kinds + 1
+                        order[n_kinds] = kind
+                    end
+                    local st = mine[key]
+                    if st == nil then
+                        st = { n = 0, k = 0, units = {}, }
+                        mine[key] = st
+                        used.n = used.n + 1
+                        used.stacks[used.n] = st
+                        kind.ns = kind.ns + 1
+                        kind.stacks[kind.ns] = st
+                        kind.at[c * 65536 + s] = st
+                    end
+                    st.n = st.n + 1
+                    kind.np = kind.np + 1
+                    kind.pool[kind.np] = u
+                end
+            end
+        end
+    end
+    for i = 1, n_kinds do
+        local kind = order[i]
+        local taken = {}
+        -- First the units already in a slot that keeps some of their kind.
+        for p = 1, kind.np do
+            local u = kind.pool[p]
+            local st = kind.at[u.c * 65536 + u.s]
+            if st ~= nil and st.k < st.n then
+                st.k = st.k + 1
+                st.units[st.k] = u
+                taken[u] = true
+            end
+        end
+        -- Then the rest, in the plan's order.
+        local p = 1
+        for j = 1, kind.ns do
+            local st = kind.stacks[j]
+            while st.k < st.n do
+                local u = kind.pool[p]
+                p = p + 1
+                if not taken[u] then
+                    st.k = st.k + 1
+                    st.units[st.k] = u
+                end
+            end
+        end
+    end
+    for i = 1, n_used do
+        local used = slots_used[i]
+        local list = used.stacks[1].units
+        for j = 2, used.n do append(list, used.stacks[j].units) end
+        layout[used.c][used.s] = list
+    end
+    return layout
+end
+
+-- One plan of a state, its units not yet assigned (settle does that). The walk below runs it again on its own result.
+local function plan_once(state, opts)
     local copies = {}
     for _, u in ipairs(state.units) do copies[u.pid] = (copies[u.pid] or 0) + 1 end
     local before = make_before(opts.order, copies)
@@ -671,12 +757,131 @@ function M.plan(state, opts)
     if bins == nil then return { layout = identity(state), mode = "none", packed = 0, } end
     return { layout = with_pinned(layout_of(work, bins, before), pinned), mode = mode, packed = packed, }
 end
+M.plan_once = plan_once
+
+-- The most plans one click makes while looking for a layout that repeats (see M.plan): of 6,000 random cabinets
+-- (tests, OG41) all but 1 (packing off) and 5 (on) repeat within 5 plans, most within 2.
+M.MAX_PLANS = 5
+
+-- A layout's signature: how many of each kind (unit_key of the unit as the cabinet holds it) each slot holds, slot by
+-- slot; and how many slots it uses.
+local function signature(state, layout)
+    local parts, n, used = {}, 0, 0
+    for c = 1, #state.containers do
+        local slots = layout[c]
+        if slots ~= nil then
+            for s = 1, state.containers[c].slots do
+                local list = slots[s]
+                if list ~= nil and #list > 0 then
+                    used = used + 1
+                    local counts, keys, nk = {}, {}, 0
+                    for _, u in ipairs(list) do
+                        local key = unit_key(u.src or u)
+                        if counts[key] == nil then
+                            nk = nk + 1
+                            keys[nk] = key
+                            counts[key] = 0
+                        end
+                        counts[key] = counts[key] + 1
+                    end
+                    if nk > 1 then table.sort(keys) end
+                    n = n + 1
+                    parts[n] = c .. ":" .. s
+                    for i = 1, nk do
+                        n = n + 1
+                        parts[n] = "=" .. keys[i] .. "*" .. counts[keys[i]]
+                    end
+                    n = n + 1
+                    parts[n] = ";"
+                end
+            end
+        end
+    end
+    return table.concat(parts), used
+end
+
+-- The state with every unit where layout puts it, as the cabinet would be read once it is carried out (reading
+-- order, ids renumbered). Fresh unit tables (src: the cabinet's own unit), so planning it writes nothing on the
+-- cabinet's units.
+local function state_at(state, layout)
+    local units, n = {}, 0
+    for c = 1, #state.containers do
+        local slots = layout[c]
+        if slots ~= nil then
+            for s = 1, state.containers[c].slots do
+                local list = slots[s]
+                if list ~= nil then
+                    for _, u in ipairs(list) do
+                        n = n + 1
+                        local copy = {}
+                        for k, v in pairs(u) do copy[k] = v end
+                        copy.id, copy.c, copy.s, copy.src, copy.kept = n, c, s, u.src or u, nil
+                        units[n] = copy
+                    end
+                end
+            end
+        end
+    end
+    return { containers = state.containers, units = units, }
+end
+
+-- The planner's plan of a cabinet is not always the plan of its own result (a tie can fall the other way once the
+-- items have moved), so a second click would move items again. So the plan is run again on its own result, in memory,
+-- until a layout repeats one already seen (by signature): a fixed point, or a cycle of layouts. The layout carried out
+-- is the cycle's member using the fewest slots, then the smallest signature, a choice that depends only on the cycle,
+-- so the next click walks the same cycle and chooses the same layout, moving nothing. With no repeat within
+-- M.MAX_PLANS plans, the last plan is carried out and settled is false. The units are then assigned by settle.
+-- Returns the plan as plan_once does, plus settled, plans (how many were made) and cycle (its length; 1: a fixed
+-- point).
+function M.plan(state, opts)
+    local seen, plans = {}, {}
+    local at = state
+    local chosen
+    local settled, n, cycle = false, 0, nil
+    while true do
+        n = n + 1
+        local p = plan_once(at, opts)
+        p.sig, p.used = signature(state, p.layout)
+        local k = seen[p.sig]
+        if k ~= nil then
+            chosen = plans[k]
+            for i = k + 1, n - 1 do
+                local q = plans[i]
+                if q.used < chosen.used or (q.used == chosen.used and q.sig < chosen.sig) then chosen = q end
+            end
+            settled, cycle = true, n - k
+            break
+        end
+        plans[n] = p
+        seen[p.sig] = n
+        if n >= M.MAX_PLANS then
+            chosen = p
+            break
+        end
+        at = state_at(state, p.layout)
+    end
+    local layout = {}
+    for c = 1, #state.containers do
+        local out = {}
+        local slots = chosen.layout[c]
+        if slots ~= nil then
+            for s, list in pairs(slots) do
+                local own = {}
+                for i, u in ipairs(list) do own[i] = u.src or u end
+                out[s] = own
+            end
+        end
+        layout[c] = out
+    end
+    return { layout = settle(state, layout), mode = chosen.mode, packed = chosen.packed, settled = settled,
+        plans = n, cycle = cycle, }
+end
 
 -- Module state (reset on install / cl_reloadlua) -------------------------------------------------------------
 
 local active = false
 local logged_errors = {}
-local settings = {} -- { enabled, keep, sort } (LuaCs settings found), each may be nil
+local settings = {} -- { enabled, keep, sort, pack, store } (LuaCs settings found), each may be nil
 local entries = {} -- item ID -> { comp, layout, label, organize, sort, vanilla (game buttons), pushed }
 local eligible = {} -- prefab identifier -> whether its window gets the buttons (decided at CreateGUI)
 local shown = nil -- whether the buttons are shown (the enabled setting as last seen)
@@ -830,8 +1035,7 @@ local function order_index(order)
     return nil
 end
 
--- The settings menu's order (OrganizeSort): the order of every cabinet whose sort-order button was never used. The
--- button no longer writes it.
+-- The settings menu's order (OrganizeSort): the order of every cabinet whose sort-order button was never used.
 local function current_order()
     local value = setting_value(settings.sort, "reading " .. M.SORT_SETTING)
     if type(value) == "string" and order_index(value) ~= nil then return value end
@@ -877,36 +1081,36 @@ local function cabinet_key(comp)
     return escape_key_part(name) .. "/" .. escape_key_part(tostring(item.Prefab.Identifier)) .. "/" .. x .. "," .. y
 end
 
--- The store's text read into stored; a text that is not one this file writes, or of another format, is dropped
--- (said once in the console) and every cabinet follows the default until a choice is made.
+-- The store's text read into stored. An entry that is not one this file writes is dropped and the others kept (said
+-- once in the console: how many). A text that does not start with this file's format is left as it is: the store is
+-- not written for this load (settings.store = nil), so the choices made now last until the Lua reloads (said once).
 local function read_store()
     stored, stored_seq = {}, 0
     local text_value = setting_value(settings.store, "reading " .. M.STORE_SETTING)
     if type(text_value) ~= "string" or text_value == "" then return end
     local format, rest = text_value:match("^(%d+)(.*)$")
-    if format ~= nil and format ~= M.STORE_FORMAT then
-        SBQ.log("organize: the saved sort orders are from another version of the mod; every cabinet follows the default.")
+    if format ~= M.STORE_FORMAT then
+        SBQ.log("organize: the saved sort orders " .. (format ~= nil and "are from another version of the mod"
+            or "could not be read") .. "; they are left as they are, every cabinet follows the default, and the "
+            .. "choices made now last until the Lua reloads.")
+        settings.store = nil
         return
     end
-    local found, top = {}, 0
-    local ok = format ~= nil
-    if ok then
-        for entry in rest:gmatch(";([^;]*)") do
-            local seq, order, key = entry:match("^(%d+),(%a+),([^,;]+,[^,;]+)$")
-            if seq == nil or order_index(order) == nil then
-                ok = false
-                break
-            end
+    local found, top, bad = {}, 0, 0
+    -- Anything before the first entry is not one.
+    if rest:match("^[^;]") then bad = bad + 1 end
+    for entry in rest:gmatch(";([^;]*)") do
+        local seq, order, key = entry:match("^(%d+),(%a+),([^,;]+,[^,;]+)$")
+        if seq == nil or order_index(order) == nil then
+            bad = bad + 1
+        else
             seq = tonumber(seq)
             found[key] = { order = order, seq = seq, }
             if seq > top then top = seq end
         end
-        -- Anything between the entries that is not one.
-        if ok and rest:gsub(";[^;]*", "") ~= "" then ok = false end
     end
-    if not ok then
-        SBQ.log("organize: the saved sort orders could not be read; every cabinet follows the default.")
-        return
+    if bad > 0 then
+        SBQ.log("organize: " .. bad .. " saved sort orders could not be read and were dropped; the others are kept.")
     end
     stored, stored_seq = found, top
 end
@@ -960,7 +1164,7 @@ local function order_of(comp)
     if own ~= nil and order_index(own) ~= nil then return own end
     return current_order()
 end
-M.order_of = function(comp) return order_of(comp) end
+M.order_of = order_of
 
 -- Sets a cabinet's order and saves the store (the least recently changed choices dropped past the cap).
 local function set_cabinet_order(comp, order)
@@ -1358,20 +1562,31 @@ local function run_check(st)
         end
     end
     if back + lost > 0 then
-        send_events(st)
+        -- As in rescue: a send that throws is logged once, and the floor is still said.
+        local sent, err = pcall(send_events, st)
+        if not sent then log_error_once("the check after the click", err) end
         SBQ.log("organize: " .. back .. " items the server left on the floor were put back"
             .. (lost > 0 and ("; " .. lost .. " could not be and are on the floor") or "") .. ".")
         say_floor(new_lost)
     end
 end
 
--- Runs every pending multiplayer check now (M.stop: the Lua stopping or reloading would drop them).
+-- Runs every pending multiplayer check now (M.stop: the Lua stopping or reloading would drop them). A drop the server
+-- has already applied is put back and said; one that reaches the client after the Lua stopped is not. Checks run
+-- before their time are counted in one console line.
 local function run_pending_checks()
     local pending = checks or {}
     checks = {}
+    local now = get_time()
+    local early = 0
     for _, check in ipairs(pending) do
+        if check.at > now then early = early + 1 end
         local ok, err = pcall(run_check, check.st)
         if not ok then log_error_once("the check after the click", err) end
+    end
+    if early > 0 then
+        SBQ.log("organize: the Lua stopped, so " .. early .. " floor checks ran before their time; an item the server "
+            .. "drops after this is not put back.")
     end
 end
 
@@ -1410,7 +1625,8 @@ local function click(comp, main_only)
         SBQ.log(string.format("organize: %d items, %d moved (%s plan)%s%s%s, %.1f ms", #st.units, moved, plan.mode,
             (plan.packed or 0) > 0 and (", " .. plan.packed .. " small stacks into the containers") or "",
             elsewhere > 0 and (", " .. elsewhere .. " in another free slot") or "",
-            out > 0 and (", " .. out .. " left out") or "", (M.clock() - started) * 1000))
+            out > 0 and (", " .. out .. " left out") or "", (M.clock() - started) * 1000)
+            .. (plan.settled == false and ", not settled (a later click may move more)" or ""))
     end)
     busy = false
     if not ok then
@@ -1754,7 +1970,8 @@ local function remove_patch()
 end
 
 -- The Lua stopping (cl_reloadlua, LuaCs unloading; "stop", LuaCsSetup.cs:788): pending multiplayer checks run now
--- (the next load starts with none), and no button stays bound to this load.
+-- (the next load starts with none): drops the server has already applied are put back and said, a drop that arrives
+-- after the Lua stopped is not. No button stays bound to this load.
 function M.stop()
     run_pending_checks()
     remove_all()

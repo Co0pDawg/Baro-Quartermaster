@@ -59,9 +59,10 @@
   <quartermaster.sellfailed>The sale stopped. See the console (F3).</quartermaster.sellfailed>
   <quartermaster.sellpartial>Sold [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartial>
   <quartermaster.sellpartialsent>Sale sent: [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartialsent>
+  <quartermaster.sellnotsent>Sold [count] items for [money] here, but the sale could not be sent to the server. See the console (F3).</quartermaster.sellnotsent>
   <quartermaster.sellchanged>The cart changed, so nothing was sold. Click Sell again.</quartermaster.sellchanged>
   <quartermaster.sellsuggest>Suggest</quartermaster.sellsuggest>
-  <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
+  <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; Clear empties the cart. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
   <quartermaster.sellsuggestworking>Working out which materials the recipes use...</quartermaster.sellsuggestworking>
   <quartermaster.sellsuggestfailed>Could not read the recipes. See the console (F3).</quartermaster.sellsuggestfailed>
   <quartermaster.sellsuggesttip>Used in [count] recipes; suggested keep [keep].</quartermaster.sellsuggesttip>
@@ -100,7 +101,7 @@
   <Quartermaster.SellNeedsMerchant.DisplayCategory>Quartermaster</Quartermaster.SellNeedsMerchant.DisplayCategory>
   <Quartermaster.SellSuggest.DisplayName>Suggest button on the Sell tab</Quartermaster.SellSuggest.DisplayName>
   <Quartermaster.SellSuggest.Description>Adds a Suggest button that fills the Sell tab's cart with surplus crafting materials.</Quartermaster.SellSuggest.Description>
-  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It puts in the cart every copy of a crafting material above what is worth keeping, lowest quality first, and sells nothing. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses are left alone. Hover over a row's name to see its numbers. The recipes are read once per load, the first time the Sell tab opens. When off, there is no button and nothing is read.</Quartermaster.SellSuggest.Tooltip>
+  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It sets each crafting material's row to every copy above what is worth keeping (none when there is nothing beyond it), lowest quality first, and sells nothing; other rows are left as they are, and Clear empties the cart. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses are left alone. Hover over a row's name to see its numbers. The recipes are read once per load, the first time the Sell tab opens. When off, there is no button and nothing is read.</Quartermaster.SellSuggest.Tooltip>
   <Quartermaster.SellSuggest.DisplayCategory>Quartermaster</Quartermaster.SellSuggest.DisplayCategory>
   <Quartermaster.SellSuggestKeep.DisplayName>Suggest keeps</Quartermaster.SellSuggestKeep.DisplayName>
   <Quartermaster.SellSuggestKeep.Description>How much of each crafting material the Suggest button keeps.</Quartermaster.SellSuggestKeep.Description>
@@ -132,7 +133,7 @@
   <Quartermaster.OrganizeSort.DisplayCategory>Quartermaster</Quartermaster.OrganizeSort.DisplayCategory>
   <Quartermaster.OrganizePackSmall.DisplayName>Small stacks go into the containers</Quartermaster.OrganizePackSmall.DisplayName>
   <Quartermaster.OrganizePackSmall.Description>Organize moves small stacks from the cabinet's main slots into its bottom containers when that makes room for full stacks.</Quartermaster.OrganizePackSmall.Description>
-  <Quartermaster.OrganizePackSmall.Tooltip>When on, Organize swaps a small stack in a main slot with extra stacks from the bottom containers, but only when that frees space: the small stack fits in one container slot, and the extras it brings up would otherwise take more than one. Nothing is split or lost. When off, Organize leaves small stacks where its other rules put them.</Quartermaster.OrganizePackSmall.Tooltip>
+  <Quartermaster.OrganizePackSmall.Tooltip>When on, Organize swaps a small stack in a main slot with extra stacks from the bottom containers, but only when the plan frees space by it: the small stack fits in one container slot, and the extras it brings up would otherwise take more than one. Nothing is lost. A click then settles the cabinet, so rarely it ends on a slot or a stack more than with this off. When off, Organize leaves small stacks where its other rules put them.</Quartermaster.OrganizePackSmall.Tooltip>
   <Quartermaster.OrganizePackSmall.DisplayCategory>Quartermaster</Quartermaster.OrganizePackSmall.DisplayCategory>
   <Quartermaster.OrganizeSortByCabinet.DisplayName>Each cabinet's sort order</Quartermaster.OrganizeSortByCabinet.DisplayName>
   <Quartermaster.OrganizeSortByCabinet.Description>The sort orders chosen with each cabinet's sort-order button, kept between rounds and restarts.</Quartermaster.OrganizeSortByCabinet.Description>

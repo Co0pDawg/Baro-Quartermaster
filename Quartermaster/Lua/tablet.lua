@@ -47,7 +47,7 @@ M.WALK_PER_FRAME = 100
 -- The Sell list's work one frame does at most (seconds of M.clock): building rows and lines and bringing their texts
 -- up to date stop once it has passed, after one row at least.
 M.SELL_FRAME_BUDGET = 0.003
--- The Sell footer's cart text width (a share of the footer): as before Suggest while its button is hidden, and less by
+-- The Sell footer's cart text width (a share of the footer): the full width while the Suggest button is hidden, less
 -- the button's width while it is shown.
 M.SELL_CART_WIDTH = 0.56
 M.SELL_SUGGEST_WIDTH = 0.16
@@ -285,10 +285,13 @@ local function get_texts()
                 "Sold [count] items for [money], then the sale stopped. See the console (F3)."),
             sell_partial_sent = text("quartermaster.sellpartialsent",
                 "Sale sent: [count] items for [money], then the sale stopped. See the console (F3)."),
+            sell_not_sent = text("quartermaster.sellnotsent",
+                "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console (F3)."),
             sell_changed = text("quartermaster.sellchanged", "The cart changed, so nothing was sold. Click Sell again."),
             sell_suggest = text("quartermaster.sellsuggest", "Suggest"),
             sell_suggest_tooltip = text("quartermaster.sellsuggesttooltip",
-                "Fill the cart with the crafting materials beyond what is worth keeping. Nothing is sold until you click Sell."),
+                "Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; "
+                .. "Clear empties the cart. Nothing is sold until you click Sell."),
             sell_suggest_working = text("quartermaster.sellsuggestworking",
                 "Working out which materials the recipes use..."),
             sell_suggest_failed = text("quartermaster.sellsuggestfailed",
@@ -1586,7 +1589,8 @@ local function clamp_cart()
     if changed then cart_version = cart_version + 1 end
 end
 
--- The keep setting's scale (a name in sell.SUGGEST_SCALES), Normal when the setting is missing, unreadable or another.
+-- The keep setting's scale (a name in sell.SUGGEST_SCALES), Normal when the setting is missing, unreadable or another
+-- (each said once in the console).
 function suggest.scale()
     if suggest.keep == nil then return "Normal" end
     local ok, value = pcall(value_of, suggest.keep)
@@ -1594,38 +1598,39 @@ function suggest.scale()
         log_error_once("reading " .. M.SUGGEST_KEEP_SETTING, value)
         return "Normal"
     end
-    if sell.SUGGEST_SCALES[value] == nil then return "Normal" end
+    if sell.SUGGEST_SCALES[value] == nil then
+        log_error_once("reading " .. M.SUGGEST_KEEP_SETTING, "the value " .. tostring(value)
+            .. " is not Less, Normal or More; Suggest keeps the Normal levels")
+        return "Normal"
+    end
     return value
 end
 
--- Suggest: the cart becomes the suggestion for the shown read (sell.suggest_choice for each item type, at the keep
--- setting's scale), every other line emptied. Only the item types whose lines changed are touched; their rows are
--- brought up to date first and the rest over the next frames, as for a picker click. Sells nothing.
+-- Suggest: each item type Suggest has a keep level for (a Material type some recipe uses) gets its suggestion for the
+-- shown read (sell.suggest_choice, at the keep setting's scale; none when it has no copies beyond the level); every
+-- other line of the cart stays as the player set it, in a row shown or filtered out. Only the item types whose lines
+-- changed are touched; their rows are brought up to date first and the rest over the next frames, as for a picker
+-- click. Sells nothing.
 function suggest.fill_cart()
     if sell_result == nil or suggest.counts == nil then return end
     local scale = suggest.scale()
-    local new = {}
+    local changed = false
     for _, group in ipairs(sell_result.groups) do
         local keep = sell.keep_level(suggest.counts[string.lower(group.pid)], scale)
-        local choice = sell.suggest_choice(group.count_by_variant, group.total, keep)
-        for _, line in ipairs(group.variants) do
-            local qty = choice[line.variant]
-            if qty ~= nil and qty > 0 then new[line.key] = qty end
+        if keep ~= nil then
+            local choice = sell.suggest_choice(group.count_by_variant, group.total, keep)
+            for _, line in ipairs(group.variants) do
+                local qty = choice[line.variant]
+                if qty ~= nil and qty <= 0 then qty = nil end
+                if cart[line.key] ~= qty then
+                    cart[line.key] = qty
+                    changed = true
+                    touch(group.pid)
+                end
+            end
         end
     end
-    local changed = false
-    local function differs(key)
-        if cart[key] == new[key] then return end
-        changed = true
-        local line = sell_result.lines[key]
-        if line ~= nil then touch(line.pid) end
-    end
-    for key in pairs(cart) do differs(key) end
-    for key in pairs(new) do differs(key) end
-    if changed then
-        cart = new
-        cart_version = cart_version + 1
-    end
+    if changed then cart_version = cart_version + 1 end
 end
 
 -- A row name's tooltip while suggestions are shown: how many recipes use the type and the copies Suggest keeps; nil
@@ -1683,6 +1688,19 @@ function suggest.step()
         return
     end
     if done then
+        -- A scan in which no Material type has a recipe found nothing to suggest: failed, not done.
+        local any = false
+        for _, n in pairs(suggest.scan.counts) do
+            if n >= 1 then
+                any = true
+                break
+            end
+        end
+        if not any then
+            log_error_once("Sell.suggest", "the recipes gave no counts (no Material type is used in a recipe)")
+            suggest.scan, suggest.state = nil, "failed"
+            return
+        end
         suggest.counts = suggest.scan.counts
         suggest.scan, suggest.state = nil, "done"
     end
@@ -1693,14 +1711,37 @@ local function say(message)
     pcall(function() GUI.AddMessage(message, Color(c[1], c[2], c[3], c[4])) end)
 end
 
+-- Why nothing can be sold while no read is shown (sell_result nil: the sub undocked, the merchant left, the stores
+-- changed, a read failed or one is under way): the status's own text when it is not "ok", else the could-not-read
+-- text when the last read failed, else the reading text the list shows. A status check that throws is logged once and
+-- says selling is not available.
+local function say_why_unsold(texts)
+    local ok, state = pcall(sell.status, switch_on(M.SELL_MERCHANT_SETTING))
+    if not ok then
+        log_error_once("Sell.status", state)
+        say(texts.sell.unavailable)
+    elseif state ~= "ok" then
+        say(texts.sell[state] or texts.sell.unavailable)
+    elseif sell_read_failed then
+        say(texts.sell_read_failed)
+    else
+        -- Nothing failed: the list is being read again (as the list itself says).
+        say(texts.sell_reading)
+    end
+end
+
 -- Sells sale_cart (sell.sell) and says what was sold; empties: the cart is emptied once the sale sold something (a
 -- sale from Confirm). A sale no longer allowed (sell.status not "ok": the merchant walked away from, the sub no longer
--- docked at the outpost) sells nothing, keeps the cart and says why; the tab shows it at once. A sale that sells
--- nothing keeps the cart. The list is read again at once. An error is logged once and turns selling off for this load
--- (nothing more is sold); a sale that stopped part way says what sold before the stop, and those lines leave the cart.
+-- docked at the outpost) sells nothing, keeps the cart and says why; the tab shows it at once. So does a sale with no
+-- read shown (say_why_unsold). A sale that sells nothing keeps the cart. The list is read again at once. An error is
+-- logged once and turns selling off for this load (nothing more is sold); a sale that stopped part way says what sold
+-- before the stop (and when the server was not told of it), and those lines leave the cart.
 local function do_sell(sale_cart, empties)
-    if sell_result == nil then return end
     local texts = get_texts()
+    if sell_result == nil then
+        say_why_unsold(texts)
+        return
+    end
     local ok, summary = pcall(sell.sell, sell_result.order, sale_cart, switch_on(M.SELL_MERCHANT_SETTING))
     sell_read, sell_read_at, sell_checked = nil, nil, nil
     if not ok then
@@ -1727,7 +1768,8 @@ local function do_sell(sale_cart, empties)
             end
             cart_version = cart_version + 1
         end
-        local template = summary.multiplayer and texts.sell_partial_sent or texts.sell_partial
+        local template = summary.send_failed and texts.sell_not_sent
+            or summary.multiplayer and texts.sell_partial_sent or texts.sell_partial
         say(fill(template, summary.count, format_money(summary.money)))
         return
     end
@@ -1828,7 +1870,11 @@ local function confirm_sale()
 end
 
 local function quick_sell(key, qty)
-    local line = sell_result ~= nil and sell_result.lines[key] or nil
+    if sell_result == nil then
+        do_sell({}, false)
+        return
+    end
+    local line = sell_result.lines[key]
     if line == nil then return end
     do_sell({ [key] = qty or line.count, }, false)
 end
@@ -3081,7 +3127,8 @@ function M.round_end()
 end
 
 -- The Sell tab's state for tests and the console: { state (sell.status's, "off" with the switch off), result (the
--- last complete read), cart ({ [line key] = qty }), reading (a read is in progress) }.
+-- last complete read), cart ({ [line key] = qty }), reading (a read is in progress), suggest (the recipe scan's state),
+-- suggest_counts ({ [lower-case pid] = N } once it is done) }.
 function M.get_sell()
     return { state = sell_state, result = sell_result, cart = cart, reading = sell_read ~= nil, suggest = suggest.state,
         suggest_counts = suggest.counts, }
@@ -3096,7 +3143,7 @@ function M.install()
     hotkey_view = nil
     hotkey_open = false
     hotkey_shown = false
-    shown_views = {}
+    shown_views = NO_VIEWS
     hotkey_tablet = nil
     tablet_checked = nil
     finders = {}

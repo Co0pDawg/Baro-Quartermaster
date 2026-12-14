@@ -662,9 +662,21 @@ local function new_env(opts)
 
     -- The LuaCs ItemPrefab static (DefaultLib/LibShared.lua:82): ItemPrefab.Prefabs, a PrefabCollection<ItemPrefab> that
     -- LuaCs registers (DefaultLuaRegistrar.cs:196), whose GetEnumerator (PrefabCollection.cs:547) reaches Lua as a
-    -- callable iterator (MoonSharp's EnumerableWrapper, __call). env.item_prefabs: the item types it lists (none unless a
-    -- test adds some); env.prefab_walks: the enumerators made.
-    env.item_prefabs = {}
+    -- callable iterator (MoonSharp's EnumerableWrapper, __call). env.item_prefabs: the item types it lists;
+    -- env.prefab_walks: the enumerators made. Any game content has a Material type some recipe uses (a recipe scan that
+    -- counts none has failed): until a test lists its own (sg_prefab), one here (env.default_item_prefabs), of the Material
+    -- category (0x400, QM_CAT below), used by one recipe that names it.
+    env.default_item_prefabs = true
+    env.item_prefabs = {
+        setmetatable({ Identifier = "qm_env_material", Category = 0x400, FabricationRecipes = {
+            [7000] = { _clr_type = "Barotrauma.FabricationRecipe", RequiredItems = {
+                { _clr_type = "Barotrauma.FabricationRecipe+RequiredItemByIdentifier",
+                    ItemPrefabIdentifier = "qm_env_material", }, }, },
+        }, }, { __index = function(_, k)
+            if k == "Tags" then return make_iter({}) end
+            return nil
+        end, }),
+    }
     env.prefab_walks = 0
     ItemPrefab = {
         Prefabs = {
@@ -8525,6 +8537,10 @@ run_test("TX1 English.xml has this round's texts as the code says them when the 
         sellreadfailed = "Could not read what can be sold. See the console (F3).",
         sellpartial = "Sold [count] items for [money], then the sale stopped. See the console (F3).",
         sellpartialsent = "Sale sent: [count] items for [money], then the sale stopped. See the console (F3).",
+        sellnotsent = "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console "
+            .. "(F3).",
+        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left "
+            .. "as they are; Clear empties the cart. Nothing is sold until you click Sell.",
         tabletlookupfailed = "Could not look for a Quartermaster Tablet. See the console (F3).",
         organizefloor = "Organize: [count] items could not be put back and are on the floor. See the console (F3).",
         locatenodevice = "Needs a powered status monitor on this sub, an item finder you carry, or a Quartermaster "
@@ -9412,6 +9428,51 @@ local function og_plan_text(st, plan, c)
     return table.concat(parts, ",")
 end
 
+-- The planner state after a plan is carried out: each unit in its planned slot, numbered again in the order a click reads
+-- the cabinet (container, slot, then the stack), as read_state numbers them; a type's category is its first unit's (the
+-- game reads it per item type).
+local function og_after(st, plan)
+    local units, cat_of = {}, {}
+    for c = 1, #st.containers do
+        for s = 1, st.containers[c].slots do
+            for _, u in ipairs((plan.layout[c] or {})[s] or {}) do
+                cat_of[u.pid] = cat_of[u.pid] or u.cat
+                units[#units + 1] = { id = #units + 1, pid = u.pid, lname = u.lname, cat = cat_of[u.pid],
+                    quality = u.quality, cls = u.cls, pct = u.pct, c = c, s = s, }
+            end
+        end
+    end
+    return { containers = st.containers, units = units, }
+end
+
+-- How many units a plan moves, and the first one that moves out of a slot the plan leaves as many of its kind in as are
+-- there now (copies of one kind trading places), or nil.
+local function og_moves(M, st, plan)
+    local now, planned = {}, {}
+    local function count(t, c, s, key) t[c .. ":" .. s .. ":" .. key] = (t[c .. ":" .. s .. ":" .. key] or 0) + 1 end
+    for _, u in ipairs(st.units) do count(now, u.c, u.s, M.unit_key(u)) end
+    for c, slots in pairs(plan.layout) do
+        for s, list in pairs(slots) do
+            for _, u in ipairs(list) do count(planned, c, s, M.unit_key(u)) end
+        end
+    end
+    local n, swapped = 0, nil
+    for c, slots in pairs(plan.layout) do
+        for s, list in pairs(slots) do
+            for _, u in ipairs(list) do
+                if u.c ~= c or u.s ~= s then
+                    n = n + 1
+                    local at = u.c .. ":" .. u.s .. ":" .. M.unit_key(u)
+                    if swapped == nil and (planned[at] or 0) >= now[at] then
+                        swapped = M.unit_key(u) .. " out of c" .. u.c .. ":" .. u.s .. ", which keeps its " .. now[at]
+                    end
+                end
+            end
+        end
+    end
+    return n, swapped
+end
+
 run_test("OG1 planner, many random layouts: every unit placed once, no stack over its slot's limit, none mixed", function()
     local _, _, M = og_load()
     local orders = M.ORDERS
@@ -9734,10 +9795,28 @@ run_test("OG4 Organize in single player: the planned layout, nothing outside the
     -- inventory, the cabinet last.
     eq("OG4 one event a touched inventory", #W.events, 3)
     eq("OG4 the cabinet's last", W.events[3], cab.Inventory)
-    -- Again: nothing moves.
-    local drops = W.calls.drop
+    -- Clicked again, twice: nothing moves (drops, slot puts and the console's count).
+    local function again()
+        local drops, puts = W.calls.drop, W.calls.put_slot
+        W.mine(cab).organize.OnClicked()
+        return (W.calls.drop - drops) .. "/" .. (W.calls.put_slot - puts) .. "/"
+            .. tostring(env.logs[#env.logs]:match("(%d+) moved"))
+    end
+    eq("OG4 a second click moves nothing", again(), "0/0/0")
+    eq("OG4 a third click moves nothing", again(), "0/0/0")
+    -- Packing on (the default): the small FPGA stack goes down and the wire's extra comes up; again, nothing moves.
+    env, W = og_load()
+    cab, boxes = og_cabinet_world(W)
+    W.create_gui(cab)
     W.mine(cab).organize.OnClicked()
-    eq("OG4 a second click moves nothing", W.calls.drop, drops)
+    eq("OG4 packing on: main", W.layout_text(cab, 1, 8),
+        "bandagex16,harpoongunq2x1,oxygentankx2,revolverq3x1,wirex32,harpoongunx1,wirex16,")
+    eq("OG4 packing on: below", W.layout_text(boxes[1]) .. "|" .. W.layout_text(boxes[2]),
+        "oxygentank 40x1,revolverq1x1,,,,,,,,,,|fpgax5,,,,,,,,,,,")
+    eq("OG4 packing on: said", og_logs(env, "1 small stacks into the containers"), 1)
+    eq("OG4 packing on: a second click moves nothing", again(), "0/0/0")
+    eq("OG4 packing on: a third click moves nothing", again(), "0/0/0")
+    eq("OG4 packing on: its line says 0 moved", og_logs(env, "organize: 76 items, 0 moved"), 2)
 end)
 
 run_test("OG5 a put the game refuses: any free slot, else the item's own slot; nothing is lost", function()
@@ -10916,14 +10995,104 @@ run_test("OG40 packing: the owner's cabinet; 12 small stacks go down, 12 extras 
     eq("OG40 click: nothing outside", out, 0)
     eq("OG40 click: 30 container slots used", used_boxes, 30)
     eq("OG40 click: the line says the swaps", og_logs(env, "12 small stacks into the containers"), 1)
-    real_print(string.format("OG40 timing: the owner's cabinet, %d items, click with packing %.1f ms (%s)", #items, ms,
-        env.logs[#env.logs]))
+    local first = env.logs[#env.logs]
+    -- Clicked again, twice: nothing moves (the console's count, drops and slot puts), and the swaps are still the plan.
+    local function again_clicks(e, w, c)
+        local moved, timing = {}, {}
+        for k = 2, 3 do
+            local drops, puts = w.calls.drop, w.calls.put_slot
+            local t0 = os.clock()
+            w.mine(c).organize.OnClicked()
+            timing[k] = (os.clock() - t0) * 1000
+            moved[k] = e.logs[#e.logs]:match("(%d+) moved") .. "/" .. (w.calls.drop - drops) .. "/"
+                .. (w.calls.put_slot - puts)
+        end
+        return moved, timing
+    end
+    local moved, timing = again_clicks(env, W, cab)
+    eq("OG40 the second click moves nothing", moved[2], "0/0/0")
+    eq("OG40 the third click moves nothing", moved[3], "0/0/0")
+    eq("OG40 the later clicks: still the twelve swaps planned", og_logs(env, "12 small stacks into the containers"), 3)
+    eq("OG40 settled: no line says otherwise", og_logs(env, "not settled"), 0)
+    local plans_on = M.plan(M.read_state(cab), { keep = 1, order = "Name", pack_small = true, }).plans
+    -- Packing off: the same.
+    local env_off, W_off, M_off = og_load()
+    env_off.settings.OrganizePackSmall.Value = false
+    local cab_off = og_owner_cabinet(W_off)
+    W_off.create_gui(cab_off)
+    W_off.mine(cab_off).organize.OnClicked()
+    local first_off = env_off.logs[#env_off.logs]
+    local moved_off = again_clicks(env_off, W_off, cab_off)
+    eq("OG40 off: the second click moves nothing", moved_off[2], "0/0/0")
+    eq("OG40 off: the third click moves nothing", moved_off[3], "0/0/0")
+    real_print(string.format("OG40 timing: the owner's cabinet, %d items, three clicks with packing %.1f, %.1f, %.1f ms "
+        .. "(%s; then %s and %s moved/drops/puts); off: %s; plans per click: on %d then %d, off %d then %d", #items, ms,
+        timing[2], timing[3], first, moved[2], moved[3], first_off, on.plans,
+        plans_on, off.plans, M_off.plan(M_off.read_state(cab_off), { keep = 1, order = "Name", pack_small = false, }).plans))
 end)
 
-run_test("OG41 packing, 6,000 random layouts: nothing lost, never more slots, no new split, top quality kept up, "
-    .. "and off is today's plan", function()
+-- OG41's random cabinet for a seed: the planner state, the stacks kept and the sort order.
+local function og_random_cabinet(M, seed)
+    local r = og_random(seed * 7919)
+    local n_types = r(10) + 1
+    local pids = {}
+    for k = 1, n_types do pids[k] = "t" .. k end
+    local conts = {}
+    local main_lim = {}
+    for _, pid in ipairs(pids) do main_lim[pid] = ({ 0, 1, 8, 32, 32, 32, })[r(6)] end
+    conts[1] = { slots = r(14) + 2, lim = main_lim, }
+    for c = 2, r(4) + 1 do
+        local slots = r(8) + 1
+        local lim = {}
+        for _, pid in ipairs(pids) do
+            local l = ({ 0, 1, 4, 8, 8, 8, })[r(6)]
+            if r(6) == 1 then
+                local per = {}
+                for s = 1, slots do per[s] = r(2) == 1 and l or (r(2) == 1 and 0 or 2) end
+                lim[pid] = per
+            else
+                lim[pid] = l
+            end
+        end
+        conts[c] = { slots = slots, lim = lim, }
+    end
+    local units = {}
+    for c, spec in ipairs(conts) do
+        for s = 1, spec.slots do
+            if r(5) ~= 1 then
+                local pid = pids[r(n_types)]
+                local l = spec.lim[pid]
+                l = type(l) == "table" and l[s] or l
+                if l > 0 or r(20) == 1 then
+                    local cls = ({ "full", "full", "full", "full", "partial", "empty", })[r(6)]
+                    local n = (cls == "partial" or l <= 0) and 1 or (r(3) == 1 and r(math.min(l, 8)) or l)
+                    units[#units + 1] = { pid = pid, q = r(3) - 1, cls = cls,
+                        pct = cls == "partial" and r(99) or nil, c = c, s = s, n = n, cat = r(11), }
+                end
+            end
+        end
+    end
+    -- The game reads a category per item type: each type's is its first unit's.
+    local cat_of = {}
+    for _, u in ipairs(units) do
+        cat_of[u.pid] = cat_of[u.pid] or u.cat
+        u.cat = cat_of[u.pid]
+    end
+    local st = og_state(conts, units)
+    local keep = r(3)
+    local order = M.ORDERS[r(#M.ORDERS)]
+    return st, keep, order
+end
+
+run_test("OG41 packing, 6,000 random layouts: one plan with packing against one without breaks no rule (nothing lost, "
+    .. "never more slots, no new split, top quality kept up); on every third, the layout a click chooses, on and off, breaks no rule, and "
+    .. "planned again chooses itself and moves nothing; off chooses from the layouts repeated off-plans reach, and a layout "
+    .. "already settled is unchanged", function()
     local _, _, M = og_load()
     local swapped, problems, layouts = 0, 0, 6000
+    local walked_both, on_more_slots, on_more_stacks = 0, 0, 0
+    -- Per packing: how many layouts reached no repeat, and how many plans each click made.
+    local walk = { [false] = { unsettled = 0, plans = {}, moved = 0, }, [true] = { unsettled = 0, plans = {}, moved = 0, }, }
     local function fail(seed, what)
         problems = problems + 1
         if problems <= 5 then check("OG41 seed " .. seed, false, what) end
@@ -10933,58 +11102,16 @@ run_test("OG41 packing, 6,000 random layouts: nothing lost, never more slots, no
         for c = 1, #st.containers do parts[#parts + 1] = og_plan_text(st, plan, c) end
         return table.concat(parts, "|")
     end
-    for seed = 1, layouts do
-        local r = og_random(seed * 7919)
-        local n_types = r(10) + 1
-        local pids = {}
-        for k = 1, n_types do pids[k] = "t" .. k end
-        local conts = {}
-        local main_lim = {}
-        for _, pid in ipairs(pids) do main_lim[pid] = ({ 0, 1, 8, 32, 32, 32, })[r(6)] end
-        conts[1] = { slots = r(14) + 2, lim = main_lim, }
-        for c = 2, r(4) + 1 do
-            local slots = r(8) + 1
-            local lim = {}
-            for _, pid in ipairs(pids) do
-                local l = ({ 0, 1, 4, 8, 8, 8, })[r(6)]
-                if r(6) == 1 then
-                    local per = {}
-                    for s = 1, slots do per[s] = r(2) == 1 and l or (r(2) == 1 and 0 or 2) end
-                    lim[pid] = per
-                else
-                    lim[pid] = l
-                end
-            end
-            conts[c] = { slots = slots, lim = lim, }
-        end
-        local units = {}
-        for c, spec in ipairs(conts) do
-            for s = 1, spec.slots do
-                if r(5) ~= 1 then
-                    local pid = pids[r(n_types)]
-                    local l = spec.lim[pid]
-                    l = type(l) == "table" and l[s] or l
-                    if l > 0 or r(20) == 1 then
-                        local cls = ({ "full", "full", "full", "full", "partial", "empty", })[r(6)]
-                        local n = (cls == "partial" or l <= 0) and 1 or (r(3) == 1 and r(math.min(l, 8)) or l)
-                        units[#units + 1] = { pid = pid, q = r(3) - 1, cls = cls,
-                            pct = cls == "partial" and r(99) or nil, c = c, s = s, n = n, cat = r(11), }
-                    end
-                end
-            end
-        end
-        local st = og_state(conts, units)
-        local keep = r(3)
-        local order = M.ORDERS[r(#M.ORDERS)]
-        local base = M.plan(st, { keep = keep, order = order, })
-        local off = M.plan(st, { keep = keep, order = order, pack_small = false, })
-        local on = M.plan(st, { keep = keep, order = order, pack_small = true, })
-        if plan_text(st, off) ~= plan_text(st, base) or off.mode ~= base.mode then fail(seed, "off is not today's plan") end
-        -- A unit its own slot no longer takes (limit 0) is pinned: the plan leaves it there, which is the only
-        -- stack allowed over its slot's limit.
+    local function slots_used(st, plan)
+        local used, inner = og_used(plan, #st.containers)
+        return used[1] + inner
+    end
+    -- The plan's rules: a unit its own slot no longer takes (limit 0) is pinned: the plan leaves it there, which is the
+    -- only stack allowed over its slot's limit; every other stack as og_plan_problem checks.
+    local function rule_problem(st, plan)
         local problem = nil
         local checked = { layout = {}, }
-        for c, slots in pairs(on.layout) do
+        for c, slots in pairs(plan.layout) do
             checked.layout[c] = {}
             for s, list in pairs(slots) do
                 local per = st.containers[c].limit[list[1] ~= nil and list[1].pid or ""]
@@ -10997,7 +11124,7 @@ run_test("OG41 packing, 6,000 random layouts: nothing lost, never more slots, no
                 end
             end
         end
-        problem = problem or og_plan_problem(M, { containers = st.containers, units = (function()
+        return problem or og_plan_problem(M, { containers = st.containers, units = (function()
             local list = {}
             for _, u in ipairs(st.units) do
                 local per = st.containers[u.c].limit[u.pid]
@@ -11005,14 +11132,21 @@ run_test("OG41 packing, 6,000 random layouts: nothing lost, never more slots, no
             end
             return list
         end)(), }, checked)
+    end
+    for seed = 1, layouts do
+        local st, keep, order = og_random_cabinet(M, seed)
+        local opts = { [false] = { keep = keep, order = order, pack_small = false, },
+            [true] = { keep = keep, order = order, pack_small = true, }, }
+        -- One plan with packing against one without, of the same cabinet.
+        local base = M.plan_once(st, opts[false])
+        local on = M.plan_once(st, opts[true])
+        local problem = rule_problem(st, on)
         if problem ~= nil then fail(seed, problem) end
         if on.mode ~= base.mode then fail(seed, "mode " .. on.mode .. " for " .. base.mode) end
-        local used_base, inner_base = og_used(base, #st.containers)
-        local used_on, inner_on = og_used(on, #st.containers)
-        if used_on[1] + inner_on > used_base[1] + inner_base then fail(seed, "more slots used") end
+        if slots_used(st, on) > slots_used(st, base) then fail(seed, "more slots used") end
         if (on.packed or 0) > 0 then
             swapped = swapped + 1
-            if used_on[1] + inner_on >= used_base[1] + inner_base then fail(seed, "a swap freed nothing") end
+            if slots_used(st, on) >= slots_used(st, base) then fail(seed, "a swap freed nothing") end
             if on.mode ~= "full" then fail(seed, "packed outside the full plan") end
         elseif plan_text(st, on) ~= plan_text(st, base) then
             fail(seed, "no swap but another plan")
@@ -11048,10 +11182,142 @@ run_test("OG41 packing, 6,000 random layouts: nothing lost, never more slots, no
         for pid, q in pairs(b_on) do
             if b_base[pid] ~= nil and q ~= b_base[pid] then fail(seed, pid .. " shows quality " .. q .. " up, not " .. b_base[pid]) end
         end
+        -- The click's own plan, on and off, on every third layout (the walk is most of this test's time): its rules,
+        -- and a second click.
+        local chosen = {}
+        for _, pack in ipairs(seed % 3 == 0 and { false, true, } or {}) do
+            local plan = M.plan(st, opts[pack])
+            chosen[pack] = plan
+            local w = walk[pack]
+            w.plans[plan.plans] = (w.plans[plan.plans] or 0) + 1
+            problem = rule_problem(st, plan)
+            if problem ~= nil then fail(seed, (pack and "on" or "off") .. ": " .. problem) end
+            if plan.settled then
+                local after = og_after(st, plan)
+                local again = M.plan(after, opts[pack])
+                local n = og_moves(M, after, again)
+                if n > 0 then w.moved = w.moved + 1 end
+                if n > 0 or plan_text(after, again) ~= plan_text(st, plan) then
+                    fail(seed, (pack and "on" or "off") .. ": the second click moves " .. n)
+                end
+            else
+                w.unsettled = w.unsettled + 1
+            end
+            if not pack then
+                -- Off, by hand: plan, carry out, plan again, until a layout repeats; the click's layout is one of the
+                -- cycle's, using as few slots as any; a first plan that is its own plan's result (settled) is kept.
+                local seen, list, cur, p, k = {}, {}, st, base, nil
+                for i = 1, 20 do
+                    local t = plan_text(st, p)
+                    if seen[t] ~= nil then
+                        k = seen[t]
+                        break
+                    end
+                    seen[t] = i
+                    list[i] = { text = t, used = slots_used(st, p), }
+                    cur = og_after(cur, p)
+                    p = M.plan_once(cur, opts[false])
+                end
+                if k ~= nil and plan.settled then
+                    local mine, fewest = plan_text(st, plan), nil
+                    local member = false
+                    for i = k, #list do
+                        if list[i].text == mine then member = true end
+                        if fewest == nil or list[i].used < fewest then fewest = list[i].used end
+                    end
+                    if not member then fail(seed, "off: the layout is not one the off-plans reach")
+                    elseif slots_used(st, plan) ~= fewest then fail(seed, "off: not the fewest slots of the cycle") end
+                    if k == 1 and #list == 1 and mine ~= list[1].text then fail(seed, "off: a settled layout changed") end
+                end
+            end
+        end
+        -- Counted, not asserted (see the docs): both settled, packing on ends on more slots, or a kind in more stacks,
+        -- than off.
+        if chosen[true] ~= nil and chosen[true].settled and chosen[false].settled then
+            walked_both = walked_both + 1
+            if slots_used(st, chosen[true]) > slots_used(st, chosen[false]) then on_more_slots = on_more_slots + 1 end
+            local n_off = stacks_of(chosen[false])
+            for key, n in pairs(stacks_of(chosen[true])) do
+                if n > (n_off[key] or 0) then
+                    on_more_stacks = on_more_stacks + 1
+                    break
+                end
+            end
+        end
     end
     eq("OG41 no layout broke a rule", problems, 0)
     check("OG41 many layouts swapped", swapped > 500, "swapped " .. swapped)
-    real_print("OG41: " .. swapped .. " of " .. layouts .. " random layouts packed small stacks")
+    -- Measured with M.MAX_PLANS = 5 over all 6,000: 1 layout off and 5 on need 6 or 7 plans to repeat; allowed: 0.5%.
+    local walked = math.floor(layouts / 3)
+    check("OG41 off: at most 0.5% of the layouts walked reached no repeat", walk[false].unsettled <= walked * 0.005,
+        walk[false].unsettled)
+    check("OG41 on: at most 0.5% of the layouts walked reached no repeat", walk[true].unsettled <= walked * 0.005,
+        walk[true].unsettled)
+    local function spread(w)
+        local parts = {}
+        for n = 1, M.MAX_PLANS do parts[#parts + 1] = n .. ":" .. (w.plans[n] or 0) end
+        return table.concat(parts, " ")
+    end
+    real_print("OG41: " .. swapped .. " of " .. layouts .. " random layouts packed small stacks; plans a click made (plans:"
+        .. "layouts), off " .. spread(walk[false]) .. "; on " .. spread(walk[true]) .. "; no repeat within "
+        .. M.MAX_PLANS .. ": " .. walk[false].unsettled .. " off, " .. walk[true].unsettled .. " on, of " .. walked
+        .. " walked; settled both ways: " .. walked_both .. ", packing on with more slots than off " .. on_more_slots
+        .. ", with a kind in more stacks " .. on_more_stacks)
+end)
+
+run_test("OG50 a cycle of two layouts (OG41's seed 2996, packing on): started from either, a click chooses the same "
+    .. "one, the one with fewer slots used (else the smaller signature), and planned again it moves nothing", function()
+    local _, _, M = og_load()
+    local st, keep, order = og_random_cabinet(M, 2996)
+    local opts = { keep = keep, order = order, pack_small = true, }
+    local function text(s, plan)
+        local parts = {}
+        for c = 1, #s.containers do parts[#parts + 1] = og_plan_text(s, plan, c) end
+        return table.concat(parts, "|")
+    end
+    local function used(s, plan)
+        local u, inner = og_used(plan, #s.containers)
+        return u[1] + inner
+    end
+    -- By hand: the planner's plan of the cabinet, of that plan's result, and of that one's: back to the first.
+    local p1 = M.plan_once(st, opts)
+    local a = og_after(st, p1)
+    local p2 = M.plan_once(a, opts)
+    local b = og_after(a, p2)
+    local p3 = M.plan_once(b, opts)
+    check("OG50 two different layouts", text(st, p1) ~= text(st, p2), text(st, p1))
+    eq("OG50 the third plan is the first again", text(st, p3), text(st, p1))
+    local from_a, from_b, from_st = M.plan(a, opts), M.plan(b, opts), M.plan(st, opts)
+    eq("OG50 from either: a cycle of two", from_a.cycle .. "/" .. from_b.cycle .. "/" .. from_st.cycle, "2/2/2")
+    eq("OG50 from either: the same layout", text(st, from_a), text(st, from_b))
+    eq("OG50 from the cabinet: the same layout", text(st, from_st), text(st, from_a))
+    local u1, u2 = used(st, p1), used(st, p2)
+    if u1 ~= u2 then
+        eq("OG50 the fewer slots", text(st, from_st), u1 < u2 and text(st, p1) or text(st, p2))
+    end
+    local after = og_after(st, from_st)
+    local again = M.plan(after, opts)
+    eq("OG50 planned again: nothing moves", (og_moves(M, after, again)), 0)
+    eq("OG50 planned again: the same layout", text(after, again), text(st, from_st))
+    real_print("OG50: seed 2996's cycle uses " .. u1 .. " and " .. u2 .. " slots; chosen: " .. used(st, from_st))
+end)
+
+run_test("OG51 no repeat within M.MAX_PLANS (forced: 1): the click carries out its plan and the console line says not "
+    .. "settled", function()
+    local env, W, M = og_load()
+    env.settings.OrganizePackSmall.Value = false
+    M.MAX_PLANS = 1
+    local cab = og_cabinet_world(W)
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    eq("OG51 the plan carried out", W.layout_text(cab, 1, 8),
+        "bandagex16,fpgax5,harpoongunq2x1,oxygentankx2,revolverq3x1,wirex32,harpoongunx1,")
+    eq("OG51 said not settled", og_logs(env, "not settled (a later click may move more)"), 1)
+    check("OG51 at the line's end", env.logs[#env.logs]:find(" ms, not settled %(a later click may move more%)$") ~= nil,
+        env.logs[#env.logs])
+    M.MAX_PLANS = 5
+    W.mine(cab).organize.OnClicked()
+    eq("OG51 with a repeat found: not said again", og_logs(env, "not settled"), 1)
 end)
 
 run_test("OG42 packing in the game: the switch on sends the small stack down and brings an extra up; off: today's "
@@ -11155,6 +11421,91 @@ run_test("OG46 packing takes the smallest small stack first: of two small stacks
     eq("OG46 below: a, the smaller", og_plan_text(st, p, 2), "ax3,,,")
 end)
 
+run_test("OG47 multiplayer check: an event send that throws is logged once, and what is on the floor is still said on "
+    .. "screen, once", function()
+    local env, W = og_load({ multiplayer = true, })
+    local cab = W.cabinet(6, 1)
+    W.with_boxes(cab, 1)
+    local a = W.fill(cab, 3, W.P.revolver, 1, { quality = 3, })[1]
+    local b = W.fill(cab, 4, W.P.wire, 8)[1]
+    W.create_gui(cab)
+    local start = env.now
+    W.mine(cab).organize.OnClicked()
+    a.Drop(nil, false, false, false)
+    b.Drop(nil, false, false, false)
+    -- a cannot be put back anywhere; b can, and its event's send throws.
+    W.refuse = function(it) return it == a end
+    cab.Inventory.CreateNetworkEvent = function() error("simulated event failure", 0) end
+    env.now = start + 1.5
+    W.tick()
+    env.now = start + 4
+    W.tick()
+    eq("OG47 the other put back", W.where(b, { cab, }), "c1:2")
+    eq("OG47 the send's failure logged once", og_logs(env, "simulated event failure"), 1)
+    eq("OG47 the check's line logged", og_logs(env, "1 items the server left on the floor were put back; 1 could not be "
+        .. "and are on the floor"), 1)
+    eq("OG47 said on screen once", og_floor_said(env), 1)
+end)
+
+run_test("OG48 multiplayer: checks the Lua stopping runs before their time are counted in one console line; none when "
+    .. "they were due", function()
+    local env, W = og_load({ multiplayer = true, })
+    local cab = W.cabinet(4, 1)
+    W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })
+    W.fill(cab, 3, W.P.wire, 32)
+    W.create_gui(cab)
+    local start = env.now
+    W.mine(cab).organize.OnClicked()
+    env.now = start + 0.5
+    env.hooks.stop["Quartermaster.organize.stop"]()
+    eq("OG48 both ran early: said", og_logs(env, "organize: the Lua stopped, so 2 floor checks ran before their time; an "
+        .. "item the server drops after this is not put back."), 1)
+    -- The first check run when due, then the stop: only the late one ran early.
+    env, W = og_load({ multiplayer = true, })
+    cab = W.cabinet(4, 1)
+    W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })
+    W.fill(cab, 3, W.P.wire, 32)
+    W.create_gui(cab)
+    start = env.now
+    W.mine(cab).organize.OnClicked()
+    env.now = start + 1.5
+    W.tick()
+    env.hooks.stop["Quartermaster.organize.stop"]()
+    eq("OG48 one ran early", og_logs(env, "so 1 floor checks ran before their time"), 1)
+    -- Both run when due: nothing to say at stop.
+    env, W = og_load({ multiplayer = true, })
+    cab = W.cabinet(4, 1)
+    W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.revolver, 1, { quality = 3, })
+    W.fill(cab, 3, W.P.wire, 32)
+    W.create_gui(cab)
+    start = env.now
+    W.mine(cab).organize.OnClicked()
+    env.now = start + 4
+    W.tick()
+    env.hooks.stop["Quartermaster.organize.stop"]()
+    eq("OG48 none early: nothing said", og_logs(env, "ran before their time"), 0)
+end)
+
+run_test("OG49 a cabinet whose key cannot be read keeps a session-only order: the button still moves it on, nothing is "
+    .. "stored, the failure logged once", function()
+    local env, W = og_load()
+    local cab = W.cabinet()
+    cab.Item.Submarine = setmetatable({}, { __index = function() error("simulated sub failure", 0) end, })
+    W.create_gui(cab)
+    W.mine(cab).sort.OnClicked()
+    W.mine(cab).sort.OnClicked()
+    check("OG49 the order moved on", og_sort_tip(W, cab):find("sort order: quantity", 1, true) ~= nil, og_sort_tip(W, cab))
+    eq("OG49 nothing stored", env.settings.OrganizeSortByCabinet.Value .. "/" .. #env.saved_settings, "/0")
+    eq("OG49 logged once", og_logs(env, "simulated sub failure"), 1)
+    check("OG49 public read: the session's order", Quartermaster.organize.order_of(cab) == "Quantity")
+    -- The round over: back to the default.
+    env.hooks.roundEnd["Quartermaster.organize.roundEnd"]()
+    check("OG49 after the round: the default", Quartermaster.organize.order_of(cab) == "Name")
+end)
+
 run_test("OG43 sort order per cabinet: the button changes its own cabinet only, kept across closing, the round and a "
     .. "restart; the settings' order rewritten never, followed by cabinets never touched", function()
     local env, W = og_load()
@@ -11245,11 +11596,14 @@ run_test("OG45 a cabinet's choice is kept by its place in the sub, not by Item.P
         ~= nil, og_sort_tip(W, restarted))
 end)
 
-run_test("OG44 the cabinets' store: unreadable or from another version falls back to the default, said once; capped, "
-    .. "the least recently changed dropped; a cabinet in no sub keeps its order until the round ends", function()
-    for _, case in ipairs({ { "garbage", "could not be read", }, { "1;x,Name,a/b/1,2", "could not be read", },
-        { "1;3,Sideways,Test Sub/steelcabinet/100,-251", "could not be read", },
-        { "7;1,Quantity,Test Sub/steelcabinet/100,-251", "another version", }, }) do
+run_test("OG44 the cabinets' store: unreadable entries dropped, or a text of another format left as it is, falling back "
+    .. "to the default, said once; capped, the least recently changed dropped; a cabinet in no sub keeps its order until "
+    .. "the round ends", function()
+    -- case: the saved text, the console line's words, the text after a sort-order click (nil: left as it was).
+    local fresh = "1;1,Category,Test Sub/steelcabinet/100,-251"
+    for _, case in ipairs({ { "garbage", "could not be read", nil, }, { "1;x,Name,a/b/1,2", "could not be read", fresh, },
+        { "1;3,Sideways,Test Sub/steelcabinet/100,-251", "could not be read", fresh, },
+        { "7;1,Quantity,Test Sub/steelcabinet/100,-251", "another version", nil, }, }) do
         local env, W = og_load()
         env.settings.OrganizeSortByCabinet.Value = case[1]
         env.load_mod()
@@ -11258,9 +11612,38 @@ run_test("OG44 the cabinets' store: unreadable or from another version falls bac
         eq("OG44 " .. case[1] .. ": said once", og_logs(env, case[2]), 1)
         check("OG44 " .. case[1] .. ": the default", og_sort_tip(W, cab):find("sort order: name", 1, true) ~= nil)
         W.mine(cab).sort.OnClicked()
-        eq("OG44 " .. case[1] .. ": a change writes a fresh store", env.settings.OrganizeSortByCabinet.Value,
-            "1;1,Category,Test Sub/steelcabinet/100,-251")
+        check("OG44 " .. case[1] .. ": the order still moves on", og_sort_tip(W, cab):find("sort order: category", 1,
+            true) ~= nil)
+        if case[3] ~= nil then
+            eq("OG44 " .. case[1] .. ": a change writes the store with the bad entry dropped",
+                env.settings.OrganizeSortByCabinet.Value, case[3])
+        else
+            eq("OG44 " .. case[1] .. ": the text of another format left as it is", env.settings.OrganizeSortByCabinet.Value,
+                case[1])
+            eq("OG44 " .. case[1] .. ": nothing saved", #env.saved_settings, 0)
+            eq("OG44 " .. case[1] .. ": the console says the choices last until the Lua reloads",
+                og_logs(env, "last until the Lua reloads"), 1)
+        end
         eq("OG44 " .. case[1] .. ": said once only", og_logs(env, case[2]), 1)
+    end
+    -- One bad entry among good ones: only it is dropped (said once: how many); the others keep their cabinets' orders.
+    do
+        local env, W = og_load()
+        env.settings.OrganizeSortByCabinet.Value = "1;4,Quantity,Test Sub/steelcabinet/100,-251;junk;5,Sideways,a/b/1,2;"
+            .. "6,Quality,Test Sub/steelcabinet/200,-251"
+        env.load_mod()
+        local cab, other = W.cabinet(), W.cabinet()
+        W.create_gui(cab)
+        W.create_gui(other)
+        eq("OG44 good and bad: the bad ones said once, counted", og_logs(env, "organize: 2 saved sort orders could not be "
+            .. "read and were dropped; the others are kept."), 1)
+        check("OG44 good and bad: the first cabinet keeps its order", og_sort_tip(W, cab):find("sort order: quantity", 1,
+            true) ~= nil, og_sort_tip(W, cab))
+        check("OG44 good and bad: the second too", og_sort_tip(W, other):find("sort order: quality", 1, true) ~= nil,
+            og_sort_tip(W, other))
+        W.mine(cab).sort.OnClicked()
+        eq("OG44 good and bad: a change writes the good ones and the change", env.settings.OrganizeSortByCabinet.Value,
+            "1;6,Quality,Test Sub/steelcabinet/200,-251;7,Quality,Test Sub/steelcabinet/100,-251")
     end
     -- An empty store (a fresh install): nothing said.
     local env = og_load()
@@ -12376,6 +12759,88 @@ run_test("SL15 a sale no longer allowed at Yes (the merchant walked away from) s
         .. tostring(view.tab_buttons.sell.Enabled) .. "/" .. view.tab_buttons.sell.ToolTip.SanitizedValue,
         "manifest/false/Stand next to a merchant to sell.")
     eq("SL15 nothing logged", qm_count_logs(env, "Sell"), 0)
+end)
+
+run_test("SL15b Yes once the list was dropped (a frame after walking away, the sub undocked, a read that failed while the "
+    .. "box was open, or still being read) sells nothing, keeps the cart, closes the box and says why; so does a quick sell", function()
+    -- Opens the yes/no box on 2 knives; edit then changes the world; frames pass; Yes.
+    local function yes_after(edit, opts)
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local tablet = Quartermaster.tablet
+        local W = sl_world(env)
+        local knives = { W.sellable(W.P.knife, 0), W.sellable(W.P.knife, 0), }
+        local real = W.w.cm_raw.GetSellableItemsFromSub
+        W.w.cm_raw.GetSellableItemsFromSub = function(...)
+            if W.fail_list then error("simulated list failure", 0) end
+            return real(...)
+        end
+        if opts ~= nil and opts.quick then env.settings.QuickSell.Value = true end
+        local ctx = edit.setup ~= nil and edit.setup(env, W) or nil
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        local one = opts ~= nil and opts.quick and sl_line(view, "divingknife", 0).FindChild("qm_sell_one", false) or nil
+        sl_click(view, "divingknife", 0, "qm_sell_all")
+        sl_settle(env, view)
+        view.sell.confirm.OnClicked()
+        local box = env.message_boxes[#env.message_boxes]
+        edit.change(env, W, ctx)
+        env.now = env.now + math.max(tablet.SELL_STATUS_INTERVAL, tablet.sell.READ_INTERVAL) + 0.1
+        qm_frame(env)
+        qm_frame(env)
+        local dropped = tablet.get_sell().result == nil
+        if edit.after ~= nil then edit.after(env, W, ctx) end
+        if one ~= nil then
+            box.Buttons[2].OnClicked()
+            one.OnClicked()
+        else
+            box.Buttons[1].OnClicked()
+        end
+        return {
+            dropped = dropped,
+            sold = #W.sales .. "/" .. tostring(knives[1].Removed) .. "/" .. tostring(knives[2].Removed),
+            cart = tostring(tablet.get_sell().cart[sl_key("divingknife", 0)]),
+            closed = box.Closed,
+            said = env.messages[#env.messages] ~= nil and env.messages[#env.messages].text or "",
+        }
+    end
+    local walked = {
+        setup = function(env, W)
+            local merchant = { _clr_type = "Barotrauma.Character", ID = 50,
+                CampaignInteractionType = env.InteractionType.Store, MerchantIdentifier = "merchantcity",
+                WorldPosition = { X = 10, Y = 0, }, }
+            local ctx = { reach = true, }
+            W.captain.WorldPosition = { X = 0, Y = 0, }
+            W.captain.CanInteractWith = function(c) return c == merchant and ctx.reach end
+            Character.CharacterList = { W.captain, W.security, merchant, }
+            env.settings.SellNeedsMerchant.Value = true
+            return ctx
+        end,
+        change = function(_, _, ctx) ctx.reach = false end,
+    }
+    local r = yes_after(walked)
+    eq("SL15b walked away, a frame, Yes: the list was dropped", r.dropped, true)
+    eq("SL15b walked away: nothing sold, the cart kept, the box closed", r.sold .. "|" .. r.cart .. "|" .. tostring(r.closed),
+        "0/false/false|2|true")
+    eq("SL15b walked away: said why", r.said, "Stand next to a merchant to sell.")
+    -- Back at the merchant before Yes: selling is allowed again and nothing failed; the list is still being read.
+    r = yes_after({ setup = walked.setup, change = walked.change, after = function(_, _, ctx) ctx.reach = true end, })
+    eq("SL15b back before Yes, the list not read yet: nothing sold, the cart kept, the box closed", tostring(r.dropped)
+        .. "|" .. r.sold .. "|" .. r.cart .. "|" .. tostring(r.closed), "true|0/false/false|2|true")
+    eq("SL15b back before Yes: said the list is being read", r.said, "Reading what can be sold...")
+    r = yes_after({ change = function(_, W) W.undock(Submarine.MainSub, W.outpost) end, })
+    eq("SL15b undocked: nothing sold, the cart kept, the box closed", tostring(r.dropped) .. "|" .. r.sold .. "|" .. r.cart
+        .. "|" .. tostring(r.closed), "true|0/false/false|2|true")
+    eq("SL15b undocked: said why", r.said,
+        "Selling works only while the sub is docked at a friendly outpost with a store.")
+    r = yes_after({ change = function(_, W) W.fail_list = true end, })
+    eq("SL15b a failed read: nothing sold, the cart kept, the box closed", tostring(r.dropped) .. "|" .. r.sold .. "|"
+        .. r.cart .. "|" .. tostring(r.closed), "true|0/false/false|2|true")
+    eq("SL15b a failed read: said", r.said, "Could not read what can be sold. See the console (F3).")
+    r = yes_after({ change = function(_, W) W.fail_list = true end, }, { quick = true, })
+    eq("SL15b a quick sell after a failed read: nothing sold, said", r.sold .. "|" .. r.said,
+        "0/false/false|Could not read what can be sold. See the console (F3).")
 end)
 
 run_test("SL16 one yes/no box at a time; Yes on a cart changed since the box opened only closes it and says so", function()
@@ -13990,8 +14455,8 @@ run_test("SL49 a read's prices are bounded by the mod's clock too: about READ_BU
     eq("SL49 every price read", tablet.get_sell().result.prices[W.mid[3].Identifier].merchantcity, 53)
 end)
 
-run_test("SL46 multiplayer: a store's sale whose campaign-state send throws is still counted: the message says what "
-    .. "sold, then the stop; its lines leave the cart", function()
+run_test("SL46 multiplayer: a store's sale whose campaign-state send throws is still counted: the message says it sold "
+    .. "here but could not be sent; selling stops; its lines leave the cart", function()
     local env, W, view = sl_two_stores({ multiplayer = true, })
     local tablet = Quartermaster.tablet
     local real_send = env.send_campaign_state
@@ -14006,11 +14471,44 @@ run_test("SL46 multiplayer: a store's sale whose campaign-state send throws is s
     env.send_campaign_state = real_send
     eq("SL46 the first store's part sold", #W.sales .. ":" .. W.sales[1].store .. "/" .. W.armory.Balance,
         "1:merchantarmory/880")
-    eq("SL46 said: what sold, then the stop", env.messages[#env.messages].text,
-        "Sale sent: 3 items for 120 mk, then the sale stopped. See the console (F3).")
-    eq("SL46 logged once", qm_count_logs(env, "Sell", "simulated send failure"), 1)
+    eq("SL46 said: sold here, not sent", env.messages[#env.messages].text,
+        "Sold 3 items for 120 mk here, but the sale could not be sent to the server. See the console (F3).")
+    eq("SL46 logged once, with its cause", qm_count_logs(env, "Sell", "the sale could not be sent to the server",
+        "simulated send failure"), 1)
+    eq("SL46 sent once only (the failed one): nothing more sold or sent", calls .. "/" .. #W.sales, "1/1")
     local cart = tablet.get_sell().cart
     eq("SL46 the sold line left the cart; the other kept", tostring(cart[sl_key("divingknife", 0)]) .. "/"
+        .. tostring(cart[sl_key("revolver", 0)]), "nil/2")
+    eq("SL46 selling off for the load", tablet.sell.is_available(), false)
+end)
+
+run_test("SL46b multiplayer: a sale the game made before an error, whose send throws too: said as sold here but not "
+    .. "sent, both causes logged once; its lines leave the cart", function()
+    local env, W, view = sl_two_stores({ multiplayer = true, })
+    local tablet = Quartermaster.tablet
+    local real_send = env.send_campaign_state
+    local calls = 0
+    env.send_campaign_state = function()
+        calls = calls + 1
+        error("simulated send failure", 0)
+    end
+    -- The game sells the first store's entry, then throws.
+    local inner = W.w.cm_raw.SellItems
+    W.w.cm_raw.SellItems = function(sid, list, mode)
+        inner(sid, list, mode)
+        error("simulated failure after the sale", 0)
+    end
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    W.w.cm_raw.SellItems = inner
+    env.send_campaign_state = real_send
+    eq("SL46b one store's part sold, one send tried", #W.sales .. "/" .. calls, "1/1")
+    eq("SL46b said: sold here, not sent", env.messages[#env.messages].text,
+        "Sold 3 items for 120 mk here, but the sale could not be sent to the server. See the console (F3).")
+    eq("SL46b logged once, with both causes", qm_count_logs(env, "Sell", "simulated failure after the sale",
+        "the sale could not be sent to the server", "simulated send failure"), 1)
+    local cart = tablet.get_sell().cart
+    eq("SL46b the sold line left the cart; the other kept", tostring(cart[sl_key("divingknife", 0)]) .. "/"
         .. tostring(cart[sl_key("revolver", 0)]), "nil/2")
 end)
 
@@ -14248,6 +14746,7 @@ end
 -- (ItemPrefab.Tags, a fresh callable iterator on each read, as MoonSharp's EnumerableWrapper), and lists it in
 -- ItemPrefab.Prefabs.
 local function sg_prefab(env, prefab, tags, recipes)
+    if env.default_item_prefabs then env.item_prefabs, env.default_item_prefabs = {}, false end
     local by_hash = {}
     for i, r in ipairs(recipes or {}) do by_hash[7000 + i] = sg_recipe(r) end
     prefab.FabricationRecipes = by_hash
@@ -14533,7 +15032,8 @@ run_test("SG4 SellSuggest off: no Suggest button and no recipe scan; on: the sca
     sg_scan(env, view)
     eq("SG4 done: live", view.sell.suggest.Enabled, true)
     eq("SG4 done: its tooltip", view.sell.suggest.ToolTip.SanitizedValue,
-        "Fill the cart with the crafting materials beyond what is worth keeping. Nothing is sold until you click Sell.")
+        "Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; Clear "
+        .. "empties the cart. Nothing is sold until you click Sell.")
     -- Once per load: other tabs, a round end and the tab again read nothing more.
     view.tab_buttons.manifest.OnClicked()
     qm_think(env)
@@ -14558,8 +15058,19 @@ run_test("SG4 SellSuggest off: no Suggest button and no recipe scan; on: the sca
     eq("SG4 nothing logged", qm_count_logs(env, "Sell"), 0)
 end)
 
-run_test("SG5 Suggest: the cart becomes the suggestion (worked out here), lowest quality first, every other row 0, "
-    .. "nothing sold; Material types with N >= 1 only; the names' tooltips; the keep setting's scale", function()
+-- Two carts as sg_cart gives them, joined and sorted.
+local function sg_plus(a, b)
+    local out = {}
+    for _, text in ipairs({ a, b, }) do
+        for part in text:gmatch("[^,]+") do out[#out + 1] = part end
+    end
+    table.sort(out)
+    return table.concat(out, ",")
+end
+
+run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) become the suggestion (worked out here), "
+    .. "lowest quality first, 0 without a surplus; every other row as the player set it, shown or filtered out; nothing "
+    .. "sold; the names' tooltips; the keep setting's scale", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local tablet = Quartermaster.tablet
@@ -14568,19 +15079,30 @@ run_test("SG5 Suggest: the cart becomes the suggestion (worked out here), lowest
     local view = sl_view(W)
     sl_open(env, view)
     sg_scan(env, view)
-    -- Something in the cart already: the knife, and more steel than suggested.
+    -- Something in the cart already: more steel than suggested, and rows Suggest has no keep level for, picked by hand:
+    -- the knife (not a Material), the ore (a Material no recipe uses) and the wire (Electrical); the search shows only the
+    -- knife when Suggest is clicked.
     sl_row_click(view, "divingknife", "qm_sell_row_all")
     sl_row_click(view, "steel", "qm_sell_row_all")
+    sl_row_click(view, "wire", "qm_sell_row_all")
+    sl_row_click(view, "chalcopyrite", "qm_sell_row_all")
     sl_settle(env, view)
+    view.search.Text = "kni"
+    sl_settle(env, view)
+    eq("SG5 the knife shown; the wire, the ore and the materials filtered out", sl_list(view),
+        "h:divingknife,divingknife/0")
     view.sell.suggest.OnClicked()
     sl_settle(env, view)
+    view.search.Text = ""
+    sl_settle(env, view)
+    local hand = "chalcopyrite/0=30,divingknife/0=3,wire/0=20"
     local normal = { steel = 8, copper = 16, fulgurium = 64, }
-    eq("SG5 the cart is the suggestion", sg_cart(), sg_expected(SG_COPIES, normal))
-    eq("SG5 as numbers", sg_cart(), "copper/0=4,fulgurium/0=6,steel/0=2,steel/1=2")
+    eq("SG5 the cart: the suggestion and the rows picked by hand", sg_cart(), sg_plus(sg_expected(SG_COPIES, normal), hand))
+    eq("SG5 as numbers", sg_cart(), "chalcopyrite/0=30,copper/0=4,divingknife/0=3,fulgurium/0=6,steel/0=2,steel/1=2,wire/0=20")
     eq("SG5 nothing sold", #W.sales, 0)
     eq("SG5 the rows show it", sl_row_text(view, "steel"):match("^(%d+)") .. "/" .. sl_row_text(view, "divingknife"):match(
         "^(%d+)") .. "/" .. sl_row_text(view, "wire"):match("^(%d+)") .. "/" .. sl_row_text(view, "chalcopyrite"):match(
-        "^(%d+)"), "4/0/0/0")
+        "^(%d+)"), "4/3/20/30")
     eq("SG5 a name's tooltip", sg_name_tip(view, "steel"), "Used in 3 recipes; suggested keep 8.")
     eq("SG5 fulgurium's", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 64.")
     eq("SG5 none on a Material no recipe uses", sg_name_tip(view, "chalcopyrite"), "")
@@ -14592,15 +15114,34 @@ run_test("SG5 Suggest: the cart becomes the suggestion (worked out here), lowest
     qm_frame(env)
     sl_settle(env, view)
     eq("SG5 Less: the tooltip", sg_name_tip(view, "copper"), "Used in 9 recipes; suggested keep 8.")
+    -- One item type's row brought up to date a frame (a 10 ms clock reading): the rows Suggest changed come first, so
+    -- after three frames the footer counts the new cart and the three changed rows show it.
+    local t = 0
+    tablet.clock = function()
+        t = t + 0.01
+        return t
+    end
     view.sell.suggest.OnClicked()
+    for _ = 1, 3 do qm_frame(env) end
+    local in_cart, per = 0, {}
+    for item, n in sg_cart():gmatch("([^,=]+)=(%d+)") do
+        in_cart = in_cart + tonumber(n)
+        local pid = item:match("^([^/]+)/")
+        per[pid] = (per[pid] or 0) + tonumber(n)
+    end
+    eq("SG5 Less: the footer shows the new cart", sl_footer(view):match("^Cart: (%d+) items"), tostring(in_cart))
+    eq("SG5 Less: the changed rows show it", sl_row_text(view, "copper"):match("^(%d+)") .. "/"
+        .. sl_row_text(view, "fulgurium"):match("^(%d+)") .. "/" .. sl_row_text(view, "steel"):match("^(%d+)"),
+        per.copper .. "/" .. per.fulgurium .. "/" .. per.steel)
+    tablet.clock = os.clock
     sl_settle(env, view)
-    eq("SG5 Less: the cart", sg_cart(), sg_expected(SG_COPIES, { steel = 4, copper = 8, fulgurium = 32, }))
+    eq("SG5 Less: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 4, copper = 8, fulgurium = 32, }), hand))
     env.settings.SellSuggestKeep.Value = "More"
     qm_frame(env)
     view.sell.suggest.OnClicked()
     sl_settle(env, view)
-    eq("SG5 More: the cart", sg_cart(), sg_expected(SG_COPIES, { steel = 16, copper = 32, fulgurium = 128, }))
-    eq("SG5 More: nothing over the levels", sg_cart(), "")
+    eq("SG5 More: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 16, copper = 32, fulgurium = 128, }), hand))
+    eq("SG5 More: nothing over the levels, so those rows 0; the rest as picked", sg_cart(), hand)
     eq("SG5 More: the tooltip", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 128.")
     -- A cut name keeps its whole text in the tooltip, the suggestion's under it; with the switch off, the name alone.
     env.settings.SellSuggestKeep.Value = "Normal"
@@ -14650,6 +15191,74 @@ run_test("SG6 a recipe scan that throws is logged once and greys the button for 
     sl_row_click(view, "copper", "qm_sell_row_all")
     sl_settle(env, view)
     eq("SG6 the pickers still work", sg_cart(), "copper/0=20")
+end)
+
+run_test("SG9 the keep setting missing, its lookup throwing, its value unreadable or not in the list: Suggest keeps the "
+    .. "Normal levels, and one console line says why", function()
+    -- setup runs before the mod loads; the case's console line names the setting.
+    local function suggest_with(setup)
+        local env = new_env({ multiplayer = false, })
+        setup(env)
+        env.load_mod()
+        local W = sg_world(env)
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        sg_scan(env, view)
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        for _ = 1, 5 do qm_frame(env) end
+        return env
+    end
+    local normal = sg_expected(SG_COPIES, { steel = 8, copper = 16, fulgurium = 64, })
+    local cases = {
+        { "missing", function(env) env.settings.SellSuggestKeep = nil end,
+            "setting SellSuggestKeep not found; Suggest keeps the Normal levels.", },
+        { "lookup throws", function()
+            local real_try = ConfigService.TryGetConfig
+            ConfigService.TryGetConfig = function(kind, package, name)
+                if name == "SellSuggestKeep" then error("simulated lookup failure", 0) end
+                return real_try(kind, package, name)
+            end
+        end, "setting SellSuggestKeep could not be read (simulated lookup failure); Suggest keeps the Normal levels.", },
+        { "value unreadable", function(env)
+            local setting = env.settings.SellSuggestKeep
+            setting.Value = nil
+            setmetatable(setting, { __index = function(_, k)
+                if k == "Value" then error("simulated value failure", 0) end
+                return nil
+            end, })
+        end, "in reading SellSuggestKeep: simulated value failure", },
+        { "not in the list", function(env) env.settings.SellSuggestKeep.Value = "Huge" end,
+            "in reading SellSuggestKeep: the value Huge is not Less, Normal or More; Suggest keeps the Normal levels", },
+    }
+    for _, case in ipairs(cases) do
+        local env = suggest_with(case[2])
+        eq("SG9 " .. case[1] .. ": the Normal levels", sg_cart(), normal)
+        eq("SG9 " .. case[1] .. ": said", qm_count_logs(env, case[3]), 1)
+        eq("SG9 " .. case[1] .. ": one console line about the setting", qm_count_logs(env, "SellSuggestKeep"), 1)
+    end
+end)
+
+run_test("SG10 a recipe scan that ends with no Material type used by any recipe has failed: logged once, the button "
+    .. "greyed with why", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sl_world(env)
+    sg_prefab(env, W.prefab("steel", "Steel Bar", QM_CAT.Material), { "smallitem", })
+    sg_prefab(env, W.prefab("product", "Product", QM_CAT.Weapon), {}, { { "id:wire", }, { "tag:weapon", }, })
+    sg_prefab(env, W.P.wire, { "smallitem", })
+    W.sellable(W.P.wire, 0)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sg_scan(env, view)
+    eq("SG10 failed, not done", tablet.get_sell().suggest, "failed")
+    eq("SG10 greyed", tostring(view.sell.suggest.Visible) .. "/" .. tostring(view.sell.suggest.Enabled), "true/false")
+    eq("SG10 why", view.sell.suggest.ToolTip.SanitizedValue, "Could not read the recipes. See the console (F3).")
+    for _ = 1, 20 do qm_frame(env) end
+    eq("SG10 logged once", qm_count_logs(env, "Sell.suggest", "the recipes gave no counts"), 1)
 end)
 
 run_test("SG8 the Sell footer: with Suggest hidden, as before Suggest (cart 0.56, Clear 0.2, Sell 0.2); shown, the cart "

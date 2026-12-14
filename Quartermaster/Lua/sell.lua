@@ -640,6 +640,16 @@ local function restore_crate(cm, info, prefabs, pids, before, put)
     end
 end
 
+-- The campaign state sent to the server (Game.Client.SendCampaignState) after a sale the game counted. A send that
+-- throws sets summary.send_failed and raises with its cause, so the sale stops as for any error.
+local function send_sale(summary, after)
+    local sent, why = pcall(function() Game.Client.SendCampaignState() end)
+    if sent then return end
+    summary.send_failed = true
+    error((after ~= nil and (after .. "; then ") or "") .. "the sale could not be sent to the server ("
+        .. (tostring(why):match("^[^\r\n]*") or "") .. ")", 0)
+end
+
 -- One store's part of a sale (s: its entry; parts, kept: store_part's), sold now through store.sell_steered, its
 -- count, money and lines added to summary. Before SellItems the order the store's patch gives the copies
 -- (core.order_items_for_sale, as store.lua's handle_get_sellable_after runs it inside SellItems) is worked out on the
@@ -648,6 +658,7 @@ end
 -- it orders), which uses it as it is when SellItems gets the same list, instead of ordering the same copies again;
 -- with no plan (an item of these types that item_record left out, which the patch would order) it orders them itself.
 -- An error after SellItems sold something raises once that is counted; in multiplayer such a sale is sent once first.
+-- A send that fails stops the sale too (send_sale).
 local function sell_part(cm, s, parts, kept, prefabs, pids, records, seen, balance, summary)
     local items, choices, targets = {}, {}, {}
     for i, pid in ipairs(kept) do
@@ -713,14 +724,14 @@ local function sell_part(cm, s, parts, kept, prefabs, pids, records, seen, balan
         -- or sold (no crate put back, no further store).
         local ok_count, sold = pcall(count_sold)
         if ok_count and sold > 0 and summary.multiplayer then
-            pcall(function() Game.Client.SendCampaignState() end)
+            send_sale(summary, tostring(err):match("^[^\r\n]*") or "")
         end
         error(err, 0)
     end
     -- Counted first, so a send that throws still leaves what sold in the summary; then sent at once, as the store
-    -- screen does (Store.cs:2535-2536), its error going on.
+    -- screen does (Store.cs:2535-2536), a failed send stopping the sale (send_sale).
     count_sold()
-    if summary.multiplayer then Game.Client.SendCampaignState() end
+    if summary.multiplayer then send_sale(summary) end
     -- Then the store screen's crate put back. The server takes each client's sub crate as sent
     -- (server_MultiPlayerCampaign.cs:1208-1222; its SellItems never touches the crate, server_CargoManager.cs:140-180)
     -- and sends it back to every client (MultiPlayerCampaign.cs:735-743), so a crate put back after the send is sent
@@ -741,8 +752,8 @@ end
 -- state is sent at once (Store.cs:2535-2536). needs_merchant: the SellNeedsMerchant switch. Returns { count (items the
 -- game recorded as sold), money (what the stores paid: their Balance before less after), sold ({ [line key] = qty }
 -- asked of the stores that sold), multiplayer, state (status's when it was not "ok"), error (why the sale stopped part
--- way, nil when it did not; what sold before is in the rest) }; status raising raises (nothing sold). The caller logs
--- an error once and sells nothing more.
+-- way, nil when it did not; what sold before is in the rest), send_failed (true when a sale the game counted could not
+-- be sent to the server) }; status raising raises (nothing sold). The caller logs an error once and sells nothing more.
 function M.sell(order, cart, needs_merchant)
     local state, ctx = M.status(needs_merchant)
     local summary = { count = 0, money = 0, sold = {}, multiplayer = Game.IsMultiplayer == true, state = state,
