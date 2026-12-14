@@ -331,6 +331,7 @@ local function new_env(opts)
     local env = {
         logs = {},
         patches = {}, -- key = class.."."..method.."."..hookType -> { [id] = cb }
+        patch_params = {}, -- key.."."..id -> the parameter types the patch named (a table), when it named them
         hooks = {}, -- eventName -> { [name] = fn }
         registered_types = {},
         exposed_members = {},
@@ -544,6 +545,9 @@ local function new_env(opts)
             local key = class_name .. "." .. method .. "." .. tostring(hook_type)
             env.patches[key] = env.patches[key] or {}
             env.patches[key][id] = cb
+            -- The parameter types a patch named (nil when none: LuaPatcherService.ResolveMethod then picks an overload
+            -- by its parameter count, LuaPatcherService.cs:560-596).
+            env.patch_params[key .. "." .. id] = type(a3) == "table" and a3 or (type(a4) == "table" and a4 or nil)
             return id
         end,
         RemovePatch = function(a1, a2, a3, a4, a5)
@@ -565,15 +569,22 @@ local function new_env(opts)
     }
 
     -- The store's and the tablet's patches: Organize's one patch (ItemContainer.CreateGUI) is counted on its own by
-    -- env.count_organize_patches, so the store and tablet counts stay what they were.
+    -- env.count_organize_patches, and the tablet's Escape patch (GUI.TogglePauseMenu) by env.count_escape_patches, so
+    -- the store and tablet counts stay what they were.
     env.ORGANIZE_PATCH_KEY = "Barotrauma.Items.Components.ItemContainer.CreateGUI.After"
+    env.ESCAPE_PATCH_KEY = "Barotrauma.GUI.TogglePauseMenu.Before"
     function env.count_patches()
         local n = 0
         for key, bucket in pairs(env.patches) do
-            if key ~= env.ORGANIZE_PATCH_KEY then
+            if key ~= env.ORGANIZE_PATCH_KEY and key ~= env.ESCAPE_PATCH_KEY then
                 for _ in pairs(bucket) do n = n + 1 end
             end
         end
+        return n
+    end
+    function env.count_escape_patches()
+        local n = 0
+        for _ in pairs(env.patches[env.ESCAPE_PATCH_KEY] or {}) do n = n + 1 end
         return n
     end
     function env.count_organize_patches()
@@ -780,10 +791,12 @@ local function new_env(opts)
 
     local function new_rect_transform(size, parent_rt, anchor)
         local w, h = 100, 24
+        local relative = nil
         if size ~= nil and size.X ~= nil then
             if parent_rt ~= nil and size.X <= 1.0 and size.Y <= 1.0 then
                 w = math.floor(parent_rt.NonScaledSize.X * size.X)
                 h = math.floor(parent_rt.NonScaledSize.Y * size.Y)
+                relative = { X = size.X, Y = size.Y, }
             else
                 w = size.X
                 h = size.Y
@@ -791,6 +804,8 @@ local function new_env(opts)
         end
         local rt = {
             NonScaledSize = { X = w, Y = h, },
+            -- RectTransform.RelativeSize: the size asked for as a share of the parent's (nil for one in pixels).
+            RelativeSize = relative,
             _parent = parent_rt,
             Anchor = anchor or "TopLeft",
             AbsoluteOffset = { X = 0, Y = 0, },
@@ -949,6 +964,71 @@ local function new_env(opts)
     GUI.InputBlockingMenuOpen = false
     -- GUI.MouseOn: the topmost focusable component under the mouse (GUI.UpdateMouseOn, GUI.cs:935-969, which skips
     -- no disabled component); GUI.IsMouseOn(target): target is it or one of its parents (GUI.cs:912-921).
+    -- Escape. GUI.PauseMenuOpen (GUI.cs:295); PlayerInput.KeyHit(Keys) and Keys (LuaCs's statics, LibClient.lua:36,
+    -- 38): KeyHit(Keys.Escape) is true while env.press_escape runs, or while env.escape_down is set. GUI.TogglePauseMenu()
+    -- (GUI.cs:2441-2449) runs its Before patches, then toggles the pause menu; env.pause_toggles counts the toggles that
+    -- ran. env.press_escape mirrors GameMain.Update's Escape (GameMain.cs:723-786) with the states the window meets:
+    -- a text box with the keyboard is deselected and let go; the tab menu (env.tab_menu_open) is closed; an open pause
+    -- menu is closed; the campaign UI shown and not forced (Game.GameSession.Campaign.ShowCampaignUI / ForceMapUI) is
+    -- closed; else the pause menu opens unless the selected item's HUD (env.item_hud_open), the health window
+    -- (env.health_window_open) or the command interface (env.command_interface_open) is open. Not mirrored: the social
+    -- overlay, the verification, round summary and bug reporter boxes, the tutorial content, the plugins' Escape hook,
+    -- the sub editor and the window being active (the mirror's Escape is always the active window's).
+    GUI.PauseMenuOpen = false
+    env.escape_down = false
+    env.pause_toggles = 0
+    env.tab_menu_open = false
+    env.item_hud_open = false
+    env.health_window_open = false
+    env.command_interface_open = false
+    Keys = { Escape = { _clr_type = "Microsoft.Xna.Framework.Input.Keys", name = "Escape", }, }
+    PlayerInput = {
+        KeyHit = function(key)
+            if key == nil then error("KeyHit(nil)") end
+            return key == Keys.Escape and env.escape_down == true
+        end,
+    }
+    -- GUI.TogglePauseMenu()'s body (GUI.cs:2441-2449): nothing on the main menu (env.main_menu) or while
+    -- GUI.PreventPauseMenuToggle is set; else the settings menu is closed (GUI.SettingsMenuOpen, GUI.cs:264) and the
+    -- pause menu toggled. env.click_settings is the pause menu's Settings button (GUI.cs:2487-2490, 2573): the pause
+    -- menu closed, the settings menu open.
+    GUI.SettingsMenuOpen = false
+    GUI.PreventPauseMenuToggle = false
+    env.main_menu = false
+    GUI.TogglePauseMenu = function()
+        env.call_patched("Barotrauma.GUI", "TogglePauseMenu", nil, {}, function()
+            if env.main_menu or GUI.PreventPauseMenuToggle then return end
+            GUI.SettingsMenuOpen = false
+            env.pause_toggles = env.pause_toggles + 1
+            GUI.PauseMenuOpen = not GUI.PauseMenuOpen
+        end)
+    end
+    function env.click_settings()
+        GUI.PauseMenuOpen = false
+        GUI.SettingsMenuOpen = true
+    end
+    function env.press_escape()
+        env.escape_down = true
+        local ok, err = pcall(function()
+            local subscriber = GUI.KeyboardDispatcher.Subscriber
+            local campaign = Game.GameSession ~= nil and Game.GameSession.Campaign or nil
+            if subscriber ~= nil then
+                if type(subscriber.Deselect) == "function" then subscriber.Deselect() end
+                GUI.KeyboardDispatcher.Subscriber = nil
+            elseif env.tab_menu_open then
+                env.tab_menu_open = false
+            elseif GUI.PauseMenuOpen then
+                GUI.TogglePauseMenu()
+            elseif campaign ~= nil and campaign.ShowCampaignUI == true and campaign.ForceMapUI ~= true then
+                campaign.ShowCampaignUI = false
+            elseif not env.item_hud_open and not env.health_window_open and not env.command_interface_open then
+                GUI.TogglePauseMenu()
+            end
+        end)
+        env.escape_down = false
+        if not ok then error(err, 0) end
+    end
+
     GUI.MouseOn = nil
     GUI.IsMouseOn = function(target)
         local on = GUI.MouseOn
@@ -11564,6 +11644,473 @@ run_test("SL12 timing: a Sell-tab frame against a Manifest frame, and one read o
         phase_worst.list or 0, phase_worst.records or 0, phase_worst.prices or 0))
     eq("SL12 every copy read", #read.result.order, 12)
     check("SL12 read spread over frames", frames > 3000 / tablet.sell.ITEMS_PER_FRAME, tostring(frames))
+end)
+
+-- The window: the tablet's art, the Sell rows' icons, closing from the Item Finder tab and with Escape -----------
+
+run_test("WN1 the tablet's art is the Handheld Itemfinder's sprite, tinted, in the hand and in inventory slots: no "
+    .. "InventoryIcon of its own", function()
+    local f = assert(io.open(mod_dir .. "/Items/quartermastertablet.xml", "rb"))
+    local xml = f:read("*a"):gsub("<!%-%-.-%-%->", "")
+    f:close()
+    -- No InventoryIcon: an inventory slot draws the item's sprite (Inventory.cs:2091-2103).
+    eq("WN1 no InventoryIcon", xml:find("<InventoryIcon", 1, true), nil)
+    -- The Handheld Itemfinder's sprite (Content/Items/Jobgear/Assistant/assistant_talent_items.xml:80).
+    local sprite = xml:match("<Sprite%s+([^>]-)/>") or ""
+    eq("WN1 the item finder's texture", sprite:match('texture="([^"]+)"'), "Content/Items/JobGear/TalentGear.png")
+    eq("WN1 the item finder's sourcerect", sprite:match('sourcerect="([^"]+)"'), "445,228,34,28")
+    local item_attrs = xml:match("<Item%s+([^>]-)>") or ""
+    eq("WN1 tinted in the hand", item_attrs:match('spritecolor="([^"]+)"'), "214,178,96,255")
+    eq("WN1 tinted in inventory slots", item_attrs:match('inventoryiconcolor="([^"]+)"'), "214,178,96,255")
+end)
+
+-- The relative widths of a layout's children, added up.
+local function wn_width_sum(layout)
+    local sum = 0
+    for _, c in ipairs(layout._children) do sum = sum + c.RectTransform.RelativeSize.X end
+    return sum
+end
+
+run_test("WN2 the Sell rows show each item's icon left of its name, as a Manifest row's (same sprite, same size), its width "
+    .. "taken from the name so the columns line up; a long name is still cut; no icon or one that throws: none, no error",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sl_world(env)
+    W.sellable(W.P.knife, 0)
+    W.sellable(W.P.knife, 3)
+    W.sellable(W.P.revolver, 1)
+    -- An item type with only a sprite, one with neither, and one whose icon cannot be read.
+    local sprite_only = W.prefab("spriteonly", "Sprite Only", QM_CAT.Equipment)
+    sprite_only.InventoryIcon = nil
+    sprite_only.Sprite = { _clr_type = "Barotrauma.Sprite", id = "spriteonly-sprite", }
+    local no_icon = W.prefab("noicon", "No Icon", QM_CAT.Equipment)
+    no_icon.InventoryIcon = nil
+    local bad_icon = W.prefab("badicon", "Bad Icon", QM_CAT.Equipment)
+    W.sellable(sprite_only, 0)
+    W.sellable(no_icon, 0)
+    W.sellable(bad_icon, 0)
+    W.P.knife.Name = RawLString("Diving Knife of the Very Long Name That Never Fits Any Column Of The Sell List At All")
+    qm_think(env)
+    local view = sl_view(W)
+    local manifest_icon = qm_find_type(qm_find(view.list.Content, "qm_row:revolver"), "Barotrauma.GUIImage")
+    -- Read only now: the Manifest's count above read it once; the Sell read reads it again.
+    bad_icon.InventoryIcon = nil
+    setmetatable(bad_icon, { __index = function(_, k)
+        if k == "InventoryIcon" then error("simulated icon read failure") end
+        return nil
+    end, })
+    sl_open(env, view)
+    local head = sl_head(view, "divingknife")
+    local first = head._children[1]
+    eq("WN2 the first column an image", first._clr_type, "Barotrauma.GUIImage")
+    check("WN2 the item's inventory icon, as the Manifest's", first.Sprite == W.P.knife.InventoryIcon
+        and manifest_icon.Sprite == W.P.revolver.InventoryIcon)
+    eq("WN2 the name right after it", head._children[2].UserData, "qm_sell_name")
+    eq("WN2 the same size as a Manifest row's icon", first.RectTransform.RelativeSize.X .. "x" .. first.RectTransform.RelativeSize.Y,
+        manifest_icon.RectTransform.RelativeSize.X .. "x" .. manifest_icon.RectTransform.RelativeSize.Y)
+    eq("WN2 not focusable (clicks and tooltips are the row's)", first.CanBeFocused, false)
+    local rev = sl_head(view, "revolver")._children[1]
+    check("WN2 each row its own item's icon", rev.Sprite == W.P.revolver.InventoryIcon)
+    local so = sl_head(view, "spriteonly")._children[1]
+    check("WN2 no inventory icon: the sprite, as the Manifest", so._clr_type == "Barotrauma.GUIImage"
+        and so.Sprite == sprite_only.Sprite)
+    for _, pid in ipairs({ "noicon", "badicon", }) do
+        local h = sl_head(view, pid)
+        check("WN2 " .. pid .. ": listed", h ~= nil)
+        eq("WN2 " .. pid .. ": no image", qm_find_type(h, "Barotrauma.GUIImage"), nil)
+        eq("WN2 " .. pid .. ": its width kept empty", h._children[1].UserData .. "/" .. h._children[1].RectTransform.RelativeSize.X,
+            "qm_sell_no_icon/" .. first.RectTransform.RelativeSize.X)
+    end
+    eq("WN2 nothing logged", #qm_tablet_logs(env), 0)
+    -- The row's widths add up to its lines', so its picker columns stay over the lines' (GUILayoutGroup stretches each
+    -- by the sum).
+    local line = sl_line(view, "divingknife", 0)
+    check("WN2 a row's widths add up to its lines'", math.abs(wn_width_sum(head) - wn_width_sum(line)) < 1e-9,
+        wn_width_sum(head) .. " vs " .. wn_width_sum(line))
+    check("WN2 an empty icon's row too", math.abs(wn_width_sum(sl_head(view, "noicon")) - wn_width_sum(line)) < 1e-9)
+    -- The name before and after the icon: name + count as wide as the line's indent, label, count, price and store.
+    local name_w = head.FindChild("qm_sell_name", false).RectTransform.RelativeSize.X
+    local count_w = head.FindChild("qm_sell_count", false).RectTransform.RelativeSize.X
+    local lw = 0
+    for i = 1, 5 do lw = lw + line._children[i].RectTransform.RelativeSize.X end
+    check("WN2 icon + name + count over the line's first five columns", math.abs(first.RectTransform.RelativeSize.X + name_w
+        + count_w - lw) < 1e-9)
+    -- A name too long for its narrower column is cut with ..., whole in the tooltip.
+    local name = head.FindChild("qm_sell_name", false)
+    check("WN2 a long name cut", name.Text.SanitizedValue:sub(-3) == "...", name.Text.SanitizedValue)
+    eq("WN2 whole in the tooltip", qm_block_text(name, true),
+        "Diving Knife of the Very Long Name That Never Fits Any Column Of The Sell List At All")
+    -- The quick buttons on: the rows are built again, still adding up to the lines.
+    env.settings.QuickSell.Value = true
+    sl_settle(env, view)
+    head = sl_head(view, "divingknife")
+    line = sl_line(view, "divingknife", 0)
+    eq("WN2 quick: the icon still first", head._children[1]._clr_type, "Barotrauma.GUIImage")
+    check("WN2 quick: a row's widths add up to its lines'", math.abs(wn_width_sum(head) - wn_width_sum(line)) < 1e-9,
+        wn_width_sum(head) .. " vs " .. wn_width_sum(line))
+    -- The quality lines under a row are as they were.
+    eq("WN2 the lines unchanged", sl_line_text(view, "divingknife", 3), "Masterwork|1|50 mk|City store|0|0 mk")
+end)
+
+run_test("WN3 a held tablet's Item Finder tab has the Manifest's close button, in its place: it closes the window, both "
+    .. "frames hidden; it is back after the finder rebuilds its GUI; the window is back on the next hold", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    qm_think(env)
+    local view = qm_tablet_view(W)
+    view.tab_buttons.finder.OnClicked()
+    qm_frame(env)
+    eq("WN3 on the Item Finder", qm_tab_look(view, mm), "finder")
+    local group = qm_finder_group(mm)
+    local close = group.FindChild("qm_close", false)
+    check("WN3 a close button on the finder's frame", close ~= nil)
+    eq("WN3 the Manifest's style", close.Style, view.close_button.Style)
+    eq("WN3 last in the row", group._children[#group._children], close)
+    -- In the Manifest's close button's place, from the Manifest's own layout: the root's margins, the header's height
+    -- (stretched by the root's gaps) and the close button's width (its share of the header).
+    local root = view.root
+    local header = view.close_button.Parent
+    local root_rs = root.RectTransform.RelativeSize
+    local root_sum = 0
+    for _, c in ipairs(root._children) do root_sum = root_sum + c.RectTransform.RelativeSize.Y end
+    local header_h = header.RectTransform.RelativeSize.Y / (root_sum + 2 * root.RelativeSpacing) * root_rs.Y
+    local close_w = view.close_button.RectTransform.RelativeSize.X / wn_width_sum(header) * root_rs.X
+    local g_rs, g_off = group.RectTransform.RelativeSize, group.RectTransform.RelativeOffset
+    local g_sum = wn_width_sum(group) + (#group._children - 1) * group.RelativeSpacing
+    local finder_close_w = close.RectTransform.RelativeSize.X / g_sum * g_rs.X
+    eq("WN3 top right", group.RectTransform.Anchor, "TopRight")
+    check("WN3 inset from the right as the Manifest's", math.abs(g_off.X - (1 - root_rs.X) / 2) < 0.002, tostring(g_off.X))
+    check("WN3 inset from the top as the Manifest's", math.abs(g_off.Y - (1 - root_rs.Y) / 2) < 0.002, tostring(g_off.Y))
+    check("WN3 as high as the Manifest's", math.abs(g_rs.Y - header_h) < 0.002, g_rs.Y .. " vs " .. header_h)
+    check("WN3 as wide as the Manifest's", math.abs(finder_close_w - close_w) < 0.002, finder_close_w .. " vs " .. close_w)
+    -- The finder builds its GUI again: the button is back with the tabs.
+    mm.GuiFrame.ClearChildren()
+    qm_frame(env)
+    eq("WN3 back after the rebuild", qm_finder_group(mm).FindChild("qm_close", false), close)
+    -- Closing from the Item Finder tab: nothing of the window left on screen.
+    eq("WN3 the click handled", close.OnClicked(), true)
+    eq("WN3 closed: the finder hidden", mm.GuiFrame.Visible, false)
+    eq("WN3 closed: the manifest hidden", W.frame.Visible, false)
+    eq("WN3 closed: the search bar let go", mm.priv.searchBar.deselects > 0, true)
+    for _ = 1, 3 do qm_frame(env) end
+    eq("WN3 stays closed while held", tostring(W.frame.Visible) .. "/" .. tostring(mm.GuiFrame.Visible), "false/false")
+    W.put_away(W.captain)
+    qm_frame(env)
+    W.hold(W.captain, W.tablet)
+    qm_frame(env)
+    eq("WN3 back on the next hold, on the Manifest", qm_tab_look(view, mm), "manifest")
+    eq("WN3 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("WN4 the hotkey's window closed from its Item Finder tab: neither frame drawn, the finder no longer updated; the "
+    .. "hotkey opens it again on the Manifest", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W, mm = qm_tf_world(env)
+    qm_stow(W)
+    qm_press(env)
+    qm_think(env)
+    local view = Quartermaster.tablet.get_hotkey_view()
+    view.tab_buttons.finder.OnClicked()
+    qm_frame(env)
+    eq("WN4 on the Item Finder", qm_tab_look(view, mm), "finder")
+    check("WN4 the finder drawn", qm_shown(env, mm.GuiFrame))
+    local close = qm_finder_group(mm).FindChild("qm_close", false)
+    close.OnClicked()
+    local updates, adds = #mm.hud_updates, mm.gui_adds
+    for _ = 1, 3 do qm_frame(env) end
+    eq("WN4 closed", qm_hotkey_open(), false)
+    check("WN4 neither frame drawn", not qm_shown(env, mm.GuiFrame) and not qm_shown(env, view.frame))
+    eq("WN4 the finder hidden", mm.GuiFrame.Visible, false)
+    eq("WN4 no longer updated or added", (#mm.hud_updates - updates) .. "/" .. (mm.gui_adds - adds), "0/0")
+    qm_press(env)
+    eq("WN4 the hotkey opens it again, on the Manifest", tostring(qm_hotkey_open()) .. "/" .. qm_tab_look(view, mm),
+        "true/manifest")
+    eq("WN4 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+-- A Sell world with an item finder tablet held, two knives sellable, the window open on the Manifest.
+local function wn_world()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sl_world(env)
+    W.sellable(W.P.knife, 0)
+    W.sellable(W.P.knife, 0)
+    local mm = qm_finder_tablet(env, W, W.tablet)
+    -- On the crew's sub, so its Item Finder tab is live (locate.is_tablet_finder_allowed).
+    W.tablet.Submarine = Submarine.MainSub
+    W.tablet.WorldPosition, W.captain.WorldPosition = { X = 0, Y = 0, }, { X = 0, Y = 0, }
+    qm_think(env)
+    return env, W, mm, sl_view(W)
+end
+
+-- Puts the tablet away and holds it again: a closed window is back.
+local function wn_rehold(env, W)
+    W.put_away(W.captain)
+    qm_frame(env)
+    W.hold(W.captain, W.tablet)
+    qm_frame(env)
+end
+
+-- What Escape left: "closed" or "open" (the held window), then the pause menu ("pause" when it opened or closed).
+local function wn_after(env, view, toggles)
+    local state = view.closed and "closed" or "open"
+    if env.pause_toggles ~= toggles then state = state .. "+pause" end
+    return state
+end
+
+run_test("WN5 Escape closes a held tablet's window on each tab, not the pause menu; the search box's first Escape only "
+    .. "lets it go; with the sale's yes/no box open Escape closes that box as No", function()
+    local env, W, mm, view = wn_world()
+    local t = env.pause_toggles
+    env.press_escape()
+    eq("WN5 Manifest: closed, no pause menu", wn_after(env, view, t), "closed")
+    eq("WN5 Manifest: the frame hidden", W.frame.Visible, false)
+    eq("WN5 the pause menu not open", GUI.PauseMenuOpen, false)
+    qm_frame(env)
+    eq("WN5 stays closed", W.frame.Visible, false)
+    wn_rehold(env, W)
+    eq("WN5 back on the next hold", W.frame.Visible, true)
+
+    view.tab_buttons.finder.OnClicked()
+    qm_frame(env)
+    eq("WN5 on the Item Finder", qm_tab_look(view, mm), "finder")
+    env.press_escape()
+    eq("WN5 Item Finder: closed, no pause menu", wn_after(env, view, t), "closed")
+    eq("WN5 Item Finder: neither frame shown", tostring(W.frame.Visible) .. "/" .. tostring(mm.GuiFrame.Visible), "false/false")
+    wn_rehold(env, W)
+
+    sl_open(env, view)
+    eq("WN5 on Sell", view.tab, "sell")
+    env.press_escape()
+    eq("WN5 Sell: closed, no pause menu", wn_after(env, view, t), "closed")
+    wn_rehold(env, W)
+
+    -- The search box has the keyboard: the first Escape lets it go (the game's), the next closes the window.
+    GUI.KeyboardDispatcher.Subscriber = view.search
+    local deselects = view.search.deselects
+    env.press_escape()
+    eq("WN5 typing: the box let go, the window open", wn_after(env, view, t) .. "/" .. tostring(GUI.KeyboardDispatcher.Subscriber == nil)
+        .. "/" .. (view.search.deselects - deselects), "open/true/1")
+    qm_frame(env)
+    env.press_escape()
+    eq("WN5 typing: the next Escape closes it", wn_after(env, view, t), "closed")
+    wn_rehold(env, W)
+
+    -- The sale's yes/no box open: Escape closes it as No (nothing sold, Confirm opens one again), the window stays.
+    sl_open(env, view)
+    sl_click(view, "divingknife", 0, "qm_sell_more")
+    sl_settle(env, view)
+    view.sell.confirm.OnClicked()
+    local box = env.message_boxes[#env.message_boxes]
+    local boxes = #env.message_boxes
+    env.press_escape()
+    eq("WN5 box: closed", box.Closed, true)
+    eq("WN5 box: the window open, on Sell, no pause menu", wn_after(env, view, t) .. "/" .. view.tab, "open/sell")
+    eq("WN5 box: nothing sold", #W.sales, 0)
+    qm_frame(env)
+    view.sell.confirm.OnClicked()
+    eq("WN5 box: Confirm opens one again", #env.message_boxes, boxes + 1)
+    env.press_escape()
+    eq("WN5 box again: closed, the window open", tostring(env.message_boxes[#env.message_boxes].Closed) .. "/"
+        .. wn_after(env, view, t), "true/open")
+    qm_frame(env)
+    env.press_escape()
+    eq("WN5 then the window closes", wn_after(env, view, t), "closed")
+    -- A box closed by the game: the next Escape closes the window.
+    wn_rehold(env, W)
+    sl_open(env, view)
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Close()
+    env.press_escape()
+    eq("WN5 a box the game closed: the window closes", wn_after(env, view, t), "closed")
+    eq("WN5 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("WN6 Escape closes the hotkey's window on each tab, not the pause menu", function()
+    local env, W, mm = wn_world()
+    W.put_away(W.captain)
+    qm_frame(env)
+    local t = env.pause_toggles
+    for _, tab in ipairs({ "manifest", "finder", "sell", }) do
+        qm_press(env)
+        qm_frame(env)
+        local view = Quartermaster.tablet.get_hotkey_view()
+        if tab ~= "manifest" then
+            view.tab_buttons[tab].OnClicked()
+            sl_settle(env, view)
+        end
+        qm_frame(env)
+        eq("WN6 " .. tab .. ": shown", tostring(qm_hotkey_open()) .. "/" .. view.tab, "true/" .. tab)
+        env.press_escape()
+        qm_frame(env)
+        eq("WN6 " .. tab .. ": closed by Escape", qm_hotkey_open(), false)
+        check("WN6 " .. tab .. ": nothing drawn", not qm_shown(env, view.frame) and not qm_shown(env, mm.GuiFrame))
+        eq("WN6 " .. tab .. ": no pause menu", env.pause_toggles .. "/" .. tostring(GUI.PauseMenuOpen), t .. "/false")
+    end
+    eq("WN6 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("WN7 Escape with the pause menu, the tab menu, the health window, the command interface or the campaign UI is "
+    .. "the game's; with no window open, or a pause menu toggle that is not Escape's, the pause menu as in the game", function()
+    local env, W, _, view = wn_world()
+    -- The pause menu open over the window: Escape closes the pause menu, the window stays.
+    GUI.PauseMenuOpen = true
+    local t = env.pause_toggles
+    env.press_escape()
+    eq("WN7 pause menu: closed, the window open", wn_after(env, view, t) .. "/" .. tostring(GUI.PauseMenuOpen), "open+pause/false")
+    for _, case in ipairs({ { "tab menu", "tab_menu_open", }, { "health window", "health_window_open", },
+        { "command interface", "command_interface_open", }, { "selected item's HUD", "item_hud_open", }, }) do
+        env[case[2]] = true
+        t = env.pause_toggles
+        env.press_escape()
+        eq("WN7 " .. case[1] .. ": the window open, no pause menu", wn_after(env, view, t), "open")
+        env[case[2]] = false
+        qm_frame(env)
+    end
+    eq("WN7 the tab menu closed by its Escape", env.tab_menu_open, false)
+    -- The campaign UI shown: Escape closes it (the window is hidden meanwhile, as the game hides item windows).
+    local campaign = Game.GameSession.Campaign
+    campaign.ShowCampaignUI = true
+    qm_frame(env)
+    t = env.pause_toggles
+    env.press_escape()
+    eq("WN7 campaign UI: closed by Escape, the window open, no pause menu", tostring(campaign.ShowCampaignUI) .. "/"
+        .. wn_after(env, view, t), "false/open")
+    -- The map forced open: the game opens the pause menu; the hidden window does not take the Escape.
+    campaign.ShowCampaignUI, campaign.ForceMapUI = true, true
+    qm_frame(env)
+    t = env.pause_toggles
+    env.press_escape()
+    eq("WN7 forced map: the pause menu, the window untouched", wn_after(env, view, t), "open+pause")
+    env.press_escape()
+    campaign.ShowCampaignUI, campaign.ForceMapUI = false, false
+    qm_frame(env)
+    -- A pause menu toggle with no Escape hit (focus lost, GameMain.cs:796): through, the window stays.
+    t = env.pause_toggles
+    GUI.TogglePauseMenu()
+    eq("WN7 focus lost: the pause menu, the window open", wn_after(env, view, t) .. "/" .. tostring(GUI.PauseMenuOpen),
+        "open+pause/true")
+    GUI.TogglePauseMenu()
+    -- No window open: the pause menu, as in the game.
+    W.put_away(W.captain)
+    qm_frame(env)
+    t = env.pause_toggles
+    env.press_escape()
+    eq("WN7 no window: the pause menu", env.pause_toggles - t .. "/" .. tostring(GUI.PauseMenuOpen), "1/true")
+    env.press_escape()
+    eq("WN7 no window: Escape closes it again", tostring(GUI.PauseMenuOpen), "false")
+    -- A window closed with its button: Escape opens the pause menu.
+    W.hold(W.captain, W.tablet)
+    qm_frame(env)
+    view.close_button.OnClicked()
+    qm_frame(env)
+    t = env.pause_toggles
+    env.press_escape()
+    eq("WN7 a closed window: the pause menu", env.pause_toggles - t, 1)
+    eq("WN7 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("WN8 the Escape patch: one, on the public TogglePauseMenu() (parameter types named), kept one through "
+    .. "cl_reloadlua; one that throws or cannot be added is logged once and leaves Escape as the game's", function()
+    local env, W = wn_world()
+    eq("WN8 one patch", env.count_escape_patches(), 1)
+    local params = env.patch_params[env.ESCAPE_PATCH_KEY .. "." .. Quartermaster.tablet.ESCAPE_PATCH_ID]
+    check("WN8 the parameterless overload named", type(params) == "table" and #params == 0)
+    env.load_mod()
+    eq("WN8 one after cl_reloadlua", env.count_escape_patches(), 1)
+    qm_think(env)
+    local view = sl_view(W)
+    -- The patch throws: logged once, the pause menu opens as in the game.
+    local key_hit = PlayerInput.KeyHit
+    PlayerInput.KeyHit = function() error("simulated KeyHit failure") end
+    local t = env.pause_toggles
+    env.press_escape()
+    eq("WN8 throws: the pause menu, the window open", wn_after(env, view, t), "open+pause")
+    env.press_escape()
+    eq("WN8 throws: logged once", qm_count_logs(env, "Escape", "simulated KeyHit failure"), 1)
+    PlayerInput.KeyHit = key_hit
+    -- The patch cannot be added: logged once, the tablet works, Escape is the game's.
+    local env2 = new_env({ multiplayer = false, fail_patch = "TogglePauseMenu", })
+    env2.load_mod()
+    eq("WN8 no patch: the tablet active", Quartermaster.tablet.is_active(), true)
+    eq("WN8 no patch: logged once", qm_count_logs(env2, "TogglePauseMenu", "simulated patch failure"), 1)
+    local W2 = qm_world(env2)
+    qm_think(env2)
+    local view2 = qm_tablet_view(W2)
+    t = env2.pause_toggles
+    env2.press_escape()
+    eq("WN8 no patch: the pause menu, the window open", wn_after(env2, view2, t), "open+pause")
+end)
+
+run_test("WN9 Escape in the settings menu opened from the pause menu is the game's: back to the pause menu, the window "
+    .. "behind it open; on the main menu or with the toggle prevented and no window, nothing", function()
+    local env, _, _, view = wn_world()
+    -- Focus lost: the pause menu over the window (GameMain.cs:796); its Settings button (GUI.cs:2487-2490, 2573).
+    GUI.TogglePauseMenu()
+    env.click_settings()
+    local t = env.pause_toggles
+    env.press_escape()
+    eq("WN9 settings: closed, the pause menu back, the window open", wn_after(env, view, t) .. "/"
+        .. tostring(GUI.SettingsMenuOpen) .. "/" .. tostring(GUI.PauseMenuOpen), "open+pause/false/true")
+    env.press_escape()
+    eq("WN9 then Escape closes the pause menu, the window open", wn_after(env, view, t) .. "/"
+        .. tostring(GUI.PauseMenuOpen), "open+pause/false")
+    t = env.pause_toggles
+    env.press_escape()
+    eq("WN9 then the window closes", wn_after(env, view, t), "closed")
+    -- The game's early return (GUI.cs:2443), mirrored: no window, no toggle.
+    qm_frame(env)
+    for _, case in ipairs({ "main menu", "toggle prevented", }) do
+        if case == "main menu" then env.main_menu = true else GUI.PreventPauseMenuToggle = true end
+        t = env.pause_toggles
+        env.press_escape()
+        eq("WN9 " .. case .. ": nothing", env.pause_toggles - t .. "/" .. tostring(GUI.PauseMenuOpen), "0/false")
+        env.main_menu, GUI.PreventPauseMenuToggle = false, false
+    end
+    eq("WN9 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("WN10 a window closed with its button, then Escape before the next frame: the pause menu, as with no window "
+    .. "(held tablet and hotkey)", function()
+    local env, W, _, view = wn_world()
+    view.close_button.OnClicked()
+    local t = env.pause_toggles
+    env.press_escape()
+    eq("WN10 held, closed: the pause menu", env.pause_toggles - t .. "/" .. tostring(GUI.PauseMenuOpen), "1/true")
+    env.press_escape()
+    W.put_away(W.captain)
+    qm_frame(env)
+    qm_press(env)
+    qm_frame(env)
+    local hview = Quartermaster.tablet.get_hotkey_view()
+    eq("WN10 the hotkey's window shown", qm_hotkey_open(), true)
+    hview.close_button.OnClicked()
+    eq("WN10 the hotkey's window closed", qm_hotkey_open(), false)
+    t = env.pause_toggles
+    env.press_escape()
+    eq("WN10 hotkey, closed: the pause menu", env.pause_toggles - t .. "/" .. tostring(GUI.PauseMenuOpen), "1/true")
+    eq("WN10 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+run_test("WN11 a frame whose tick fails before it knows the open windows leaves none for Escape: the pause menu, "
+    .. "the error logged", function()
+    local env, W, _, view = wn_world()
+    local captain = W.captain
+    Character.Controlled = setmetatable({}, { __index = function() error("simulated character failure") end, })
+    qm_frame(env)
+    eq("WN11 the failure logged", qm_count_logs(env, "tick", "simulated character failure"), 1)
+    local t = env.pause_toggles
+    env.press_escape()
+    eq("WN11 the pause menu, the window not closed by Escape", wn_after(env, view, t), "open+pause")
+    env.press_escape()
+    Character.Controlled = captain
+    qm_frame(env)
+    t = env.pause_toggles
+    env.press_escape()
+    eq("WN11 the next good frame: Escape closes the window again", wn_after(env, view, t), "closed")
 end)
 
 -- Summary -----------------------------------------------------------------------------------------

@@ -13,8 +13,8 @@
     allowuioverlap on both keeps the game from moving them apart (Item.cs:3156-3180). isusableoutsideplayersub lets the
     finder work while nobody holds the tablet (MiniMap.cs:168-187); tablet.lua and locate.lua keep it to the crew's own
     sub. The ItemComponent stays first, so tablets made before the MiniMap was added keep their window's state.
-    No battery. Art, both tinted: the handheld item finder's sprite in the hand, and the Logistics Systems talent's icon
-    (hands holding a crate) in inventory slots, so it is not taken for the item finder or a reactor display.
+    No battery. Art: the Handheld Itemfinder's sprite (assistant_talent_items.xml:80), tinted brass, in the hand and in
+    inventory slots (no InventoryIcon, so a slot draws the sprite in its spritecolor, Inventory.cs:2091-2103).
   -->
   <Item name="" identifier="quartermastertablet" category="Equipment" Tags="smallitem" cargocontaineridentifier="metalcrate" scale="0.5" impactsoundtag="impact_metal_light" spritecolor="214,178,96,255" inventoryiconcolor="214,178,96,255">
     <PreferredContainer primary="storagecab" />
@@ -27,7 +27,6 @@
       <RequiredItem identifier="handhelditemfinder" />
       <RequiredItem identifier="fpgacircuit" />
     </Fabricate>
-    <InventoryIcon texture="Content/UI/TalentsIcons1.png" sourcerect="0,512,128,128" origin="0.5,0.5" />
     <Sprite texture="Content/Items/JobGear/TalentGear.png" sourcerect="445,228,34,28" depth="0.55" origin="0.5,0.5" />
     <Body width="34" height="28" density="15" />
     <Holdable slots="Any,RightHand,LeftHand" holdangle="30" handle1="-10,0" msg="ItemMsgPickUpSelect" />

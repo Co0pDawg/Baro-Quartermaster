@@ -6,7 +6,8 @@
 -- the other. The hotkey (mod settings, on by default) opens the same window without holding the tablet, in a frame
 -- of the same style, while a tablet is aboard (or without one, as a setting allows); that tablet's finder is the
 -- window's. Each row ends with a Locate button that runs the game's Item Finder search for its item type
--- (locate.lua), on the window's own finder first. Each of these has a switch in the mod settings. Client-side only.
+-- (locate.lua), on the window's own finder first. Each of these has a switch in the mod settings. The window closes
+-- with the close button on either frame, or with Escape (on_escape). Client-side only.
 -- Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster table.
 --
 -- Frame budget: a scan pass reads at most ITEMS_PER_FRAME items per frame (manifest.step) and only while a window
@@ -69,10 +70,18 @@ M.SELL_MESSAGE_COLOR = { 117, 211, 86, 255, }
 M.TABLET_CHECK_INTERVAL = 1.0
 -- The no-tablet message's colour: GUIStyle.Red (GUIStyle.cs:273), passed as a Color (GUI.AddMessage, GUI.cs:2647).
 M.MESSAGE_COLOR = { 245, 105, 105, 255, }
--- The tab buttons on the finder's frame: their share of its size, top right (the finder's own mode buttons are at
--- its top left, its search bar at its bottom, MiniMap.cs:241-316), and their inset from the corner.
-M.FINDER_TABS_SIZE = { 0.55, 0.06, }
-M.FINDER_TABS_OFFSET = { 0.03, 0.035, }
+-- The tab buttons and the close button on the finder's frame, in one row: its share of the frame, top right (the
+-- finder's own mode buttons are at its top left, its search bar at its bottom, MiniMap.cs:241-316), and its inset from
+-- the corner. The row ends where the Manifest's header does, so its close button is in the Manifest's close button's
+-- place: inset by the Manifest root's margins ((1 - 0.92) / 2 and (1 - 0.9) / 2), as high as the header (0.08 of the
+-- root, stretched by 1 / 1.03 for the root's two 0.015 gaps, of 0.9 of the frame: 0.07).
+M.FINDER_TABS_SIZE = { 0.55, 0.07, }
+M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
+-- The close button's share of that row, beside three tabs of 0.32 and three gaps of 0.02: the row stretches by
+-- 1 / 1.225, so the button is 0.205 / 1.225 * 0.55 = 0.092 of the frame wide, as the Manifest's (0.1 of the header,
+-- which is 0.92 of the frame).
+M.FINDER_CLOSE_WIDTH = 0.205
+M.ESCAPE_PATCH_ID = "Quartermaster.tablet.escape"
 -- A frame's time when the think hook gives none (seconds).
 M.DEFAULT_DT = 1 / 60
 M.WINDOW_SIZE = { 0.4, 0.55, } -- the tablet's own GuiFrames (relativesize in Items/quartermastertablet.xml)
@@ -85,6 +94,8 @@ M.clock = os.clock
 
 local ROOT_TAG = "qm_root"
 local TABS_TAG = "qm_finder_tabs"
+-- A row's item icon, in the Manifest and on the Sell tab: its share of the row's width and height.
+local ROW_ICON_SIZE = { 0.07, 0.9, }
 local iter_clr = shared.iter_clr
 local make_raw_lstring = shared.make_raw_lstring
 local make_rich_string = shared.make_rich_string
@@ -96,6 +107,8 @@ local views = {} -- tablet item ID -> view (see build_view)
 local hotkey_view = nil -- the hotkey's window, built on its first open
 local hotkey_open = false
 local hotkey_shown = false -- the window patch added the hotkey window to this frame's GUI update list
+local NO_VIEWS = {} -- never changed: shown_views between a tick's start and its open windows, without garbage
+local shown_views = NO_VIEWS -- the windows the last tick found open (shown, counted for), for Escape
 local hotkey = nil -- { enabled = ISettingBase<bool>, key = ISettingControl } when the settings were found
 local switches = {} -- setting name -> ISettingBase<bool>, for the feature switches found (M.SWITCHES)
 local hotkey_tablet = nil -- the hotkey window's tablet, when one was found
@@ -134,7 +147,7 @@ local cart, cart_version = {}, 0
 local sell_alloc, sell_alloc_key = nil, nil
 local sell_categories = {} -- { [category flag] = item types of sell_result with it }
 local sell_where = nil -- the stores the last status check may sell to (step_sell_status)
-local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened for }), one at a time
+local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened for, close: No's }), one at a time
 
 -- Helpers ---------------------------------------------------------------------------------------------
 
@@ -636,9 +649,13 @@ local function add_tab_buttons(parent_rt, width, on_pick)
     return buttons
 end
 
--- The tab buttons on the finder's frame, top right. The finder's own CreateGUI clears its frame's children
--- (MiniMap.cs:223-225), again whenever the frame's size changes (MiniMap.cs:731-733), and a cleared child's Parent is
--- null (RectTransform.ClearChildren, RectTransform.cs:807-813): the kept group is then put back, one read a frame.
+local close_view
+
+-- The tab buttons on the finder's frame, top right, then the Manifest's close button (build_view): the same style, in
+-- the same place (M.FINDER_TABS_OFFSET), closing the window that shows this finder (f.view). The finder's own
+-- CreateGUI clears its frame's children (MiniMap.cs:223-225), again whenever the frame's size changes
+-- (MiniMap.cs:731-733), and a cleared child's Parent is null (RectTransform.ClearChildren, RectTransform.cs:807-813):
+-- the kept group, the close button in it, is then put back, one read a frame.
 local function ensure_finder_tabs(f)
     local group = f.group
     if group ~= nil then
@@ -655,6 +672,16 @@ local function ensure_finder_tabs(f)
     end)
     f.group = group
     f.buttons = add_tab_buttons(group.RectTransform, 0.32, function(tab) pick_tab(f.view, tab) end)
+    local close_button = GUI.Button(GUI.RectTransform(Vector2(M.FINDER_CLOSE_WIDTH, 1.0), group.RectTransform),
+        make_raw_lstring(""), GUI.Alignment.Center, "GUICancelButton")
+    close_button.UserData = "qm_close"
+    close_button.OnClicked = function()
+        try("close.OnClicked", function()
+            if f.view ~= nil then close_view(f.view) end
+        end)
+        return true
+    end
+    f.buttons.close = close_button
     group.Recalculate()
 end
 
@@ -695,7 +722,7 @@ local function update_finder(view, finder_on, ctl)
     end
 end
 
-local function close_view(view)
+close_view = function(view)
     pcall(function() view.search.Deselect() end)
     if view.tab == M.TAB_FINDER or view.tab == M.TAB_SELL then show_tab(view, M.TAB_MANIFEST) end
     if view.is_hotkey then
@@ -1087,7 +1114,8 @@ local function add_row(view, row, names, width, texts)
 
     if row.icon ~= nil then
         pcall(function()
-            local image = GUI.Image(GUI.RectTransform(Vector2(0.07, 0.9), layout.RectTransform), row.icon, true)
+            local image = GUI.Image(GUI.RectTransform(Vector2(ROW_ICON_SIZE[1], ROW_ICON_SIZE[2]), layout.RectTransform),
+                row.icon, true)
             image.CanBeFocused = false
         end)
     end
@@ -1382,13 +1410,16 @@ local function fill(template, count, money)
     return s
 end
 
--- An item type's name and categories for the Sell list (sell.new_read's describe).
+-- An item type's name, icon and categories for the Sell list (sell.new_read's describe). The icon is a Manifest row's
+-- (manifest.lua's prefab_display): the inventory icon, else the sprite; nil when it cannot be read, and the row then
+-- shows none.
 local function sell_describe(item, pid)
     local prefab = item.Prefab
     local name = shared.localized_value(prefab.Name)
     if name == "" then name = pid end
     local ok, categories = pcall(manifest.category_set, prefab.Category)
-    return { name = name, categories = ok and categories or {}, }
+    local ok_icon, icon = pcall(function() return prefab.InventoryIcon or prefab.Sprite end)
+    return { name = name, icon = ok_icon and icon or nil, categories = ok and categories or {}, }
 end
 
 -- A line's label: its gene variant's, else the quality's short name.
@@ -1569,6 +1600,8 @@ local function confirm_sale()
         if sell_box == pending then sell_box = nil end
         pcall(function() box.Close() end)
     end
+    -- No's, for Escape too (on_escape).
+    pending.close = close
     box_button(box, 1).OnClicked = function()
         close()
         try("sell.Yes", function()
@@ -1664,10 +1697,27 @@ local function sell_button(layout, width, label, user_data, on_click)
     return button
 end
 
--- An item type's row: its name, how many are sellable, and its own picker (less, more, all, none) for the item type
--- as a whole (set_row), its quantity the sum of its lines, and the total of its lines. Not a button: its buttons sit
--- in it, as on a line, lined up with the lines' columns.
-local function add_sell_head(sv, pid, texts)
+-- The item's icon at the start of its Sell row, the size of a Manifest row's (ROW_ICON_SIZE, scaled to fit). Returns
+-- false, leaving nothing in the row, when there is no icon or it cannot be shown.
+local function add_sell_icon(layout, sprite)
+    if sprite == nil then return false end
+    local rt = nil
+    local ok = pcall(function()
+        rt = GUI.RectTransform(Vector2(ROW_ICON_SIZE[1], ROW_ICON_SIZE[2]), layout.RectTransform)
+        local image = GUI.Image(rt, sprite, true)
+        image.CanBeFocused = false
+        image.UserData = "qm_sell_icon"
+    end)
+    if not ok and rt ~= nil then pcall(function() rt.Parent = nil end) end
+    return ok
+end
+
+-- An item type's row: its icon, its name, how many are sellable, and its own picker (less, more, all, none) for the
+-- item type as a whole (set_row), its quantity the sum of its lines, and the total of its lines. Not a button: its
+-- buttons sit in it, as on a line, lined up with the lines' columns. The icon's width comes out of the name's, so the
+-- row's widths still add up to its lines' (0.93, or 1.0 with the quick buttons) and the columns still line up; a row
+-- with no icon keeps that width empty.
+local function add_sell_head(sv, pid, icon, texts)
     local layout = GUI.LayoutGroup(GUI.RectTransform(Point(sv.width, row_height()), sv.list.Content.RectTransform), true,
         GUI.Anchor.CenterLeft)
     layout.RectTransform.Parent = nil
@@ -1675,7 +1725,9 @@ local function add_sell_head(sv, pid, texts)
     layout.CanBeFocused = false
     layout.UserData = "qm_sell_head:" .. pid
     local entry = { comp = layout, }
-    entry.name = sell_block(layout, sv.quick and 0.31 or 0.38, "qm_sell_name", GUI.Alignment.CenterLeft, GUI.Style.Font)
+    if not add_sell_icon(layout, icon) then sell_block(layout, ROW_ICON_SIZE[1], "qm_sell_no_icon") end
+    entry.name = sell_block(layout, (sv.quick and 0.31 or 0.38) - ROW_ICON_SIZE[1], "qm_sell_name", GUI.Alignment.CenterLeft,
+        GUI.Style.Font)
     entry.count = sell_block(layout, 0.16, "qm_sell_count", GUI.Alignment.CenterRight)
     local function row_now()
         local group = sell_result ~= nil and sell_result.by_pid[pid] or nil
@@ -1801,7 +1853,7 @@ local function walk_sell_group(sv, walk, group, texts, alloc)
     local head = sv.entries[head_key]
     if head == nil then
         if walk.built >= M.ROWS_PER_FRAME then return false end
-        head = add_sell_head(sv, group.pid, texts)
+        head = add_sell_head(sv, group.pid, group.icon, texts)
         sv.entries[head_key] = head
         walk.built = walk.built + 1
     end
@@ -2185,6 +2237,67 @@ local function check_hotkey_tablet(ctl, now)
     if needs_tablet and hotkey_tablet == nil then close_view(hotkey_view) end
 end
 
+-- Escape ----------------------------------------------------------------------------------------------
+-- Escape closes the window, in place of the pause menu. The game handles Escape in GameMain.Update (GameMain.cs:723-786):
+-- a text box with the keyboard is let go first (the search box: the next Escape closes the window), then the social
+-- overlay, some message boxes, the tab menu and plugins take it; past those an open pause menu is closed (:768-771),
+-- the campaign UI is closed (:775-778), and else GUI.TogglePauseMenu() opens the pause menu (:779-782) unless the
+-- selected item's HUD, the health window or the command interface is open. A Before patch on that one call (the public
+-- static TogglePauseMenu(), GUI.cs:2441; LuaPatcherService.Patch resolves static methods, LuaPatcherService.cs:546, and
+-- PreventExecution skips the original, :728-735) closes the window instead while one is shown: every other Escape stays
+-- the game's, and nothing depends on when the think hook runs. The other calls are let through: with the pause menu
+-- open (its buttons, GUI.cs:2480; round end, GameSession.cs:1599; GameMain.cs:770), with the settings menu open (Escape
+-- there goes back to the pause menu, GUI.cs:2447-2448; GUI.SettingsMenuOpen, GUI.cs:264, read as PauseMenuOpen is:
+-- the two menus TogglePauseMenu itself acts on; the wider GUI.InputBlockingMenuOpen would also hand the console's and
+-- the social overlay's Escape to the pause menu, where the window is to close), or with no Escape hit this frame
+-- (focus loss, GameMain.cs:796: PlayerInput.KeyHit is false while the game's window is inactive, PlayerInput.cs:79-88,
+-- 327-334). PlayerInput and Keys are LuaCs's statics (Lua/DefaultLib/LibClient.lua:36, 38).
+
+-- The windows shown, as the last tick found them (shown_views), less any closed since.
+local function escape_targets()
+    local out = {}
+    for _, view in ipairs(shown_views) do
+        if view.is_hotkey then
+            if hotkey_open and view == hotkey_view then out[#out + 1] = view end
+        elseif not view.closed then
+            out[#out + 1] = view
+        end
+    end
+    return out
+end
+
+-- GUI.TogglePauseMenu() about to run: an Escape with a window shown closes the sale's yes/no box as No when it is
+-- open, else the window, and the pause menu is not opened.
+local function on_escape(ptable)
+    local targets = escape_targets()
+    if #targets == 0 or GUI.PauseMenuOpen == true or GUI.SettingsMenuOpen == true
+        or PlayerInput.KeyHit(Keys.Escape) ~= true then
+        return
+    end
+    if sell_box ~= nil and box_open(sell_box.box) then
+        sell_box.close()
+    else
+        for _, view in ipairs(targets) do close_view(view) end
+    end
+    ptable.PreventExecution = true
+end
+
+-- The parameter types pick the public TogglePauseMenu() over its private (GUIButton, object) overload, which
+-- LuaPatcherService.PickOverload would choose by its parameter count (LuaPatcherService.cs:578-596). A failure is logged
+-- once and leaves Escape as the game's.
+local function add_escape_patch()
+    pcall(function()
+        Hook.RemovePatch(M.ESCAPE_PATCH_ID, "Barotrauma.GUI", "TogglePauseMenu", {}, Hook.HookMethodType.Before)
+    end)
+    local ok, err = pcall(function()
+        Hook.Patch(M.ESCAPE_PATCH_ID, "Barotrauma.GUI", "TogglePauseMenu", {}, function(_, ptable)
+            local ok_esc, err_esc = pcall(on_escape, ptable)
+            if not ok_esc then log_error_once("Escape", err_esc) end
+        end, Hook.HookMethodType.Before)
+    end)
+    if not ok then log_error_once("Hook.Patch(GUI.TogglePauseMenu)", err) end
+end
+
 -- Per frame -------------------------------------------------------------------------------------------
 
 -- The hotkey's window on the Item Finder tab runs its tablet's finder, which no one holds, as the game runs a held
@@ -2221,6 +2334,8 @@ end
 -- tab runs its tablet's finder as the game runs a held item's (run_hotkey_finder). The feature switches are read
 -- each frame a window is open; one that is off costs nothing more.
 local function tick(dt)
+    -- None for Escape until this frame knows its open windows: a tick that fails on the way leaves none.
+    shown_views = NO_VIEWS
     if not active then return end
     local held = held_tablets()
     local held_hidden = next(held) ~= nil and is_held_window_hidden()
@@ -2292,6 +2407,8 @@ local function tick(dt)
     if is_campaign_ui_open() then
         open = {}
     end
+    -- What Escape closes (on_escape).
+    shown_views = open
 
     if #open == 0 then
         -- Closed: no scanning. A pass in progress, finishing work included, is dropped, and so is a Sell read.
@@ -2507,6 +2624,7 @@ function M.install()
     hotkey_view = nil
     hotkey_open = false
     hotkey_shown = false
+    shown_views = {}
     hotkey_tablet = nil
     tablet_checked = nil
     finders = {}
@@ -2535,6 +2653,8 @@ function M.install()
     -- The Sell tab's types, statics and enums; a failure is logged once and greys the tab.
     sell.install(try)
     remove_window_patch()
+    -- Escape closes the window (on_escape); the patch runs only when the game is about to open the pause menu.
+    add_escape_patch()
     -- The crew walk reads GameSession.CrewManager. Registering a type twice is harmless, and the store may not
     -- have loaded; a failure here shows up later as one logged scan error.
     for _, type_name in ipairs({ "Barotrauma.GameSession", "Barotrauma.CrewManager", "Barotrauma.CampaignMode", }) do

@@ -33,6 +33,9 @@ local luacs_globals = {
     "SettingControl",
     "SettingRangeBase",
     "SettingList",
+    -- PlayerInput.KeyHit and Keys.Escape (LuaCs's Lua/DefaultLib/LibClient.lua): Escape closes the tablet's window.
+    "PlayerInput",
+    "Keys",
 }
 
 -- core.lua is pure logic and must not touch any game globals.
@@ -93,6 +96,8 @@ files["tests/run_tests.lua"] = {
         "SettingControl",
         "SettingRangeBase",
         "SettingList",
+        "PlayerInput",
+        "Keys",
         "print",
     },
 }
