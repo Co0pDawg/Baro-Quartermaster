@@ -44,6 +44,9 @@ M.ROWS_PER_FRAME = 25
 M.FINISH_PER_FRAME = 600
 -- Rows of the list one frame walks at most when bringing a window up to date.
 M.WALK_PER_FRAME = 100
+-- The Sell list's work one frame does at most (seconds of M.clock): building rows and lines and bringing their texts
+-- up to date stop once it has passed, after one row at least.
+M.SELL_FRAME_BUDGET = 0.003
 M.WINDOW_PATCH_ID = "Quartermaster.tablet.window"
 M.HOTKEY_ENABLED_SETTING = "HotkeyEnabled"
 M.HOTKEY_SETTING = "Hotkey"
@@ -148,6 +151,9 @@ local sell_read_failed = false -- the last read threw (sell_result is then nil):
 local sell_list_time = 0 -- the last list call's duration (seconds, sell.clock), for the wait before the next read
 local slow_list_said = false -- a slow list call was said in the console (once per load)
 local cart, cart_version = {}, 0
+-- The item types whose lines a click changed since the Sell list last started bringing its texts up to date: theirs
+-- first ({ list of pids, [pid] = true }).
+local sell_touched = {}
 local sell_alloc, sell_alloc_key = nil, nil
 local sell_categories = {} -- { [category flag] = item types of sell_result with it }
 local sell_where = nil -- the stores the last status check may sell to (step_sell_status)
@@ -1420,7 +1426,8 @@ end
 -- own sell lines' split), each with how many are sellable, the price each, the store that would buy, a quantity picker
 -- (less, more, all, none) and the line's total; a footer with the cart's total, Clear and Confirm. With QuickSell on
 -- each line also gets Sell 1 and Sell all. The list is built and brought up to date as the Manifest's is: rows built
--- once and kept, at most ROWS_PER_FRAME built and WALK_PER_FRAME item types walked a frame, only changed texts written.
+-- once and kept, at most ROWS_PER_FRAME built and WALK_PER_FRAME item types walked a frame and SELL_FRAME_BUDGET of
+-- work done, only changed texts written; a cart change only brings texts up to date, the item types clicked first.
 
 local function format_money(amount)
     local ok, value = pcall(function() return shared.localized_value(TextManager.FormatCurrency(amount)) end)
@@ -1460,14 +1467,21 @@ end
 -- changed.
 local function current_alloc()
     if sell_result == nil then return nil end
-    local key = sell_version .. ":" .. cart_version
-    if sell_alloc_key ~= key then
+    if sell_alloc_key == nil or sell_alloc_key[1] ~= sell_version or sell_alloc_key[2] ~= cart_version then
         local counts = {}
         for pid, group in pairs(sell_result.by_pid) do counts[pid] = group.count_by_variant end
         sell_alloc = sell.allocate(sell.clamp_lines(sell_result.order, cart, counts), sell.alloc_stores(sell_result))
-        sell_alloc_key = key
+        sell_alloc_key = { sell_version, cart_version, }
     end
     return sell_alloc
+end
+
+-- An item type a click changed: its row and lines are brought up to date first.
+local function touch(pid)
+    if pid ~= nil and not sell_touched[pid] then
+        sell_touched[pid] = true
+        sell_touched[#sell_touched + 1] = pid
+    end
 end
 
 -- The best price for an item type among the stores that can pay for a copy, and that store's name; priced: some store
@@ -1501,6 +1515,7 @@ local function set_cart(key, qty)
     if cart[key] ~= qty then
         cart[key] = qty
         cart_version = cart_version + 1
+        touch(line.pid)
     end
 end
 
@@ -1529,7 +1544,10 @@ local function set_row(pid, qty)
             changed = true
         end
     end
-    if changed then cart_version = cart_version + 1 end
+    if changed then
+        cart_version = cart_version + 1
+        touch(pid)
+    end
 end
 
 -- A new read's lines may hold fewer copies: the cart is cut to them, and lines gone are dropped.
@@ -1622,7 +1640,8 @@ end
 -- Whether the yes/no box is provably still open: not Closed (GUIMessageBox.cs:89) and still in the game's list of
 -- boxes (GUIMessageBox.MessageBoxes, :23, reached as GUI.MessageBox.MessageBoxes through LuaCs's GUI.MessageBox
 -- static, DefaultLib/LibClient.lua:57). GUIMessageBox.CloseAll only clears that list and leaves Closed false
--- (:734-736), so a box it closed is not open; one that cannot be read is not provably open either.
+-- (:734-736), so a box it closed is not open; one that cannot be read is not provably open either. Returns whether
+-- it is open, and whether that could be read.
 local function box_open(box)
     local ok, open = pcall(function()
         if box.Closed == true then return false end
@@ -1631,18 +1650,24 @@ local function box_open(box)
         end
         return false
     end)
-    return ok and open == true
+    return ok and open == true, ok
 end
 
 -- Confirm: the game's yes/no box (as the store's Sell, Store.cs:2580-2592), naming the count and the total, one open
 -- at a time. Yes sells the cart it was opened for; a cart changed since only closes the box and says so.
 local function confirm_sale()
     if sell_box ~= nil then
-        if box_open(sell_box.box) then return end
+        local open, readable = box_open(sell_box.box)
+        if open then return end
         -- Not provably open: closed (Close removes it from the list, GUIMessageBox.cs:710-724) before a new one opens,
-        -- so there are never two.
+        -- so there are never two. One that could not be read and will not close may still be on screen: no second
+        -- box then (said once in the console).
         local stale = sell_box.box
-        pcall(function() stale.Close() end)
+        local closed = pcall(function() stale.Close() end)
+        if not closed and not readable then
+            log_error_once("sell.Confirm", "the open yes/no box could not be read or closed; no second box is opened")
+            return
+        end
     end
     sell_box = nil
     local alloc = current_alloc()
@@ -1733,8 +1758,8 @@ build_sell_panel = function(view)
     footer.Recalculate()
     panel.Recalculate()
     view.sell = { panel = panel, list = list, cart_block = cart_block, clear = clear, confirm = confirm, entries = {},
-        placeholders = {}, layout = nil, layout_full = false, width = nil, quick = nil, walk = nil, dirty = false,
-        rendered = nil, footer_key = nil, }
+        placeholders = {}, layout = nil, layout_full = false, width = nil, quick = nil, walk = nil, refresh = nil,
+        need_walk = false, dirty = false, }
 end
 
 local function sell_block(layout, width, user_data, align, font)
@@ -1842,15 +1867,23 @@ local function add_sell_line(sv, line, texts)
     return entry
 end
 
--- A row's texts and buttons: its quantity the sum of its lines, its total theirs (alloc).
+-- A row's texts and buttons: its quantity the sum of its lines, its total theirs (alloc). Nothing is formatted or
+-- written when the read, the texts, the quantity and the total are the ones it last showed.
 local function update_sell_head(entry, group, texts, alloc)
-    set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
-    set_text(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
     local qty, money = row_qty(group), 0
     for _, line in ipairs(group.variants) do
         local share = alloc ~= nil and alloc.lines[line.key] or nil
-        for _, part in ipairs(share ~= nil and share.parts or {}) do money = money + part.qty * part.price end
+        if share ~= nil then
+            local parts = share.parts
+            for i = 1, #parts do money = money + parts[i].qty * parts[i].price end
+        end
     end
+    if entry.shown_version == sell_version and entry.shown_texts == texts and entry.shown_qty == qty
+        and entry.shown_money == money then
+        return
+    end
+    set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
+    set_text(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
     local _, _, priced = best_store(group.pid)
     set_text(entry, "qty_text", entry.qty, tostring(qty))
     set_text(entry, "total_text", entry.total, format_money(money))
@@ -1858,21 +1891,42 @@ local function update_sell_head(entry, group, texts, alloc)
     set_enabled(entry, "none_on", entry.none, qty > 0)
     set_enabled(entry, "more_on", entry.more, priced and qty < group.total)
     set_enabled(entry, "all_on", entry.all, priced and qty < group.total)
+    entry.shown_version, entry.shown_texts, entry.shown_qty, entry.shown_money = sell_version, texts, qty, money
 end
 
--- A line's texts and buttons for the cart and its allocation over the stores (alloc).
+-- Whether two shares of a line (alloc.lines[key], or nil) give it the same texts: the same quantity, left out and
+-- parts (store, quantity, price). allocate's shares are never changed once made.
+local function same_share(a, b)
+    if a == b then return true end
+    if a == nil or b == nil or a.qty ~= b.qty or a.short ~= b.short then return false end
+    local pa, pb = a.parts, b.parts
+    local n = #pa
+    if n ~= #pb then return false end
+    for i = 1, n do
+        local x, y = pa[i], pb[i]
+        if x.store ~= y.store or x.qty ~= y.qty or x.price ~= y.price then return false end
+    end
+    return true
+end
+
+-- A line's texts and buttons for the cart and its allocation over the stores (alloc). Nothing is formatted or written
+-- when the read, the texts, the line's quantity in the cart and its share are the ones it last showed.
 local function update_sell_line(entry, line, texts, alloc)
     local qty = cart[line.key] or 0
+    local share = alloc ~= nil and alloc.lines[line.key] or nil
+    if entry.shown_version == sell_version and entry.shown_texts == texts and entry.shown_qty == qty
+        and same_share(entry.shown_share, share) then
+        return
+    end
     set_fit(entry, "label_text", entry.label, entry.label_fit, variant_label(line))
     set_text(entry, "avail_text", entry.avail, tostring(line.count))
-    local share = alloc ~= nil and alloc.lines[line.key] or nil
     local price, store_text
     local total = 0
     local priced = true
     if share ~= nil and share.qty > 0 then
         local names = {}
-        for _, part in ipairs(share.parts) do
-            names[#names + 1] = store_name(part.store)
+        for i, part in ipairs(share.parts) do
+            names[i] = store_name(part.store)
             total = total + part.qty * part.price
         end
         price = share.parts[1].price
@@ -1903,113 +1957,201 @@ local function update_sell_line(entry, line, texts, alloc)
         set_enabled(entry, "one_on", entry.one, price ~= nil)
         set_enabled(entry, "every_on", entry.every, price ~= nil)
     end
+    entry.shown_version, entry.shown_texts, entry.shown_qty, entry.shown_share = sell_version, texts, qty, share
 end
 
--- Walks one item type for sell_render: builds its row and lines (within the frame's build budget, else false and it is
--- walked again next frame) and brings them up to date.
-local function walk_sell_group(sv, walk, group, texts, alloc)
+-- While the Sell list shows no rows yet, the rows its walk has placed so far (walk.placed, walk.n), shown as they
+-- come: the list is cleared once when the walk first shows some, and after that only the rows new since the last
+-- frame are added (walk.applied), so a long first walk is not laid out again every frame.
+local function append_layout(sv, walk)
+    local list = sv.list
+    local scroll = list.BarScroll
+    if walk.applied == nil then
+        sv.layout = nil
+        list.Content.ClearChildren()
+        walk.applied = 0
+    end
+    local content_rt = list.Content.RectTransform
+    for i = walk.applied + 1, walk.n do
+        walk.placed[i].RectTransform.Parent = content_rt
+        walk.applied = i
+    end
+    list.RecalculateChildren()
+    list.UpdateScrollBarSize()
+    list.BarScroll = scroll
+end
+
+-- Whether the frame may build one more row or line: the first of the frame always, then while fewer than
+-- ROWS_PER_FRAME are built and the frame's budget (deadline, on M.clock) has not passed.
+local function may_build(walk, deadline)
+    return walk.built == 0 or (walk.built < M.ROWS_PER_FRAME and M.clock() < deadline)
+end
+
+-- Walks one item type for sell_render: builds its row and lines (within the frame's build budget, may_build, else
+-- false and it is walked again next frame) and brings them up to date.
+local function walk_sell_group(sv, walk, group, texts, alloc, deadline)
     local head_key = "h\1" .. group.pid
     local head = sv.entries[head_key]
     if head == nil then
-        if walk.built >= M.ROWS_PER_FRAME then return false end
+        if not may_build(walk, deadline) then return false end
         head = add_sell_head(sv, group.pid, group.icon, texts)
         sv.entries[head_key] = head
         walk.built = walk.built + 1
     end
     for _, line in ipairs(group.variants) do
         if sv.entries[line.key] == nil then
-            if walk.built >= M.ROWS_PER_FRAME then return false end
+            if not may_build(walk, deadline) then return false end
             sv.entries[line.key] = add_sell_line(sv, line, texts)
             walk.built = walk.built + 1
         end
     end
     update_sell_head(head, group, texts, alloc)
-    walk.placed[#walk.placed + 1] = head.comp
-    walk.keys[#walk.keys + 1] = head_key
+    local n = walk.n + 1
+    walk.placed[n], walk.keys[n] = head.comp, head_key
     for _, line in ipairs(group.variants) do
         local entry = sv.entries[line.key]
         update_sell_line(entry, line, texts, alloc)
-        walk.placed[#walk.placed + 1] = entry.comp
-        walk.keys[#walk.keys + 1] = line.key
+        n = n + 1
+        walk.placed[n], walk.keys[n] = entry.comp, line.key
+    end
+    walk.n = n
+    return true
+end
+
+-- Brings an item type's row and lines already built up to date with the cart (none is built or placed).
+local function refresh_sell_group(sv, group, texts, alloc)
+    local head = sv.entries["h\1" .. group.pid]
+    if head ~= nil then update_sell_head(head, group, texts, alloc) end
+    for _, line in ipairs(group.variants) do
+        local entry = sv.entries[line.key]
+        if entry ~= nil then update_sell_line(entry, line, texts, alloc) end
+    end
+end
+
+-- One frame of bringing the rows' texts up to date after the cart changed (sv.refresh: { touched (pids, clicked
+-- first), ti, next, done = { [pid] = true } }): the item types a click changed first, then every other in the list's
+-- order, until the frame's budget (deadline) has passed, after one item type at least. Returns whether it is done.
+local function step_sell_refresh(sv, texts, alloc, deadline)
+    local r = sv.refresh
+    local groups = sell_result ~= nil and sell_result.groups or {}
+    local by_pid = sell_result ~= nil and sell_result.by_pid or {}
+    local did = false
+    while r.ti <= #r.touched do
+        if did and M.clock() >= deadline then return false end
+        local pid = r.touched[r.ti]
+        r.ti = r.ti + 1
+        local group = by_pid[pid]
+        if group ~= nil and not r.done[pid] then
+            r.done[pid] = true
+            refresh_sell_group(sv, group, texts, alloc)
+            did = true
+        end
+    end
+    while r.next <= #groups do
+        if did and M.clock() >= deadline then return false end
+        local group = groups[r.next]
+        r.next = r.next + 1
+        if not r.done[group.pid] then
+            refresh_sell_group(sv, group, texts, alloc)
+            did = true
+        end
     end
     return true
 end
 
 -- Brings the Sell list up to date with the last read, the cart, the search text and the category, as render does for
--- the Manifest; and the footer with the cart's count and total.
+-- the Manifest; and the footer with the cart's count and total. The footer is brought up to date in the first frame
+-- after a change. A new read, search or category starts a walk over the list that builds and places the rows; a cart
+-- change alone keeps the list as placed and only brings the texts up to date (step_sell_refresh), the item types
+-- clicked first. Both are spread over frames by the frame's budget (M.SELL_FRAME_BUDGET of M.clock, one row or item
+-- type at least), and view.sell.dirty stays true until both are done.
 local function sell_render(view, quick)
     local sv = view.sell
     local texts = get_texts()
+    local deadline = M.clock() + M.SELL_FRAME_BUDGET
     local width = sv.list.Content.Rect.Width
     if width <= 0 then width = math.floor(view.frame.Rect.Width * 0.8) end
     if sv.width ~= width or sv.quick ~= quick then
         -- Sized in pixels, and the quick buttons are columns of the lines: built again.
         sv.width, sv.quick = width, quick
         sv.entries, sv.placeholders, sv.note = {}, {}, nil
-        sv.layout, sv.layout_full, sv.walk, sv.rendered = nil, false, nil, nil
+        sv.layout, sv.layout_full, sv.walk, sv.refresh, sv.shown_version = nil, false, nil, nil, nil
     end
     local alloc = current_alloc()
-    local footer_key = sell_version .. ":" .. cart_version
-    if sv.footer_key ~= footer_key then
+    if sv.footer_version ~= sell_version or sv.footer_cart ~= cart_version then
         local count, money = alloc ~= nil and alloc.count or 0, alloc ~= nil and alloc.total or 0
         set_text(sv, "cart_text", sv.cart_block, fill(texts.sell_cart, count, format_money(money)))
         set_enabled(sv, "confirm_on", sv.confirm, count > 0)
         set_enabled(sv, "clear_on", sv.clear, next(cart) ~= nil)
-        sv.footer_key = footer_key
+        sv.footer_version, sv.footer_cart = sell_version, cart_version
     end
-    local rendered = table.concat({ sell_version, cart_version, view.query, tostring(view.category), }, "\1")
-    if sv.rendered ~= rendered then
-        sv.walk = nil
-        sv.rendered = rendered
+    if sv.shown_version ~= sell_version or sv.shown_query ~= view.query or sv.shown_category ~= view.category then
+        sv.shown_version, sv.shown_query, sv.shown_category, sv.shown_cart = sell_version, view.query, view.category,
+            cart_version
+        sv.walk, sv.refresh, sv.need_walk = nil, nil, true
+        sell_touched = {}
+    elseif sv.shown_cart ~= cart_version then
+        sv.shown_cart = cart_version
+        sv.refresh = { touched = sell_touched, ti = 1, next = 1, done = {}, }
+        sell_touched = {}
+        sv.dirty = true
     elseif not sv.dirty then
         return
     end
+    if sv.refresh ~= nil and step_sell_refresh(sv, texts, alloc, deadline) then sv.refresh = nil end
     local walk = sv.walk
-    if walk == nil then
-        walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), cat = view.category, }
+    if walk == nil and sv.need_walk then
+        walk = { next = 1, shown = 0, placed = {}, keys = {}, n = 0, q = manifest.query_key(view.query),
+            cat = view.category, }
         sv.walk = walk
         sv.dirty = true
         update_category_buttons(view)
     end
-    walk.built = 0
-    local groups = sell_result ~= nil and sell_result.groups or {}
-    local walked = 0
-    while walk.next <= #groups do
-        if walked >= M.WALK_PER_FRAME then break end
-        walked = walked + 1
-        local group = groups[walk.next]
-        if manifest.matches_key(group, walk.q) and manifest.matches_category(group, walk.cat) then
-            if not walk_sell_group(sv, walk, group, texts, alloc) then break end
-            walk.shown = walk.shown + 1
+    if walk ~= nil then
+        walk.built = 0
+        local groups = sell_result ~= nil and sell_result.groups or {}
+        local walked = 0
+        while walk.next <= #groups do
+            if walked >= M.WALK_PER_FRAME then break end
+            if walked > 0 and M.clock() >= deadline then break end
+            walked = walked + 1
+            local group = groups[walk.next]
+            if manifest.matches_key(group, walk.q) and manifest.matches_category(group, walk.cat) then
+                if not walk_sell_group(sv, walk, group, texts, alloc, deadline) then break end
+                walk.shown = walk.shown + 1
+            end
+            walk.next = walk.next + 1
         end
-        walk.next = walk.next + 1
-    end
-    if walk.next <= #groups then
-        if not sv.layout_full and #walk.placed > 0 then
-            apply_layout(sv, walk.placed, table.concat(walk.keys, "\n"))
+        if walk.next <= #groups then
+            if not sv.layout_full and walk.n > (walk.applied or 0) then append_layout(sv, walk) end
+            sv.dirty = true
+            return
         end
-        return
-    end
-    local placed, keys = walk.placed, walk.keys
-    -- Items that could not be read: the note above the rows, and never "nothing can be sold".
-    local skipped = sell_result ~= nil and sell_result.skipped or 0
-    if skipped > 0 then
-        table.insert(placed, 1, partial_note(sv, skipped, width))
-        table.insert(keys, 1, "\3qm_partial")
-    end
-    if walk.shown == 0 and skipped == 0 then
-        local tag, message = "qm_sell_empty", texts.sell_empty
-        if sell_result == nil then
-            tag, message = "qm_sell_reading", texts.sell_reading
-            if sell_read_failed then tag, message = "qm_sell_read_failed", texts.sell_read_failed end
+        local placed, keys = walk.placed, walk.keys
+        -- Items that could not be read: the note above the rows, and never "nothing can be sold".
+        local skipped = sell_result ~= nil and sell_result.skipped or 0
+        if skipped > 0 then
+            table.insert(placed, 1, partial_note(sv, skipped, width))
+            table.insert(keys, 1, "\3qm_partial")
+        elseif walk.applied ~= nil and walk.shown > 0 then
+            -- The rows shown as they came (append_layout) are the list: only the last frame's added, no new layout.
+            append_layout(sv, walk)
+            sv.layout = table.concat(keys, "\n")
         end
-        placed[#placed + 1] = placeholder(sv, tag, message, width)
-        keys[#keys + 1] = "\2" .. tag
+        if walk.shown == 0 and skipped == 0 then
+            local tag, message = "qm_sell_empty", texts.sell_empty
+            if sell_result == nil then
+                tag, message = "qm_sell_reading", texts.sell_reading
+                if sell_read_failed then tag, message = "qm_sell_read_failed", texts.sell_read_failed end
+            end
+            placed[#placed + 1] = placeholder(sv, tag, message, width)
+            keys[#keys + 1] = "\2" .. tag
+        end
+        apply_layout(sv, placed, table.concat(keys, "\n"))
+        sv.layout_full = walk.shown > 0
+        sv.walk, sv.need_walk = nil, false
     end
-    apply_layout(sv, placed, table.concat(keys, "\n"))
-    sv.layout_full = walk.shown > 0
-    sv.walk = nil
-    sv.dirty = false
+    sv.dirty = sv.walk ~= nil or sv.refresh ~= nil
 end
 
 -- Whether two reads' results show the same: the same lines (keys, labels, counts) in the same order, the same stores

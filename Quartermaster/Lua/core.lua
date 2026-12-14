@@ -308,11 +308,12 @@ function M.filter_recently_sold(records, active_recent)
     if active_recent == nil or next(active_recent) == nil then
         return records
     end
-    local out = {}
+    local out, n = {}, 0
     for _, rec in ipairs(records) do
         local id = rec.id
         if id == nil or id == 0 or not active_recent[id] then
-            out[#out + 1] = rec
+            n = n + 1
+            out[n] = rec
         end
     end
     return out
@@ -491,11 +492,14 @@ end
 --   reordered_items: array of rec.item (chosen items first for each sold prefab, lowest condition
 --     first within each quality, followed by all remaining items)
 --   chosen_by_prefab: map { [prefab_id] = { rec, ... } } of chosen candidates in pick order (for S2)
+-- Every list is filled with its own counter: on MoonSharp, t[#t + 1] = x costs about 10 us or more a call once t
+-- grows (measured on the game's MoonSharp.Interpreter.dll), against well under 1 us with a counter.
 function M.order_items_for_sale(items, target_quantities, choices_for_tab_store)
     local seen_ids = {}
     local grouped_sold = {}
-    local sold_order = {}
-    local other_items = {}
+    local grouped_n = {}
+    local sold_order, n_sold_order = {}, 0
+    local other_items, n_other = {}, 0
 
     for _, rec in ipairs(items or {}) do
         local id = rec.id
@@ -511,16 +515,21 @@ function M.order_items_for_sale(items, target_quantities, choices_for_tab_store)
                 if bucket == nil then
                     bucket = {}
                     grouped_sold[pid] = bucket
-                    sold_order[#sold_order + 1] = pid
+                    grouped_n[pid] = 0
+                    n_sold_order = n_sold_order + 1
+                    sold_order[n_sold_order] = pid
                 end
-                bucket[#bucket + 1] = rec
+                local k = grouped_n[pid] + 1
+                grouped_n[pid] = k
+                bucket[k] = rec
             else
-                other_items[#other_items + 1] = rec.item
+                n_other = n_other + 1
+                other_items[n_other] = rec.item
             end
         end
     end
 
-    local reordered = {}
+    local reordered, n_reordered = {}, 0
     local chosen_by_prefab = {}
 
     for _, pid in ipairs(sold_order) do
@@ -534,8 +543,9 @@ function M.order_items_for_sale(items, target_quantities, choices_for_tab_store)
                 list = {}
                 by_q[q] = list
             end
-            list[#list + 1] = rec
-            count_by_q[q] = (count_by_q[q] or 0) + 1
+            local k = (count_by_q[q] or 0) + 1
+            list[k] = rec
+            count_by_q[q] = k
         end
 
         local qualities = M.sorted_qualities(count_by_q)
@@ -543,35 +553,40 @@ function M.order_items_for_sale(items, target_quantities, choices_for_tab_store)
             table.sort(by_q[q], compare_condition_asc)
         end
 
-        local target_qty = math.min(target_quantities[pid] or 0, #records)
+        local target_qty = math.min(target_quantities[pid] or 0, grouped_n[pid])
         local prev_choice = choices_for_tab_store and choices_for_tab_store[pid] or nil
         local choice = M.reconcile_choice(count_by_q, prev_choice, target_qty) or {}
 
-        local chosen_list = {}
-        local rest_list = {}
+        local chosen_list, n_chosen = {}, 0
+        local rest_list, n_rest = {}, 0
         for _, q in ipairs(qualities) do
             local want = choice[q] or 0
             local list = by_q[q]
             for i, rec in ipairs(list) do
                 if i <= want then
-                    chosen_list[#chosen_list + 1] = rec
+                    n_chosen = n_chosen + 1
+                    chosen_list[n_chosen] = rec
                 else
-                    rest_list[#rest_list + 1] = rec
+                    n_rest = n_rest + 1
+                    rest_list[n_rest] = rec
                 end
             end
         end
 
         chosen_by_prefab[pid] = chosen_list
         for _, rec in ipairs(chosen_list) do
-            reordered[#reordered + 1] = rec.item
+            n_reordered = n_reordered + 1
+            reordered[n_reordered] = rec.item
         end
         for _, rec in ipairs(rest_list) do
-            reordered[#reordered + 1] = rec.item
+            n_reordered = n_reordered + 1
+            reordered[n_reordered] = rec.item
         end
     end
 
     for _, item in ipairs(other_items) do
-        reordered[#reordered + 1] = item
+        n_reordered = n_reordered + 1
+        reordered[n_reordered] = item
     end
 
     return reordered, chosen_by_prefab

@@ -68,52 +68,81 @@ end
 -- bigger than that store's cash is split, best price first (equal prices: the store listed first); what no store can
 -- afford is left out. Returns { by_store = { [store id] = { { key, pid, qty, price }, ... } }, store_order (the ids
 -- that got something, in the stores' order), lines = { [key] = { qty (allocated), short (left out), parts = { {
--- store, qty, price } } } }, total (money), count (items) }.
+-- store, qty, price } } } }, total (money), count (items) }. It runs on every cart change, over every line in the
+-- cart, so it is kept lean for MoonSharp (about 1 us an operation there): an item type's stores in price order are
+-- worked out once per call, loops are numeric, and lists are filled with counters (t[#t + 1] = x is slow there once t
+-- grows).
 function M.allocate(lines, stores)
+    local floor, max = math.floor, math.max
+    local n_stores = #stores
     local cash = {}
-    for i, s in ipairs(stores) do cash[i] = math.max(0, math.floor(tonumber(s.balance) or 0)) end
-    local out = { by_store = {}, store_order = {}, lines = {}, total = 0, count = 0, }
-    local used = {}
-    for _, line in ipairs(lines) do
-        local want = math.max(0, math.floor(tonumber(line.qty) or 0))
-        local result = { qty = 0, short = 0, parts = {}, }
-        out.lines[line.key] = result
-        local candidates = {}
-        for i, s in ipairs(stores) do
-            local price = s.prices ~= nil and s.prices[line.pid] or nil
-            if type(price) == "number" and price > 0 then
-                candidates[#candidates + 1] = { index = i, price = price, }
+    for i = 1, n_stores do cash[i] = max(0, floor(tonumber(stores[i].balance) or 0)) end
+    local by_store, by_store_n, out_lines, used = {}, {}, {}, {}
+    local out = { by_store = by_store, store_order = {}, lines = out_lines, total = 0, count = 0, }
+    local candidates_of = {}
+    local total, count = 0, 0
+    for li = 1, #lines do
+        local line = lines[li]
+        local pid, key = line.pid, line.key
+        local candidates = candidates_of[pid]
+        if candidates == nil then
+            -- The stores buying the item, best price first; equal prices: the store listed first.
+            candidates = {}
+            local n = 0
+            for i = 1, n_stores do
+                local prices = stores[i].prices
+                local price = prices ~= nil and prices[pid] or nil
+                if type(price) == "number" and price > 0 then
+                    local j = n
+                    while j > 0 and candidates[j].price < price do
+                        candidates[j + 1] = candidates[j]
+                        j = j - 1
+                    end
+                    candidates[j + 1] = { index = i, price = price, }
+                    n = n + 1
+                end
             end
+            candidates_of[pid] = candidates
         end
-        table.sort(candidates, function(a, b)
-            if a.price ~= b.price then return a.price > b.price end
-            return a.index < b.index
-        end)
-        local remaining = want
-        for _, c in ipairs(candidates) do
+        local remaining = max(0, floor(tonumber(line.qty) or 0))
+        local parts, n_parts, got = {}, 0, 0
+        for ci = 1, #candidates do
             if remaining <= 0 then break end
-            local take = math.min(remaining, math.floor(cash[c.index] / c.price))
+            local c = candidates[ci]
+            local idx, price = c.index, c.price
+            local take = floor(cash[idx] / price)
+            if take > remaining then take = remaining end
             if take > 0 then
-                local s = stores[c.index]
-                cash[c.index] = cash[c.index] - take * c.price
+                cash[idx] = cash[idx] - take * price
                 remaining = remaining - take
-                local list = out.by_store[s.id]
+                local sid = stores[idx].id
+                local list = by_store[sid]
+                local k = 1
                 if list == nil then
                     list = {}
-                    out.by_store[s.id] = list
+                    by_store[sid] = list
+                else
+                    k = by_store_n[sid] + 1
                 end
-                list[#list + 1] = { key = line.key, pid = line.pid, qty = take, price = c.price, }
-                used[c.index] = true
-                result.parts[#result.parts + 1] = { store = s.id, qty = take, price = c.price, }
-                result.qty = result.qty + take
-                out.total = out.total + take * c.price
-                out.count = out.count + take
+                by_store_n[sid] = k
+                list[k] = { key = key, pid = pid, qty = take, price = price, }
+                used[idx] = true
+                n_parts = n_parts + 1
+                parts[n_parts] = { store = sid, qty = take, price = price, }
+                got = got + take
+                total = total + take * price
+                count = count + take
             end
         end
-        result.short = remaining
+        out_lines[key] = { qty = got, short = remaining, parts = parts, }
     end
-    for i, s in ipairs(stores) do
-        if used[i] then out.store_order[#out.store_order + 1] = s.id end
+    out.total, out.count = total, count
+    local n_order = 0
+    for i = 1, n_stores do
+        if used[i] then
+            n_order = n_order + 1
+            out.store_order[n_order] = stores[i].id
+        end
     end
     return out
 end
@@ -122,7 +151,7 @@ end
 -- n } }) and to the cart's own quantity: never more than either. order: array of { key, pid, variant }; cart: { [key]
 -- = qty }. Lines left at 0 are dropped.
 function M.clamp_lines(order, cart, counts)
-    local out = {}
+    local out, n = {}, 0
     for _, line in ipairs(order) do
         local want = cart[line.key]
         if type(want) == "number" and want > 0 then
@@ -130,7 +159,8 @@ function M.clamp_lines(order, cart, counts)
             local have = by_variant ~= nil and by_variant[line.variant] or 0
             local qty = math.min(math.floor(want), have)
             if qty > 0 then
-                out[#out + 1] = { key = line.key, pid = line.pid, variant = line.variant, qty = qty, }
+                n = n + 1
+                out[n] = { key = line.key, pid = line.pid, variant = line.variant, qty = qty, }
             end
         end
     end
@@ -299,22 +329,22 @@ local function remote_allowed()
 end
 
 -- Whether the crew's sub (Submarine.MainSub, Submarine.cs:151, LuaCs's Submarine static) is docked to the level's
--- outpost, directly or through docked craft: the level's start or end outpost (Level.Loaded, Level.cs:410;
--- StartOutpost and EndOutpost, Level.cs:488-490) is among the subs joined to it by docking ports
+-- outpost, directly or through docked craft: the level's outpost (Level.Loaded, Level.cs:410; StartOutpost,
+-- Level.cs:488) is among the subs joined to it by docking ports
 -- (Submarine.GetConnectedSubs, Submarine.cs:1436-1458: the sub and every sub docked to it, directly or through others,
 -- refreshed each frame by Submarine.Update, :2182-2184). Subs are matched by their entity ID (Entity.ID, Entity.cs:35).
--- Where the player stands does not matter.
+-- Where the player stands does not matter. Only the start outpost counts: status needs an outpost level
+-- (IsLoadedFriendlyOutpost, Level.cs:552-557), whose one outpost is its start outpost, and such a level has no end
+-- outpost (HasEndOutpost, Level.cs:4487-4495).
 local function docked_to_outpost()
     local loaded = Level.Loaded
     local main = Submarine ~= nil and Submarine.MainSub or nil
     if loaded == nil or main == nil then return false end
-    local outposts = {}
-    local start, finish = loaded.StartOutpost, loaded.EndOutpost
-    if start ~= nil then outposts[start.ID] = true end
-    if finish ~= nil then outposts[finish.ID] = true end
-    if next(outposts) == nil then return false end
+    local start = loaded.StartOutpost
+    if start == nil then return false end
+    local id = start.ID
     for sub in iter_clr(main.GetConnectedSubs()) do
-        if sub ~= nil and outposts[sub.ID] then return true end
+        if sub ~= nil and sub.ID == id then return true end
     end
     return false
 end
@@ -380,8 +410,8 @@ end
 -- nothing else is ever offered), spread over frames by read_step. ctx: status's; describe(item, pid): the item type's
 -- { name, icon, categories } for the list, read once per type.
 function M.new_read(ctx, describe)
-    return { ctx = ctx, describe = describe, phase = "list", items = nil, next = 1, groups = {}, by_pid = {},
-        skipped = 0, pairs = nil, prices = {}, stores = {}, list_time = nil, count = 0, }
+    return { ctx = ctx, describe = describe, phase = "list", items = nil, next = 1, groups = {}, n_groups = 0,
+        by_pid = {}, skipped = 0, pairs = nil, prices = {}, stores = {}, list_time = nil, count = 0, }
 end
 
 local function add_record(read, item, pid, variant, label)
@@ -392,7 +422,8 @@ local function add_record(read, item, pid, variant, label)
         group = { pid = pid, prefab = prefab, name = shown.name, lower_name = shown.name:lower(), icon = shown.icon,
             categories = shown.categories, total = 0, count_by_variant = {}, labels = {}, }
         read.by_pid[pid] = group
-        read.groups[#read.groups + 1] = group
+        read.n_groups = read.n_groups + 1
+        read.groups[read.n_groups] = group
     end
     group.count_by_variant[variant] = (group.count_by_variant[variant] or 0) + 1
     if label ~= nil then group.labels[variant] = label end
@@ -436,11 +467,14 @@ function M.read_step(read, items_budget, prices_budget, deadline)
         elseif type(list) == "function" then
             read.items, read.pull = {}, list
         else
-            local items = {}
-            for item in iter_clr(list) do items[#items + 1] = item end
+            local items, n = {}, 0
+            for item in iter_clr(list) do
+                n = n + 1
+                items[n] = item
+            end
             read.items = items
         end
-        for _, info in ipairs(read.ctx.stores) do read.stores[#read.stores + 1] = store_entry(info) end
+        for i, info in ipairs(read.ctx.stores) do read.stores[i] = store_entry(info) end
         read.phase = "records"
         return false
     end
@@ -468,19 +502,23 @@ function M.read_step(read, items_budget, prices_budget, deadline)
             if deadline ~= nil and clock() >= deadline then break end
         end
         read.next = i
-        if read.pull ~= nil or read.next <= #items then return false end
+        if read.pull ~= nil or read.next <= n then return false end
         read.items = nil
-        read.pairs = {}
+        local pairs_list, n_pairs = {}, 0
         for _, group in ipairs(read.groups) do
-            for _, s in ipairs(read.stores) do read.pairs[#read.pairs + 1] = { group = group, store = s, } end
+            for _, s in ipairs(read.stores) do
+                n_pairs = n_pairs + 1
+                pairs_list[n_pairs] = { group = group, store = s, }
+            end
         end
+        read.pairs, read.n_pairs = pairs_list, n_pairs
         read.next = 1
         read.phase = "prices"
         return false
     end
     if read.phase == "prices" then
         local pairs_list = read.pairs
-        local last = math.min(#pairs_list, read.next + (prices_budget or M.PRICES_PER_FRAME) - 1)
+        local last = math.min(read.n_pairs, read.next + (prices_budget or M.PRICES_PER_FRAME) - 1)
         local i = read.next
         while i <= last do
             local p = pairs_list[i]
@@ -495,22 +533,23 @@ function M.read_step(read, items_budget, prices_budget, deadline)
             if deadline ~= nil and clock() >= deadline then break end
         end
         read.next = i
-        if read.next <= #pairs_list then return false end
+        if read.next <= read.n_pairs then return false end
         read.pairs = nil
     end
     table.sort(read.groups, function(a, b)
         if a.lower_name ~= b.lower_name then return a.lower_name < b.lower_name end
         return a.pid < b.pid
     end)
-    local lines, order = {}, {}
+    local lines, order, n_order = {}, {}, 0
     for _, group in ipairs(read.groups) do
         group.variants = {}
-        for _, v in ipairs(core.sorted_qualities(group.count_by_variant)) do
+        for k, v in ipairs(core.sorted_qualities(group.count_by_variant)) do
             local line = { key = M.line_key(group.pid, v), pid = group.pid, variant = v, label = group.labels[v],
                 count = group.count_by_variant[v], group = group, }
-            group.variants[#group.variants + 1] = line
+            group.variants[k] = line
             lines[line.key] = line
-            order[#order + 1] = line
+            n_order = n_order + 1
+            order[n_order] = line
         end
     end
     read.result = { groups = read.groups, by_pid = read.by_pid, lines = lines, order = order, stores = read.stores,
@@ -534,14 +573,20 @@ end
 
 -- What the game would sell now of the item types in pids ({ [pid] = true }): { [pid] = { [variant] = n } } from one
 -- call of CargoManager.GetSellableItemsFromSub, with the same variant split as the store's lines (store.item_record),
--- each type's ItemPrefab, and the records read (for the order's dry run before SellItems).
+-- each type's ItemPrefab, the records read (for the order's dry run before SellItems; each with its index in the
+-- list), and the list as read ({ list (the items in order), n, skipped = { [pid] = true } for a type in pids with an
+-- item item_record left out }), which the store's patch compares with the list SellItems gets (sell_part).
 local function count_now(cm, pids)
-    local counts, prefabs, records = {}, {}, {}
+    local counts, prefabs, records, n_records = {}, {}, {}, 0
+    local seen = { list = {}, n = 0, skipped = {}, }
+    local list, n = seen.list, 0
     for item in iter_clr(cm.GetSellableItemsFromSub()) do
+        n = n + 1
+        list[n] = item
         local prefab = item ~= nil and item.Prefab or nil
         local pid = prefab ~= nil and tostring(prefab.Identifier) or nil
         if pid ~= nil and pids[pid] then
-            local rec = SBQ.store.item_record(item)
+            local rec = SBQ.store.item_record(item, pid)
             if rec ~= nil then
                 local by_variant = counts[pid]
                 if by_variant == nil then
@@ -550,11 +595,16 @@ local function count_now(cm, pids)
                 end
                 by_variant[rec.variant] = (by_variant[rec.variant] or 0) + 1
                 prefabs[pid] = prefab
-                records[#records + 1] = rec
+                rec.index = n
+                n_records = n_records + 1
+                records[n_records] = rec
+            else
+                seen.skipped[pid] = true
             end
         end
     end
-    return counts, prefabs, records
+    seen.n = n
+    return counts, prefabs, records, seen
 end
 
 -- How many of an item type the store screen's sub sell crate holds for a store (CargoManager.GetSubCrateItem,
@@ -591,38 +641,66 @@ local function restore_crate(cm, info, prefabs, pids, before, put)
 end
 
 -- One store's part of a sale (s: its entry; parts, kept: store_part's), sold now through store.sell_steered, its
--- count, money and lines added to summary. Before SellItems the order the store's patch will give the copies
--- (core.order_items_for_sale, as store.lua's handle_get_sellable_after runs it inside SellItems) is tried on the
+-- count, money and lines added to summary. Before SellItems the order the store's patch gives the copies
+-- (core.order_items_for_sale, as store.lua's handle_get_sellable_after runs it inside SellItems) is worked out on the
 -- copies just read of this part's item types (records; no extra game call): one that throws raises before the game
--- sells anything. An error after SellItems sold something raises once that is counted; in multiplayer such a sale is
--- sent once first.
-local function sell_part(cm, s, parts, kept, prefabs, pids, records, balance, summary)
+-- sells anything. That order is handed to the patch (the plan: seen, count_now's list as read, and which of its items
+-- it orders), which uses it as it is when SellItems gets the same list, instead of ordering the same copies again;
+-- with no plan (an item of these types that item_record left out, which the patch would order) it orders them itself.
+-- An error after SellItems sold something raises once that is counted; in multiplayer such a sale is sent once first.
+local function sell_part(cm, s, parts, kept, prefabs, pids, records, seen, balance, summary)
     local items, choices, targets = {}, {}, {}
-    for _, pid in ipairs(kept) do
-        items[#items + 1] = PurchasedItem.__new(prefabs[pid], parts[pid].qty)
+    for i, pid in ipairs(kept) do
+        items[i] = PurchasedItem.__new(prefabs[pid], parts[pid].qty)
         choices[pid] = parts[pid].choice
         targets[pid] = parts[pid].qty
     end
-    local part_records = {}
+    local part_records, n_part = {}, 0
+    local taken = {}
     for _, rec in ipairs(records) do
-        if targets[rec.prefab_id] ~= nil then part_records[#part_records + 1] = rec end
+        if targets[rec.prefab_id] ~= nil then
+            n_part = n_part + 1
+            part_records[n_part] = rec
+            taken[rec.index] = true
+        end
     end
-    local ok_order, why = pcall(core.order_items_for_sale, part_records, targets, choices)
+    local ok_order, ordered, chosen = pcall(core.order_items_for_sale, part_records, targets, choices)
     if not ok_order then
-        error("the copies could not be put in the order picked (" .. (tostring(why):match("^[^\r\n]*") or "")
+        error("the copies could not be put in the order picked (" .. (tostring(ordered):match("^[^\r\n]*") or "")
             .. "), so " .. s.id .. " sold nothing", 0)
+    end
+    local plan = { list = seen.list, n = seen.n, taken = taken, ordered = ordered, chosen = chosen, }
+    for pid in pairs(targets) do
+        if seen.skipped[pid] then plan = nil break end
     end
     local crate_before = {}
     for _, pid in ipairs(kept) do crate_before[pid] = crate_quantity(cm, s.info, prefabs[pid]) end
     local sold_before = count_of(cm.GetSoldItems(s.info.Identifier, false))
-    local ok, err = SBQ.store.sell_steered(cm, s.info.Identifier, items, choices)
+    local ok, err = SBQ.store.sell_steered(cm, s.info.Identifier, items, choices, plan)
+    -- What the game recorded as sold since (its new SoldItems, CargoManager.cs:322-336), counted per item type; each
+    -- type's copies credited to its lines in pick order (the order SellItems takes them in, core.order_items_for_sale),
+    -- so a sale that stopped after some entries credits only the lines that sold.
     local function count_sold()
-        local sold = count_of(cm.GetSoldItems(s.info.Identifier, false)) - sold_before
+        local sold, by_pid, i = 0, {}, 0
+        for si in iter_clr(cm.GetSoldItems(s.info.Identifier, false)) do
+            i = i + 1
+            if i > sold_before then
+                sold = sold + 1
+                local prefab = si ~= nil and si.ItemPrefab or nil
+                local pid = prefab ~= nil and tostring(prefab.Identifier) or nil
+                if pid ~= nil then by_pid[pid] = (by_pid[pid] or 0) + 1 end
+            end
+        end
         if sold <= 0 then return 0 end
         summary.count = summary.count + sold
         summary.money = summary.money + (balance - (tonumber(s.info.Balance) or 0))
         for _, pid in ipairs(kept) do
-            for v, n in pairs(parts[pid].choice) do
+            local left = by_pid[pid] or 0
+            local choice = parts[pid].choice
+            for _, v in ipairs(core.sorted_qualities(choice)) do
+                if left <= 0 then break end
+                local n = math.min(choice[v], left)
+                left = left - n
                 local key = M.line_key(pid, v)
                 summary.sold[key] = (summary.sold[key] or 0) + n
             end
@@ -639,9 +717,10 @@ local function sell_part(cm, s, parts, kept, prefabs, pids, records, balance, su
         end
         error(err, 0)
     end
-    -- Sent at once, as the store screen does (Store.cs:2535-2536).
-    if summary.multiplayer then Game.Client.SendCampaignState() end
+    -- Counted first, so a send that throws still leaves what sold in the summary; then sent at once, as the store
+    -- screen does (Store.cs:2535-2536), its error going on.
     count_sold()
+    if summary.multiplayer then Game.Client.SendCampaignState() end
     -- Then the store screen's crate put back. The server takes each client's sub crate as sent
     -- (server_MultiPlayerCampaign.cs:1208-1222; its SellItems never touches the crate, server_CargoManager.cs:140-180)
     -- and sends it back to every client (MultiPlayerCampaign.cs:735-743), so a crate put back after the send is sent
@@ -680,10 +759,10 @@ function M.sell(order, cart, needs_merchant)
             end
         end
         if next(pids) == nil then return end
-        local counts, prefabs, records = count_now(cm, pids)
+        local counts, prefabs, records, seen = count_now(cm, pids)
         local lines = M.clamp_lines(order, cart, counts)
         local stores = {}
-        for _, info in ipairs(ctx.stores) do
+        for i, info in ipairs(ctx.stores) do
             local entry = store_entry(info)
             entry.prices = {}
             for pid in pairs(pids) do
@@ -693,17 +772,17 @@ function M.sell(order, cart, needs_merchant)
                     if price > 0 then entry.prices[pid] = price end
                 end
             end
-            stores[#stores + 1] = entry
+            stores[i] = entry
         end
         local plan = M.allocate(lines, stores)
         local by_id = {}
         for _, s in ipairs(stores) do by_id[s.id] = s end
         for n, store_id in ipairs(plan.store_order) do
             local s = by_id[store_id]
-            if n > 1 then counts, prefabs, records = count_now(cm, pids) end
+            if n > 1 then counts, prefabs, records, seen = count_now(cm, pids) end
             local balance = tonumber(s.info.Balance) or 0
             local parts, kept = M.store_part(plan.by_store[store_id], variants, counts, s.prices, balance)
-            if #kept > 0 then sell_part(cm, s, parts, kept, prefabs, pids, records, balance, summary) end
+            if #kept > 0 then sell_part(cm, s, parts, kept, prefabs, pids, records, seen, balance, summary) end
         end
     end)
     if not ok then summary.error = err end

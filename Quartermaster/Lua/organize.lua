@@ -893,7 +893,8 @@ local function touch(st, c)
     if c ~= nil then st.touched[c] = true end
 end
 
--- Every moved item back where it was (the last resort when one is still out after its fallbacks).
+-- Every moved item back where it was (the last resort when one is still out after its fallbacks). An item it cannot
+-- put back is marked floor_said: the caller says it on screen, and the later checks do not say it again.
 local function restore(st, moving)
     for _, u in ipairs(moving) do
         if u.item.ParentInventory ~= nil then pcall(lift, u.item) end
@@ -903,7 +904,10 @@ local function restore(st, moving)
         local ok, done = pcall(function()
             return put_at(st.containers[u.c].inv, u.item, u.s - 1) or place_anywhere(st, u)
         end)
-        if not (ok and done) then lost = lost + 1 end
+        if not (ok and done) then
+            lost = lost + 1
+            u.floor_said = true
+        end
         touch(st, where(st, u.item))
     end
     return lost
@@ -991,7 +995,10 @@ local function rescue(st)
                 touch(st, where(st, u.item))
                 return true
             end)
-            if not (ok and back) then lost = lost + 1 end
+            if not (ok and back) then
+                lost = lost + 1
+                u.floor_said = true
+            end
         end
     end
     pcall(send_events, st)
@@ -1005,10 +1012,11 @@ end
 -- Multiplayer: the server applies each inventory's event on its own, dropping to the floor an item missing from
 -- the one it reads first (an item moved both ways in one click may pass through the floor there). CHECK_DELAY
 -- and LATE_CHECK_DELAY later, any item the click moved found on the floor is put back (its planned slot, else any
--- free slot) and logged; an item the click left in place is not (the player may have dropped it).
+-- free slot) and logged; an item the click left in place is not (the player may have dropped it). An item still on the
+-- floor is said on screen once only (floor_said), however many checks find it.
 local function run_check(st)
     st.touched = {}
-    local back, lost = 0, 0
+    local back, lost, new_lost = 0, 0, 0
     for _, u in ipairs(st.units) do
         local item = u.item
         -- Each item on its own: one that throws counts as lost, and the others' events are still sent.
@@ -1020,20 +1028,22 @@ local function run_check(st)
             end
             return false
         end)
-        if not ok then
-            log_error_once("the check after the click", put)
-            lost = lost + 1
-        elseif put == true then
+        if not ok then log_error_once("the check after the click", put) end
+        if put == true then
             back = back + 1
-        elseif put == false then
+        elseif not ok or put == false then
             lost = lost + 1
+            if not u.floor_said then
+                u.floor_said = true
+                new_lost = new_lost + 1
+            end
         end
     end
     if back + lost > 0 then
         send_events(st)
         SBQ.log("organize: " .. back .. " items the server left on the floor were put back"
             .. (lost > 0 and ("; " .. lost .. " could not be and are on the floor") or "") .. ".")
-        say_floor(lost)
+        say_floor(new_lost)
     end
 end
 
