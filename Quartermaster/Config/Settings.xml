@@ -33,6 +33,8 @@
       </Values>
     </Setting>
     <Setting Name="OrganizePackSmall" Type="bool" Value="true" />
+    <Setting Name="OrganizeOnClose" Type="bool" Value="false" />
+    <Setting Name="OrganizeFreeSlots" Type="rangeInt" Value="0" Min="0" Max="10" Steps="11" />
     <!-- Each cabinet's own sort order, set by its sort-order button; Lua keeps it here, so it is not in the menu. -->
     <Setting Name="OrganizeSortByCabinet" Type="string" Value="" ShowInMenus="false" />
   </Settings>

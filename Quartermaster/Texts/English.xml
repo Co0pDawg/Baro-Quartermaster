@@ -122,7 +122,7 @@
   <quartermaster.sortby.condition>condition</quartermaster.sortby.condition>
   <Quartermaster.OrganizeEnabled.DisplayName>Organize buttons on cabinets</Quartermaster.OrganizeEnabled.DisplayName>
   <Quartermaster.OrganizeEnabled.Description>Adds Organize and sort-order buttons to storage cabinets.</Quartermaster.OrganizeEnabled.Description>
-  <Quartermaster.OrganizeEnabled.Tooltip>When on, storage cabinets with bottom slots for containers get two buttons beside Sort and Merge: Organize, and the sort order. Turning it off removes them at once.</Quartermaster.OrganizeEnabled.Tooltip>
+  <Quartermaster.OrganizeEnabled.Tooltip>When on, storage cabinets with bottom slots for containers get two buttons beside Merge: Organize, and the sort order, which takes the place of the game's Sort button (hidden while these are on). Turning it off removes them at once and brings Sort back.</Quartermaster.OrganizeEnabled.Tooltip>
   <Quartermaster.OrganizeEnabled.DisplayCategory>Quartermaster</Quartermaster.OrganizeEnabled.DisplayCategory>
   <Quartermaster.OrganizeKeepStacks.DisplayName>Stacks kept in the cabinet</Quartermaster.OrganizeKeepStacks.DisplayName>
   <Quartermaster.OrganizeKeepStacks.Description>How many stacks of each item Organize keeps in the cabinet's main slots.</Quartermaster.OrganizeKeepStacks.Description>
@@ -136,6 +136,14 @@
   <Quartermaster.OrganizePackSmall.Description>Organize moves small stacks from the cabinet's main slots into its bottom containers when that makes room for full stacks.</Quartermaster.OrganizePackSmall.Description>
   <Quartermaster.OrganizePackSmall.Tooltip>When on, Organize swaps a small stack in a main slot with extra stacks from the bottom containers, but only when the plan frees space by it: the small stack fits in one container slot, and the extras it brings up would otherwise take more than one. Nothing is lost. A click then settles the cabinet, so rarely it ends on a slot or a stack more than with this off. When off, Organize leaves small stacks where its other rules put them.</Quartermaster.OrganizePackSmall.Tooltip>
   <Quartermaster.OrganizePackSmall.DisplayCategory>Quartermaster</Quartermaster.OrganizePackSmall.DisplayCategory>
+  <Quartermaster.OrganizeOnClose.DisplayName>Organize when a cabinet closes</Quartermaster.OrganizeOnClose.DisplayName>
+  <Quartermaster.OrganizeOnClose.Description>Organizes a cabinet when you close it, if its contents changed while it was open.</Quartermaster.OrganizeOnClose.Description>
+  <Quartermaster.OrganizeOnClose.Tooltip>When on, closing a cabinet with Organize buttons (or opening another item) organizes it as its Organize button would, but only when something was put in, taken out or moved while it was open. Nothing runs when it is unchanged, or when a click would not run then. A big cabinet pauses about as long as a click on Organize does. Off by default.</Quartermaster.OrganizeOnClose.Tooltip>
+  <Quartermaster.OrganizeOnClose.DisplayCategory>Quartermaster</Quartermaster.OrganizeOnClose.DisplayCategory>
+  <Quartermaster.OrganizeFreeSlots.DisplayName>Free slots left in the cabinet</Quartermaster.OrganizeFreeSlots.DisplayName>
+  <Quartermaster.OrganizeFreeSlots.Description>How many of the cabinet's own last slots Organize leaves empty, so you can double-click items into it.</Quartermaster.OrganizeFreeSlots.Description>
+  <Quartermaster.OrganizeFreeSlots.Tooltip>Organize leaves this many of the cabinet's own slots empty at the end (the last ones, above the row of containers), and puts what no longer fits above into the containers in the bottom slots. Nothing is lost for it: when the containers are full, the items stay in the cabinet and fewer slots are left free. The sort-order button does not use it. 0 leaves none.</Quartermaster.OrganizeFreeSlots.Tooltip>
+  <Quartermaster.OrganizeFreeSlots.DisplayCategory>Quartermaster</Quartermaster.OrganizeFreeSlots.DisplayCategory>
   <Quartermaster.OrganizeSortByCabinet.DisplayName>Each cabinet's sort order</Quartermaster.OrganizeSortByCabinet.DisplayName>
   <Quartermaster.OrganizeSortByCabinet.Description>The sort orders chosen with each cabinet's sort-order button, kept between rounds and restarts.</Quartermaster.OrganizeSortByCabinet.Description>
   <Quartermaster.OrganizeSortByCabinet.Tooltip>Set by the sort-order buttons on the cabinets, not by hand. Up to 100 cabinets are kept; the one changed longest ago is dropped first and goes back to the cabinet sort order.</Quartermaster.OrganizeSortByCabinet.Tooltip>
