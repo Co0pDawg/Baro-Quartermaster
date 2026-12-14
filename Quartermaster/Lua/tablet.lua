@@ -877,6 +877,14 @@ local function make_search_box(rect)
     return GUI.TextBox(rect, "")
 end
 
+-- A list keeps its scroll bar's space whether the bar shows or not (GUIListBox.UpdateDimensions, GUIListBox.cs:531). Its
+-- rows are sized in pixels to its content, which the game otherwise widens when the bar hides (the rows fit) and
+-- narrows when it shows: a list shown as its rows come (append_layout) would be built again from nothing each time
+-- its bar came or went, without end.
+local function keep_bar_space(list)
+    list.KeepSpaceForScrollBar = true
+end
+
 -- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, tab_buttons = { manifest,
 -- finder, sell }, tab (M.TAB_MANIFEST, M.TAB_FINDER or M.TAB_SELL), finder (the finder of its tablet, get_finder),
 -- finder_state (finder_state's), sell (the Sell panel, build_sell_panel: its list, footer, buttons and redraw state),
@@ -967,6 +975,7 @@ local function build_view(item, frame)
 
     local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0 - M.CATEGORY_COLUMN_WIDTH, 1.0), body.RectTransform))
     list.UserData = "qm_list"
+    keep_bar_space(list)
     view.list = list
 
     root.Recalculate()
@@ -1916,6 +1925,7 @@ build_sell_panel = function(view)
     panel.IgnoreLayoutGroups = true
     local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.9), panel.RectTransform))
     list.UserData = "qm_sell_list"
+    keep_bar_space(list)
     local footer = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.08), panel.RectTransform), true, GUI.Anchor.CenterLeft)
     footer.Stretch = true
     footer.RelativeSpacing = 0.02

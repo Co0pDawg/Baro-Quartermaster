@@ -14891,6 +14891,53 @@ run_test("SL52 a refresh frame that starts past its budget still brings one item
     eq("SL52 the row emptied", sl_row_text(view, W.mid[12].Identifier):match("^(%d+)"), "0")
 end)
 
+run_test("SL59 a list's width does not follow its scroll bar: a Sell list long enough to show the bar is built once, not "
+    .. "again each time the bar comes or goes", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sl_big_world(env)
+    qm_think(env)
+    local view = sl_view(W)
+    -- A list box sized as the game sizes it (GUIListBox.cs:527-533, :1105-1109): the bar shows once the rows overflow
+    -- (here: more than 40, more than one frame builds), and the content gives up the bar's width while the bar shows,
+    -- or always with KeepSpaceForScrollBar.
+    local function game_sized(list, full)
+        local function size()
+            local narrow = list.KeepSpaceForScrollBar == true or #list.Content._children > 40
+            list.Content.Rect = { Width = narrow and full - 20 or full, Height = 400, }
+        end
+        function list.UpdateScrollBarSize()
+            list.BarScroll = 0
+            size()
+        end
+        size()
+    end
+    -- The Sell panel is built by the first click on its tab.
+    view.tab_buttons.sell.OnClicked()
+    game_sized(view.sell.list, 600)
+    eq("SL59 both lists keep the bar's space", tostring(view.list.KeepSpaceForScrollBar) .. "/"
+        .. tostring(view.sell.list.KeepSpaceForScrollBar), "true/true")
+    local frames, widths, resets = 0, {}, 0
+    repeat
+        qm_frame(env)
+        frames = frames + 1
+        local w = view.sell.width
+        if w ~= nil and widths[#widths] ~= w then
+            widths[#widths + 1] = w
+            resets = resets + 1
+        end
+        local s = tablet.get_sell()
+    until frames >= 1500 or (not s.reading and s.result ~= nil and not view.sell.dirty)
+    eq("SL59 the list is done", view.sell.dirty, false)
+    eq("SL59 built for one width", table.concat(widths, ","), "580")
+    eq("SL59 every row and line shown", #view.sell.list.Content._children, 75 + 300)
+    -- And it stays as built.
+    local first = view.sell.list.Content._children[1]
+    for _ = 1, 5 do qm_frame(env) end
+    check("SL59 the same rows after more frames", view.sell.list.Content._children[1] == first and resets == 1)
+end)
+
 run_test("SL53 a store's part with a copy item_record leaves out gets no plan: the patch orders it inside SellItems as "
     .. "before", function()
     local store = Quartermaster.store
