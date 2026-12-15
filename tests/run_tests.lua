@@ -476,7 +476,7 @@ local function new_env(opts)
         ["Barotrauma.Map"] = {},
         ["Barotrauma.Location"] = {},
         ["Barotrauma.ItemPrefab"] = {},
-        -- The Suggest button's recipe scan (sell.new_recipe_scan).
+        -- The Suggest button's recipe scan (materials.new_recipe_scan).
         ["Barotrauma.FabricationRecipe"] = {},
         ["Barotrauma.FabricationRecipe+RequiredItemByIdentifier"] = {},
         ["Barotrauma.FabricationRecipe+RequiredItemByTag"] = {},
@@ -1376,6 +1376,8 @@ local function new_env(opts)
         BuyingEnabled = { _kind = "bool", Value = false, },
         BuyNeedsMerchant = { _kind = "bool", Value = false, },
         BuyDelivery = { _kind = "listString", Value = "Cargo", _options = { Cargo = true, Departure = true, Me = true, }, },
+        BuySuggest = { _kind = "bool", Value = true, },
+        BuySuggestSpend = { _kind = "rangeInt", Value = 50, },
         OrganizeEnabled = { _kind = "bool", Value = true, },
         OrganizeKeepStacks = { _kind = "rangeInt", Value = 1, },
         OrganizePackSmall = { _kind = "bool", Value = true, },
@@ -5844,12 +5846,13 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     -- (Enum.TryParse<Keys>, ignoring case): "F5" is Keys.F5.
     eq("QM20 the switches: selling on; store lines on; the hotkey on, key F5, needs a tablet; the Item Finder tab and Locate "
         .. "on; the Sell tab on, quick selling and the merchant rule off; the Buy tab off, its merchant rule off, to the cargo "
-        .. "room; then Organize's: on, 1 stack, by name",
+        .. "room, its Suggest on, spending up to 50%; then Organize's: on, 1 stack, by name",
         table.concat(declared, ","),
         "SellingEnabled:bool=true,StoreQualityLines:bool=true,HotkeyEnabled:bool=true,Hotkey:control=F5,"
         .. "HotkeyNeedsTablet:bool=true,FinderTab:bool=true,LocateButton:bool=true,SellFromWindow:bool=true,QuickSell:bool=false,"
         .. "SellNeedsMerchant:bool=false,SellSuggest:bool=true,SellSuggestKeep:listString=Normal,"
         .. "BuyingEnabled:bool=false,BuyNeedsMerchant:bool=false,BuyDelivery:listString=Cargo,"
+        .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,"
         .. "OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
         .. "OrganizeSort:listString=Name,OrganizePackSmall:bool=true,OrganizeOnClose:bool=false,"
         .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=")
@@ -5883,10 +5886,13 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     local places = {}
     for v in delivery_block:gmatch('<Value Value="([^"]+)"') do places[#places + 1] = v end
     eq("BY1 the delivery places", table.concat(places, ","), "Cargo,Departure,Me")
+    -- BS7: the Buy Suggest's spend slider runs 10 to 100 percent in steps of 10.
+    check("BS7 spend slider 10 to 100 by 10", settings:find('Name="BuySuggestSpend" Type="rangeInt" Value="50" Min="10" '
+        .. 'Max="100" Steps="10"', 1, true) ~= nil)
     local english = read(mod_dir .. "/Texts/English.xml")
     for _, name in ipairs({ "SellingEnabled", "StoreQualityLines", "HotkeyEnabled", "Hotkey", "HotkeyNeedsTablet",
         "FinderTab", "LocateButton", "SellFromWindow", "QuickSell", "SellNeedsMerchant", "SellSuggest", "SellSuggestKeep",
-        "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery",
+        "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery", "BuySuggest", "BuySuggestSpend",
         "OrganizeEnabled",
         "OrganizeKeepStacks", "OrganizeSort",
         "OrganizePackSmall", "OrganizeOnClose", "OrganizeFreeSlots", "OrganizeSortByCabinet", }) do
@@ -16169,7 +16175,7 @@ end)
 
 -- Suggest (B): the Sell tab's Suggest button fills the cart with surplus crafting materials -------------------------
 
--- A recipe as sell.new_recipe_scan reads it: FabricationRecipe.RequiredItems, a table from 1 (an IList), each a
+-- A recipe as materials.new_recipe_scan reads it: FabricationRecipe.RequiredItems, a table from 1 (an IList), each a
 -- RequiredItemByIdentifier ("id:x") or a RequiredItemByTag ("tag:x").
 local function sg_recipe(items)
     local req = {}
@@ -16323,22 +16329,23 @@ run_test("SG1 the keep levels: N >= 40 keeps 64, 20 to 39 keeps 32, 9 to 19 keep
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local sell = Quartermaster.sell_tab.sell
+    local mat = Quartermaster.materials
     local out = {}
-    for _, n in ipairs({ 0, 1, 8, 9, 19, 20, 39, 40, 53, 400, }) do out[#out + 1] = tostring(sell.keep_level(n, "Normal")) end
+    for _, n in ipairs({ 0, 1, 8, 9, 19, 20, 39, 40, 53, 400, }) do out[#out + 1] = tostring(mat.keep_level(n, "Normal")) end
     eq("SG1 the tiers", table.concat(out, ","), "nil,8,8,16,16,32,32,64,64,64")
     out = {}
-    for _, n in ipairs({ 1, 9, 20, 40, }) do out[#out + 1] = tostring(sell.keep_level(n, "Less")) end
+    for _, n in ipairs({ 1, 9, 20, 40, }) do out[#out + 1] = tostring(mat.keep_level(n, "Less")) end
     eq("SG1 Less: half", table.concat(out, ","), "4,8,16,32")
     out = {}
-    for _, n in ipairs({ 1, 9, 20, 40, }) do out[#out + 1] = tostring(sell.keep_level(n, "More")) end
+    for _, n in ipairs({ 1, 9, 20, 40, }) do out[#out + 1] = tostring(mat.keep_level(n, "More")) end
     eq("SG1 More: double", table.concat(out, ","), "16,32,64,128")
-    eq("SG1 another scale: Normal", sell.keep_level(20, "Lots"), 32)
-    eq("SG1 no count: none", sell.keep_level(nil, "Normal"), nil)
+    eq("SG1 another scale: Normal", mat.keep_level(20, "Lots"), 32)
+    eq("SG1 no count: none", mat.keep_level(nil, "Normal"), nil)
     -- Rounded up: a tier's half that is not whole.
-    local tiers = sell.SUGGEST_TIERS
-    sell.SUGGEST_TIERS = { { min = 1, keep = 9, }, }
-    eq("SG1 half of 9 rounded up", sell.keep_level(1, "Less"), 5)
-    sell.SUGGEST_TIERS = tiers
+    local tiers = mat.SUGGEST_TIERS
+    mat.SUGGEST_TIERS = { { min = 1, keep = 9, }, }
+    eq("SG1 half of 9 rounded up", mat.keep_level(1, "Less"), 5)
+    mat.SUGGEST_TIERS = tiers
     -- The suggestion for one type: its copies over the level, lowest variant first; none without a level.
     local choice = sell.suggest_choice({ [0] = 2, [1] = 3, [3] = 7, }, 12, 8)
     eq("SG1 4 over 8, lowest first", tostring(choice[0]) .. "/" .. tostring(choice[1]) .. "/" .. tostring(choice[3] or 0),
@@ -16352,7 +16359,7 @@ run_test("SG2 the recipe scan: N counts each recipe once per type, by identifier
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local W = sg_world(env)
-    local sell = Quartermaster.sell_tab.sell
+    local sell = Quartermaster.materials
     local scan = sell.new_recipe_scan(function(p) return math.floor(p.Category / QM_CAT.Material) % 2 == 1 end)
     local frames = 0
     local checks = env.type_checks or 0
@@ -16386,47 +16393,48 @@ run_test("SG3 the recipe scan is spread over frames: at most SCAN_PER_FRAME type
     env.load_mod()
     local W = sg_world(env)
     local sell = Quartermaster.sell_tab.sell
+    local mat = Quartermaster.materials
     for i = 1, 120 do sg_prefab(env, W.prefab("filler" .. i, "Filler", QM_CAT.Misc)) end
     local types = #env.item_prefabs
     local is_mat = function(p) return math.floor(p.Category / QM_CAT.Material) % 2 == 1 end
     -- The clock never moves: the per-frame cap alone.
-    local real_clock = sell.clock
-    sell.clock = function() return 0 end
-    local scan = sell.new_recipe_scan(is_mat)
+    local real_clock = mat.clock
+    mat.clock = function() return 0 end
+    local scan = mat.new_recipe_scan(is_mat)
     local frames, worst, before = 0, 0, 0
     repeat
         frames = frames + 1
-        local done = sell.recipe_scan_step(scan, sell.clock() + sell.SCAN_BUDGET)
+        local done = mat.recipe_scan_step(scan, mat.clock() + mat.SCAN_BUDGET)
         worst = math.max(worst, scan.prefabs - before)
         before = scan.prefabs
     until done
-    eq("SG3 at most SCAN_PER_FRAME a frame", worst, sell.SCAN_PER_FRAME)
-    eq("SG3 frames", frames, math.ceil(types / sell.SCAN_PER_FRAME))
+    eq("SG3 at most SCAN_PER_FRAME a frame", worst, mat.SCAN_PER_FRAME)
+    eq("SG3 frames", frames, math.ceil(types / mat.SCAN_PER_FRAME))
     -- Every reading a second later: past the budget at once, one type a frame.
     local t = 0
-    sell.clock = function()
+    mat.clock = function()
         t = t + 1
         return t
     end
-    scan = sell.new_recipe_scan(is_mat)
+    scan = mat.new_recipe_scan(is_mat)
     frames, worst, before = 0, 0, 0
     repeat
         frames = frames + 1
-        local done = sell.recipe_scan_step(scan, sell.clock() + sell.SCAN_BUDGET)
+        local done = mat.recipe_scan_step(scan, mat.clock() + mat.SCAN_BUDGET)
         worst = math.max(worst, scan.prefabs - before)
         before = scan.prefabs
     until done
     eq("SG3 one type a frame past the budget", worst, 1)
     check("SG3 every type and Material counted, one unit a frame", frames >= types, tostring(frames))
-    sell.clock = real_clock
+    mat.clock = real_clock
     -- In the window: the scan and the read never share a frame.
     local frame_no, read_frames, scan_frames = 0, {}, {}
-    local real_read, real_step = sell.read_step, sell.recipe_scan_step
+    local real_read, real_step = sell.read_step, mat.recipe_scan_step
     sell.read_step = function(...)
         read_frames[frame_no] = true
         return real_read(...)
     end
-    sell.recipe_scan_step = function(...)
+    mat.recipe_scan_step = function(...)
         scan_frames[frame_no] = true
         return real_step(...)
     end
@@ -16438,7 +16446,7 @@ run_test("SG3 the recipe scan is spread over frames: at most SCAN_PER_FRAME type
         qm_frame(env)
         assert(frame_no < 2000, "never done")
     until Quartermaster.sell_tab.get_sell().suggest == "done"
-    sell.read_step, sell.recipe_scan_step = real_read, real_step
+    sell.read_step, mat.recipe_scan_step = real_read, real_step
     local both, scanned = 0, 0
     for f in pairs(scan_frames) do
         scanned = scanned + 1
@@ -16467,7 +16475,7 @@ run_test("SG4 SellSuggest off: no Suggest button and no recipe scan; on: the sca
     check("SG4 off: no tooltip on a name", sg_name_tip(view, "steel") == "")
     -- On: the scan starts on the next frame the tab is shown; the button shows, greyed, until it is done.
     env.settings.SellSuggest.Value = true
-    Quartermaster.sell_tab.sell.SCAN_PER_FRAME = 1
+    Quartermaster.materials.SCAN_PER_FRAME = 1
     qm_frame(env)
     eq("SG4 on: one walk", env.prefab_walks, 1)
     eq("SG4 on: working", Quartermaster.sell_tab.get_sell().suggest, "working")
@@ -17014,7 +17022,7 @@ run_test("SG7 timing at a vanilla-sized content: 1,224 item types and 350 recipe
     sl_open(env, view)
     env.settings.SellSuggest.Value = true
     local clock = os.clock
-    local sell = Quartermaster.sell_tab.sell
+    local sell = Quartermaster.materials
     local step_ms, step_worst = 0, 0
     local real_step = sell.recipe_scan_step
     sell.recipe_scan_step = function(...)
@@ -19714,7 +19722,7 @@ local function buy_tests()
 
     run_test("BY13b the pickers' buttons fit their labels: each GUIButtonSmall as wide as its label in capitals (forceuppercase) "
         .. "and its 10 pixels of padding each side need, a gap from its neighbours, on the list of a 1920x1080 screen (836 "
-        .. "pixels), of a 1280x720 one (557, the font two thirds as wide) and a narrower one (400); a row's columns line "
+        .. "pixels), of a 1280x720 one (557, the font 12 for 14) and a narrower one (400); a row's columns line "
         .. "up with its lines'; labels set once", function()
         local env, _, view = bw_ready()
         local tab = Quartermaster.buy_tab
@@ -19736,7 +19744,7 @@ local function buy_tests()
                 if sp.comp.UserData == ud then return string.format("%.3f+%.3f", sp.x, sp.w) end
             end
         end
-        for _, size in ipairs({ { 836, 1, }, { 557, 2 / 3, }, { 400, 2 / 3, }, }) do
+        for _, size in ipairs({ { 836, 1, }, { 557, 12 / 14, }, { 400, 12 / 14, }, }) do
             local px, scale = size[1], size[2]
             local at_px = " at " .. px .. ": "
             -- A font whose capitals are wider than small letters (11 and 7 pixels at 1920x1080), as the game's are.
@@ -19796,7 +19804,7 @@ local function buy_tests()
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 39)
+        eq("BY13 every text read", n, 52)
     end)
 
     run_test("BY14 timing: 4 stores selling 150 item types each: the read spread over frames, a full redraw, worst frame",
@@ -19850,6 +19858,1016 @@ local function buy_tests()
         -- One store a frame, then at most 40 of the 600 entries a frame.
         check("BY14 the read spread over frames", r1 >= 4 + 600 / 40 - 1, tostring(r1))
     end)
+
+    -- Buy Suggest (BS): the Buy tab's Suggest button fills the cart with the crafting materials below their recommended
+    -- level (materials.lua, shared with the Sell tab's Suggest) and shows only those. Its own function: the main chunk is
+    -- at Lua's limit of locals.
+    local function buy_suggest_tests()
+        -- The materials as the vanilla Price elements give them (Content/Items/Materials/materials.xml, read only), the
+        -- recipe counts as the game's recipes give them (the brief's: steel 77, plastic 52; rubber and aluminium in 21 to
+        -- 35; flash powder a rarer one): steel (base 28; research x1 28, minavailable 6; city x1.25 35, 20; outpost x1.3
+        -- 36, 7), plastic (45; research 45, 12; city 56, 10; outpost 59, 7), rubber (20; research 20, 7; city 25, 13;
+        -- outpost 26, 9), aluminium (42, sold="false" but at mine merchants: none here) and flash powder (90; city x1.25
+        -- 113, 4; research x1.1 99, 6; outpost sold="false"). Aboard by default: steel 40 (keep 64), plastic 30 (64),
+        -- rubber 10 (32), aluminium 5 (32), flash powder 2 (8, a rarer one: 5 recipes).
+        local BS_MATS = {
+            { pid = "steel", name = "Steel Bar", recipes = 77, aboard = 40,
+                stock = { { "merchantresearch", 6, 28, }, { "merchantcity", 20, 35, }, { "merchantoutpost", 7, 36, }, }, },
+            { pid = "plastic", name = "Plastic", recipes = 52, aboard = 30,
+                stock = { { "merchantresearch", 12, 45, }, { "merchantcity", 10, 56, }, { "merchantoutpost", 7, 59, }, }, },
+            { pid = "rubber", name = "Rubber", recipes = 24, aboard = 10,
+                stock = { { "merchantresearch", 7, 20, }, { "merchantcity", 13, 25, }, { "merchantoutpost", 9, 26, }, }, },
+            { pid = "aluminium", name = "Aluminium", recipes = 32, aboard = 5, stock = {}, },
+            { pid = "flashpowder", name = "Flash Powder", recipes = 5, aboard = 2,
+                stock = { { "merchantcity", 4, 113, }, { "merchantresearch", 6, 99, }, }, },
+        }
+        local function holdable() return { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, }, } end
+
+        -- The Buy world with the materials: each one's recipes on a product, its copies aboard (sellable, in the cargo
+        -- bay) and its stock. opts.aboard and opts.stock ({ [pid] = { { store, qty, price, rep }, ... } }) replace the
+        -- defaults; opts.edit(env, W) runs last. Goods delivered to the sub now (DeliverItemsToSub) arrive as copies in a
+        -- metal crate in the cargo bay, as the game's DeliverItemsToSub puts them (CargoManager.cs:972-1029).
+        local function bs_setup(opts)
+            opts = opts or {}
+            return function(env, W)
+                W.mats = {}
+                local recipes = {}
+                for _, f in ipairs(BS_MATS) do
+                    local p = W.prefab(f.pid, f.name, QM_CAT.Material)
+                    W.mats[f.pid] = p
+                    sg_prefab(env, p, { "smallitem", })
+                    for _ = 1, opts.recipes ~= nil and opts.recipes[f.pid] or f.recipes do recipes[#recipes + 1] = { "id:" .. f.pid, } end
+                    local aboard = opts.aboard ~= nil and opts.aboard[f.pid] or f.aboard
+                    for _ = 1, aboard do W.sellable(p, 0) end
+                    for _, st in ipairs(opts.stock ~= nil and opts.stock[f.pid] or f.stock) do
+                        W.stock(st[1], p, st[2], st[3], st[4])
+                    end
+                end
+                sg_prefab(env, W.prefab("bs_product", "Product", QM_CAT.Weapon), {}, recipes)
+                W.crate = W.prefab("metalcrate", "Metal Crate", QM_CAT.Misc)
+                local statics = env.statics["Barotrauma.CargoManager"]
+                local real = statics.DeliverItemsToSub
+                function statics.DeliverItemsToSub(items, sub, cm)
+                    local out = real(items, sub, cm)
+                    for _, pi in ipairs(items) do
+                        local crate = W.item(W.crate, { holdable(), { _clr_type = QM_COMP .. "ItemContainer", }, },
+                            { hull = W.hulls.cargo, })
+                        for _ = 1, pi.Quantity do W.inside(crate, W.item(pi.ItemPrefab, { holdable(), })) end
+                    end
+                    return out
+                end
+                if opts.edit ~= nil then opts.edit(env, W) end
+            end
+        end
+
+        local function bs_tab() return Quartermaster.buy_tab end
+
+        -- Frames until the recipe scan has ended, then until the Buy list is drawn.
+        local function bs_scan(env, view)
+            local n = 0
+            repeat
+                qm_frame(env)
+                n = n + 1
+                assert(n < 2000, "the recipe scan never ended")
+            until bs_tab().materials.state() == "done" or bs_tab().materials.state() == "failed"
+            bw_settle(env, view)
+        end
+
+        -- A Buy world with the materials (bs_setup(opts)), the Buy tab shown and the recipes read: env, W, view.
+        local function bs_ready(env_opts, opts)
+            opts = opts or {}
+            local env, W, view = bw_ready(env_opts, { money = opts.money, }, bs_setup(opts))
+            bs_scan(env, view)
+            return env, W, view
+        end
+
+        -- Frames until a click waiting has ended (its count and the read after it), then until the list is drawn.
+        local function bs_wait(env, view)
+            local n = 0
+            while view.buy.pending ~= nil do
+                qm_frame(env)
+                n = n + 1
+                assert(n < 2000, "the Suggest click never ended")
+            end
+            bw_settle(env, view)
+            return n
+        end
+
+        -- Suggest clicked (after Show all when narrowed), and its frames.
+        local function bs_suggest(env, view)
+            if view.buy.suggest.Text.Value == "Show all" then view.buy.suggest.OnClicked() end
+            view.buy.suggest.OnClicked()
+            return bs_wait(env, view)
+        end
+
+        local function bs_info(view, pid)
+            local line = qm_find(view.buy.list.Content, "qm_buy_info:" .. pid)
+            return line ~= nil and qm_block_text(line.FindChild("qm_buy_info_text", false), true) or nil
+        end
+
+        local function bs_missing(view, pid)
+            local row = qm_find(view.buy.list.Content, "qm_buy_missing:" .. pid)
+            if row == nil then return nil end
+            local out = {}
+            for _, f in ipairs({ "qm_buy_name", "qm_buy_info_text", "qm_buy_note", }) do
+                local b = row.FindChild(f, false)
+                out[#out + 1] = qm_block_text(b, true) .. (b.Enabled == false and "(grey)" or "")
+            end
+            return table.concat(out, "|")
+        end
+
+        -- The cart's lines of the materials only, as bw_cart gives them.
+        local function bs_cart()
+            local out = {}
+            for line in bw_cart():gmatch("[^,]+") do
+                local pid = line:match("^([^/]+)/")
+                for _, f in ipairs(BS_MATS) do
+                    if f.pid == pid then out[#out + 1] = line end
+                end
+            end
+            return table.concat(out, ",")
+        end
+
+        -- The fill worked out here, independently of the mod: mats { pid, keep, aboard, n, lines = { { store, price,
+        -- max }, cheapest first } }; one copy at a time to the material with the lowest (aboard + filled) / keep (ties:
+        -- more recipes, then identifier) from its cheapest line with room, a material passed over for good once full,
+        -- out of lines, or its next copy dearer than what is left. Returns the cart as bs_cart gives it and whether a
+        -- copy did not fit.
+        local function bs_expected(mats, budget)
+            local cart, filled, active, short, left = {}, {}, {}, false, budget
+            for _, m in ipairs(mats) do filled[m.pid], active[m.pid] = 0, m.aboard < m.keep end
+            while true do
+                local best = nil
+                for _, m in ipairs(mats) do
+                    if active[m.pid] then
+                        local better = best == nil
+                        if not better then
+                            local a, b = (m.aboard + filled[m.pid]) / m.keep, (best.aboard + filled[best.pid]) / best.keep
+                            better = a < b or (a == b and (m.n > best.n or (m.n == best.n and m.pid < best.pid)))
+                        end
+                        if better then best = m end
+                    end
+                end
+                if best == nil then break end
+                local line = nil
+                for _, l in ipairs(best.lines) do
+                    if (cart[best.pid .. "/" .. l.store] or 0) < l.max then
+                        line = l
+                        break
+                    end
+                end
+                if line == nil then
+                    active[best.pid] = false
+                elseif line.price > left then
+                    active[best.pid], short = false, true
+                else
+                    local key = best.pid .. "/" .. line.store
+                    cart[key] = (cart[key] or 0) + 1
+                    filled[best.pid] = filled[best.pid] + 1
+                    left = left - line.price
+                    if best.aboard + filled[best.pid] >= best.keep then active[best.pid] = false end
+                end
+            end
+            local out = {}
+            for key, q in pairs(cart) do out[#out + 1] = key .. "=" .. q end
+            table.sort(out)
+            return table.concat(out, ","), short
+        end
+
+        -- The common materials of the default world as bs_expected takes them (stock as each store's minavailable).
+        local function bs_default_mats()
+            local out = {}
+            for _, f in ipairs(BS_MATS) do
+                if f.recipes >= 20 and #f.stock > 0 then
+                    local lines = {}
+                    for _, st in ipairs(f.stock) do lines[#lines + 1] = { store = st[1], price = st[3], max = st[2], } end
+                    table.sort(lines, function(a, b) return a.price < b.price end)
+                    out[#out + 1] = { pid = f.pid, keep = f.recipes >= 40 and 64 or 32, aboard = f.aboard, n = f.recipes,
+                        lines = lines, }
+                end
+            end
+            return out
+        end
+
+        local function bs_money(n) return Quartermaster.tablet.ui.format_money(n) end
+
+        run_test("BS4a Suggest with money to spare: a fresh count, then each common material below its level filled up to "
+            .. "it, cheapest store first, the next store once the cheaper one runs out; the list narrowed to the materials "
+            .. "below their level (a rarer one at its quantity, 0), each with its aboard and recommended line, then the "
+            .. "common one no store here sells, greyed; search and category cleared, from the top", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            check("BS4a the whole list first", bw_list(view):find("captainscap1", 1, true) ~= nil)
+            view.search.Text = "plas"
+            bw_settle(env, view)
+            view.buy.list.BarScroll = 0.5
+            local passes = 0
+            local real_new_pass = Quartermaster.tablet.manifest.new_pass
+            Quartermaster.tablet.manifest.new_pass = function(...)
+                passes = passes + 1
+                return real_new_pass(...)
+            end
+            view.buy.suggest.OnClicked()
+            qm_frame(env)
+            check("BS4a a fresh count started", Quartermaster.tablet.is_scanning())
+            eq("BS4a greyed while counting", tostring(view.buy.suggest.Enabled) .. "|" .. view.buy.suggest.ToolTip.SanitizedValue,
+                "false|Counting what is aboard...")
+            eq("BS4a nothing in the cart yet", bs_cart(), "")
+            bs_wait(env, view)
+            Quartermaster.tablet.manifest.new_pass = real_new_pass
+            eq("BS4a one count", passes, 1)
+            local want = bs_expected(bs_default_mats(), 5000)
+            eq("BS4a the fill, worked out here", bs_cart(), want)
+            eq("BS4a the fill", bs_cart(), "plastic/merchantcity=10,plastic/merchantoutpost=7,plastic/merchantresearch=12,"
+                .. "rubber/merchantcity=13,rubber/merchantoutpost=2,rubber/merchantresearch=7,steel/merchantcity=18,"
+                .. "steel/merchantresearch=6")
+            eq("BS4a narrowed", bw_list(view), "h:flashpowder,qm_buy_info:flashpowder,flashpowder/merchantresearch,"
+                .. "flashpowder/merchantcity,h:plastic,qm_buy_info:plastic,plastic/merchantresearch,plastic/merchantcity,"
+                .. "plastic/merchantoutpost,h:rubber,qm_buy_info:rubber,rubber/merchantresearch,rubber/merchantcity,"
+                .. "rubber/merchantoutpost,h:steel,qm_buy_info:steel,steel/merchantresearch,steel/merchantcity,"
+                .. "steel/merchantoutpost,qm_buy_missing:aluminium")
+            eq("BS4a the lines", bs_info(view, "steel") .. "|" .. bs_info(view, "plastic") .. "|" .. bs_info(view, "rubber")
+                .. "|" .. bs_info(view, "flashpowder"), "40 aboard, 64 recommended.|30 aboard, 64 recommended.|"
+                .. "10 aboard, 32 recommended.|2 aboard, 8 recommended.")
+            eq("BS4a the rarer one at 0", bw_row_text(view, "flashpowder"), "Flash Powder|10|99 mk|2 stores|0|0 mk")
+            eq("BS4a not sold here", bs_missing(view, "aluminium"),
+                "Aluminium(grey)|5 aboard, 32 recommended.(grey)|None to buy here now.(grey)")
+            check("BS4a no picker on it", qm_find(qm_find(view.buy.list.Content, "qm_buy_missing:aluminium"), "qm_buy_row_more")
+                == nil)
+            eq("BS4a the button reads Show all", view.buy.suggest.Text.Value .. "|" .. tostring(view.buy.suggest.Enabled),
+                "Show all|true")
+            eq("BS4a search cleared, from the top", view.search.Text .. "|" .. tostring(view.category) .. "|"
+                .. view.buy.list.BarScroll, "|nil|0")
+            eq("BS4a nothing bought, no message", #W.purchases .. "|" .. tostring(bw_last_message(env)), "0|nil")
+            eq("BS4a the store lines as they are", bw_line_text(view, "rubber", "merchantcity"),
+                "City store|13|25 mk||13|325 mk")
+        end)
+
+        run_test("BS5a the budget: one copy at a time to the material furthest below its level (ties: more recipes, then "
+            .. "identifier), split over three materials within BuySuggestSpend (50%) of the money; the message says "
+            .. "how much and that some are still short", function()
+            local env, _, view = bs_ready(nil, { money = 5000, })
+            bs_suggest(env, view)
+            local want, short = bs_expected(bs_default_mats(), 2500)
+            check("BS5a the worked-out fill runs short", short)
+            eq("BS5a the fill, worked out here", bs_cart(), want)
+            local quote = Quartermaster.buy_tab.buy.cart_total(bw_get().cart, bw_get().result.lines)
+            check("BS5a within the budget", quote.total <= 2500, tostring(quote.total))
+            eq("BS5a said", bw_last_message(env),
+                "Suggested up to " .. bs_money(2500) .. " (50% of your money); some are still short.")
+            -- Each got some: the furthest below first, so the split is not all to one.
+            for _, pid in ipairs({ "steel", "plastic", "rubber", }) do
+                check("BS5a " .. pid .. " got some", want:find(pid .. "/", 1, true) ~= nil, want)
+            end
+        end)
+
+        run_test("BS5b BuySuggestSpend read live: 20% of the money; out of range kept within 10 and 100; missing: 50%, said "
+            .. "once", function()
+            local env, _, view = bs_ready(nil, { money = 5000, })
+            env.settings.BuySuggestSpend.Value = 20
+            bs_suggest(env, view)
+            eq("BS5b 20%", bs_cart(), (bs_expected(bs_default_mats(), 1000)))
+            eq("BS5b said", bw_last_message(env), "Suggested up to " .. bs_money(1000) .. " (20% of your money); some are still short.")
+            view.buy.clear.OnClicked()
+            env.settings.BuySuggestSpend.Value = 5
+            bs_suggest(env, view)
+            eq("BS5b below 10: 10%", bs_cart(), (bs_expected(bs_default_mats(), 500)))
+            eq("BS5b the spend", bw_get().spend, 10)
+            env.settings.BuySuggestSpend.Value = 300
+            eq("BS5b above 100: 100", bw_get().spend, 100)
+            local env2 = new_env({ multiplayer = false, })
+            env2.settings.BuySuggestSpend = nil
+            env2.load_mod()
+            eq("BS5b missing: 50", Quartermaster.buy_tab.get_buy().spend, 50)
+            eq("BS5b missing: said once", qm_count_logs(env2, "BuySuggestSpend", "not found"), 1)
+        end)
+
+        run_test("BS5c a cart already holding other goods: kept as they are, and the budget is what they leave of the money "
+            .. "when that is less than the share", function()
+            local env, _, view = bs_ready(nil, { money = 3000, })
+            bw_line_click(view, "geneticmaterial_unresearched", "merchantcity", "all")
+            bw_line_click(view, "captainscap1", "merchantcity", "more")
+            bw_settle(env, view)
+            -- 6 x 300 + 67 = 1867 of 3000: 1133 left, less than 50% (1500).
+            bs_suggest(env, view)
+            eq("BS5c the other goods kept", bw_cart():match("captainscap1[^,]*") .. "," .. bw_cart():match("genetic[^,]*"),
+                "captainscap1/merchantcity=1,geneticmaterial_unresearched/merchantcity=6")
+            eq("BS5c the fill within what is left", bs_cart(), (bs_expected(bs_default_mats(), 1133)))
+            check("BS5c the types put in by hand listed too", bw_list(view):find("h:captainscap1", 1, true) ~= nil
+                and bw_list(view):find("h:geneticmaterial_unresearched", 1, true) ~= nil, bw_list(view))
+            eq("BS5c said", bw_last_message(env), "Suggested up to " .. bs_money(1133) .. ", what the rest of the cart leaves; "
+                .. "some are still short.")
+            -- Suggest again: its own lines are set again, not counted as the rest of the cart.
+            bs_suggest(env, view)
+            eq("BS5c again: the same", bs_cart(), (bs_expected(bs_default_mats(), 1133)))
+        end)
+
+        run_test("BS5d a rarer material keeps the quantity the player set, and its lines are not counted against the "
+            .. "budget's share", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            bw_line_click(view, "flashpowder", "merchantresearch", "more")
+            bw_line_click(view, "flashpowder", "merchantresearch", "more")
+            bw_settle(env, view)
+            bs_suggest(env, view)
+            eq("BS5d its 2 kept", bw_cart():match("flashpowder[^,]*"), "flashpowder/merchantresearch=2")
+            eq("BS5d shown with them", bw_row_text(view, "flashpowder"), "Flash Powder|10|99 mk|2 stores|2|198 mk")
+            -- The player raises a filled row up to what the money allows; Suggest bought nothing.
+            bw_row_click(view, "steel", "more")
+            bw_settle(env, view)
+            eq("BS5d raised by hand, cheapest store with room first", bw_cart():match("steel/merchantcity[^,]*"),
+                "steel/merchantcity=19")
+        end)
+
+        run_test("BS4b a store whose reputation is not met is passed over: the next store fills; a common material sold "
+            .. "only there is not sold here", function()
+            local stock = {
+                plastic = { { "merchantresearch", 12, 45, { coalition = 50, }, }, { "merchantcity", 10, 56, },
+                    { "merchantoutpost", 7, 59, }, },
+                rubber = { { "merchantclown", 30, 20, { clowns = 30, }, }, },
+            }
+            local env, _, view = bs_ready(nil, { money = 10000, stock = stock, })
+            bs_suggest(env, view)
+            eq("BS4b plastic from the city and the outpost", bw_cart():match("plastic.*plastic/merchantoutpost=%d+"),
+                "plastic/merchantcity=10,plastic/merchantoutpost=7")
+            eq("BS4b the greyed line in the list", bw_line_text(view, "plastic", "merchantresearch"),
+                "Research store|12|45 mk|Needs 50 reputation with coalition.|0|0 mk")
+            eq("BS4b rubber: not sold here", bs_missing(view, "rubber"),
+                "Rubber(grey)|10 aboard, 32 recommended.(grey)|None to buy here now.(grey)")
+            eq("BS4b no rubber in the cart", bw_cart():find("rubber", 1, true), nil)
+        end)
+
+        run_test("BS4c multiplayer: the fill keeps each line within the cap of 100 a round with its delivery", function()
+            local env, W, view = bs_ready({ multiplayer = true, }, { money = 20000,
+                stock = { steel = { { "merchantresearch", 200, 28, }, { "merchantcity", 20, 35, }, }, },
+                edit = function(env2, W2)
+                    env2.settings.BuyDelivery.Value = "Me"
+                    W2.bought_before("merchantresearch", W2.mats.steel, 95, true)
+                end, })
+            check("BS4c a fresh count in multiplayer too", W ~= nil)
+            bs_suggest(env, view)
+            eq("BS4c steel: 5 more at the research store, the rest at the city's", bw_cart():match("steel[^,]*,steel[^,]*"),
+                "steel/merchantcity=19,steel/merchantresearch=5")
+        end)
+
+        run_test("BS6a nothing below its level: said, and the list and the cart stay as they were", function()
+            local aboard = { steel = 64, plastic = 70, rubber = 32, aluminium = 40, flashpowder = 8, }
+            local env, _, view = bs_ready(nil, { money = 10000, aboard = aboard, })
+            bw_line_click(view, "steel", "merchantcity", "more")
+            bw_settle(env, view)
+            local list = bw_list(view)
+            bs_suggest(env, view)
+            eq("BS6a said", bw_last_message(env), "Nothing is below its recommended level.")
+            eq("BS6a the list", bw_list(view), list)
+            eq("BS6a the cart", bw_cart(), "steel/merchantcity=1")
+            eq("BS6a the button", view.buy.suggest.Text.Value, "Suggest")
+            -- A rarer material not sold here is never listed: only the common ones get a not-sold row.
+            local env2, _, view2 = bs_ready(nil, { money = 10000, aboard = { steel = 64, plastic = 64, rubber = 32,
+                aluminium = 32, flashpowder = 0, }, stock = { flashpowder = {}, }, })
+            bs_suggest(env2, view2)
+            eq("BS6a a rarer one not sold: nothing", bw_last_message(env2), "Nothing is below its recommended level.")
+        end)
+
+        run_test("BS3a right after a cargo-room purchase: the copies arrive in crates, the count finds them, and a second "
+            .. "Suggest buys none of them again", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            bs_suggest(env, view)
+            local box = bw_confirm(env, view)
+            box.Buttons[1].OnClicked()
+            check("BS3a bought", #W.purchases > 0)
+            eq("BS3a in crates in the cargo bay", bw_spawned(W):find("sub:steel", 1, true) ~= nil, true)
+            bw_settle(env, view)
+            eq("BS3a the narrowed view ended", view.buy.suggest.Text.Value, "Suggest")
+            bs_suggest(env, view)
+            local _, rows_by_pid = Quartermaster.tablet.counted()
+            eq("BS3a the count: steel 40 + 24 in crates", rows_by_pid.steel.total, 64)
+            eq("BS3a nothing bought twice", bs_cart(), "")
+            eq("BS3a the lines", bs_info(view, "steel"), nil)
+            eq("BS3a plastic, sold out here now: not sold here", bs_missing(view, "plastic"),
+                "Plastic(grey)|59 aboard, 64 recommended.(grey)|None to buy here now.(grey)")
+        end)
+
+        run_test("BS3b right after a Departure purchase: what waits for the next round counts as aboard at every store, "
+            .. "so a second Suggest buys none of it again; delivered at once, it is the count's", function()
+            local env, W, view = bs_ready(nil, { money = 10000, edit = function(env2)
+                env2.settings.BuyDelivery.Value = "Departure"
+            end, })
+            bs_suggest(env, view)
+            local box = bw_confirm(env, view)
+            box.Buttons[1].OnClicked()
+            eq("BS3b nothing spawned", bw_spawned(W), "")
+            bw_settle(env, view)
+            bs_suggest(env, view)
+            eq("BS3b nothing bought twice", bs_cart(), "")
+            -- A store the merchant rule leaves out still counts its departure purchases.
+            env.settings.BuyNeedsMerchant.Value = true
+            local _, ctx = Quartermaster.buy_tab.buy.status(false)
+            local pending = Quartermaster.buy_tab.buy.pending_departure(ctx.cm, env.location)
+            eq("BS3b pending by type", tostring(pending.steel) .. "/" .. tostring(pending.plastic) .. "/"
+                .. tostring(pending.rubber), "24/29/22")
+            -- Bought for at once (DeliverImmediately) are not counted: the count has them.
+            W.bought_before("merchantcity", W.mats.steel, 5, true)
+            pending = Quartermaster.buy_tab.buy.pending_departure(ctx.cm, env.location)
+            eq("BS3b at once not counted", pending.steel, 24)
+        end)
+
+        run_test("BS3c right after a sale on the Sell tab: the fresh count has the copies sold gone; the Sell tab's own "
+            .. "snapshot stays right after the Buy tab's count", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            view.tab_buttons.sell.OnClicked()
+            sl_settle(env, view)
+            for _ = 1, 10 do sl_row_click(view, "plastic", "qm_sell_row_more") end
+            sl_settle(env, view)
+            view.sell.confirm.OnClicked()
+            env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+            sl_settle(env, view)
+            check("BS3c sold", #W.sales > 0)
+            view.tab_buttons.buy.OnClicked()
+            bw_settle(env, view)
+            bs_suggest(env, view)
+            eq("BS3c 20 aboard after the sale", bs_info(view, "plastic"), "20 aboard, 64 recommended.")
+            view.tab_buttons.sell.OnClicked()
+            sl_settle(env, view)
+            -- The Buy tab's count is a new count: the Sell tab's snapshot waits for its next read (greyed till then), and
+            -- that read takes it from this count.
+            eq("BS3c the Sell tab's Suggest waits for its read", view.sell.suggest.Enabled, false)
+            env.now = env.now + Quartermaster.sell_tab.sell.READ_INTERVAL + 0.01
+            sl_settle(env, view)
+            eq("BS3c the Sell tab's tooltip", sg_name_tip(view, "plastic"), "Used in 52 recipes; suggested keep 64. 20 aboard.")
+        end)
+
+        run_test("BS2a the count failing says so and changes nothing; the window closed, the tab left or the round ending "
+            .. "while it counts drops the click", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local manifest = Quartermaster.tablet.manifest
+            local real_step = manifest.step
+            manifest.step = function() error("simulated count failure", 0) end
+            view.buy.suggest.OnClicked()
+            bs_wait(env, view)
+            manifest.step = real_step
+            eq("BS2a failed: said", bw_last_message(env), "Could not count what is aboard, so nothing was suggested.")
+            eq("BS2a failed: the cart", bw_cart(), "")
+            eq("BS2a failed: not narrowed", view.buy.suggest.Text.Value .. "|" .. tostring(view.buy.suggest.Enabled), "Suggest|true")
+            local function dropped(label, action)
+                local env2, W2, view2 = bs_ready(nil, { money = 10000, })
+                view2.buy.suggest.OnClicked()
+                qm_frame(env2)
+                view2 = action(env2, W2, view2) or view2
+                for _ = 1, 30 do qm_frame(env2) end
+                bw_settle(env2, view2)
+                eq(label .. ": nothing in the cart", bw_cart(), "")
+                eq(label .. ": no click waiting", tostring(view2.buy.pending), "nil")
+                eq(label .. ": the button", view2.buy.suggest.Text.Value, "Suggest")
+            end
+            dropped("BS2a the window closed", function(env2, W2, view2)
+                W2.put_away(W2.captain)
+                qm_frame(env2)
+                W2.hold(W2.captain, W2.tablet)
+                qm_frame(env2)
+                view2.tab_buttons.buy.OnClicked()
+            end)
+            dropped("BS2a the tab left", function(env2, _, view2)
+                view2.tab_buttons.manifest.OnClicked()
+                qm_frame(env2)
+                view2.tab_buttons.buy.OnClicked()
+            end)
+            dropped("BS2a round end", function(env2, W2)
+                Quartermaster.tablet.round_end()
+                qm_think(env2)
+                local view3 = sl_view(W2)
+                view3.tab_buttons.buy.OnClicked()
+                return view3
+            end)
+            dropped("BS2a BuySuggest off", function(env2)
+                env2.settings.BuySuggest.Value = false
+                qm_frame(env2)
+                env2.settings.BuySuggest.Value = true
+            end)
+        end)
+
+        run_test("BS2b window.request_count: a pass in flight is dropped and a new one starts at once; the asking tab does "
+            .. "not read while it counts; done gives its count's sequence; a second request drops the first", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local tablet = Quartermaster.tablet
+            local _, _, seq = tablet.counted()
+            local reads = 0
+            local buy = Quartermaster.buy_tab.buy
+            local real_read = buy.read_step
+            buy.read_step = function(...)
+                reads = reads + 1
+                return real_read(...)
+            end
+            local r1 = tablet.request_count("buy", view)
+            local r2 = tablet.request_count("buy", view)
+            eq("BS2b the first dropped", r1.state .. "|" .. r2.state, "dropped|counting")
+            local frames = 0
+            while r2.state == "counting" do
+                qm_frame(env)
+                frames = frames + 1
+                assert(frames < 500, "never counted")
+            end
+            buy.read_step = real_read
+            eq("BS2b done", r2.state, "done")
+            eq("BS2b its count", r2.seq, seq + 1)
+            eq("BS2b no Buy read while counting", reads, 0)
+            -- A request with a pass in flight starts a new pass that same frame (the old one's items may be stale).
+            assert(frames > 1, "BS2b needs a count over several frames")
+            local manifest = tablet.manifest
+            local real_new_pass = manifest.new_pass
+            local passes = 0
+            manifest.new_pass = function(...)
+                passes = passes + 1
+                return real_new_pass(...)
+            end
+            local r3 = tablet.request_count("buy", view)
+            qm_frame(env)
+            eq("BS2b r3 counting after a frame", r3.state, "counting")
+            local r4 = tablet.request_count("buy", view)
+            qm_frame(env)
+            manifest.new_pass = real_new_pass
+            eq("BS2b a new pass for each request, the one in flight dropped", passes .. "|" .. r3.state, "2|dropped")
+            -- The asking window leaving the tab drops the request.
+            view.tab_buttons.manifest.OnClicked()
+            qm_frame(env)
+            eq("BS2b the tab left drops it", r4.state, "dropped")
+            view.tab_buttons.buy.OnClicked()
+            bw_settle(env, view)
+        end)
+
+        run_test("BS4d Show all brings back the whole list, the cart kept; the narrowed view ends with Clear, a purchase "
+            .. "that bought something, the switch off, leaving the tab or the window, and round end", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            bs_suggest(env, view)
+            local cart = bw_cart()
+            view.buy.suggest.OnClicked()
+            bw_settle(env, view)
+            eq("BS4d Show all: the button", view.buy.suggest.Text.Value, "Suggest")
+            check("BS4d Show all: the whole list", bw_list(view):find("h:captainscap1", 1, true) ~= nil)
+            eq("BS4d Show all: no Suggest lines", bw_list(view):find("qm_buy_info", 1, true), nil)
+            eq("BS4d Show all: the cart kept", bw_cart(), cart)
+            local function ends(label, action)
+                local env2, W2, view2 = bs_ready(nil, { money = 10000, })
+                bs_suggest(env2, view2)
+                eq(label .. ": narrowed first", view2.buy.suggest.Text.Value, "Show all")
+                view2 = action(env2, W2, view2) or view2
+                bw_settle(env2, view2)
+                eq(label .. ": ended", view2.buy.suggest.Text.Value, "Suggest")
+                check(label .. ": the whole list", bw_list(view2):find("h:captainscap1", 1, true) ~= nil, bw_list(view2))
+            end
+            ends("BS4d Clear", function(_, _, view2) view2.buy.clear.OnClicked() end)
+            ends("BS4d a purchase", function(env2, _, view2) bw_confirm(env2, view2).Buttons[1].OnClicked() end)
+            ends("BS4d BuySuggest off", function(env2)
+                env2.settings.BuySuggest.Value = false
+                qm_frame(env2)
+                env2.settings.BuySuggest.Value = true
+            end)
+            ends("BS4d the tab left", function(env2, _, view2)
+                view2.tab_buttons.manifest.OnClicked()
+                qm_frame(env2)
+                view2.tab_buttons.buy.OnClicked()
+            end)
+            ends("BS4d the window left", function(env2, W2, view2)
+                W2.put_away(W2.captain)
+                qm_frame(env2)
+                W2.hold(W2.captain, W2.tablet)
+                qm_frame(env2)
+                view2.tab_buttons.buy.OnClicked()
+            end)
+            ends("BS4d round end", function(env2, W2)
+                Quartermaster.tablet.round_end()
+                qm_think(env2)
+                local view3 = sl_view(W2)
+                view3.tab_buttons.buy.OnClicked()
+                return view3
+            end)
+            -- A purchase that bought nothing keeps it.
+            local env3, W3, view3 = bs_ready(nil, { money = 10000, })
+            bs_suggest(env3, view3)
+            local box = bw_confirm(env3, view3)
+            W3.wallet = 0
+            box.Buttons[1].OnClicked()
+            bw_settle(env3, view3)
+            eq("BS4d nothing bought: still narrowed", view3.buy.suggest.Text.Value, "Show all")
+        end)
+
+        run_test("BS4e two windows on the Buy tab: Suggest narrows the clicked one only; a type the other window puts in "
+            .. "the cart shows in it; the category buttons count what it shows", function()
+            local env, W = bs_ready(nil, { money = 10000, })
+            local second = qm_new_tablet(env, W, 50)
+            W.captain._held = { W.tablet, second, }
+            qm_think(env)
+            local views = Quartermaster.tablet.get_views()
+            local a, b = views[W.tablet.ID], views[second.ID]
+            check("BS4e two windows", a ~= nil and b ~= nil and a ~= b)
+            a.tab_buttons.buy.OnClicked()
+            b.tab_buttons.buy.OnClicked()
+            bw_settle(env, a)
+            bw_settle(env, b)
+            bs_suggest(env, a)
+            for _ = 1, 5 do qm_frame(env) end
+            eq("BS4e the clicked window", a.buy.suggest.Text.Value, "Show all")
+            eq("BS4e the other window", b.buy.suggest.Text.Value, "Suggest")
+            check("BS4e the other window's whole list", bw_list(b):find("h:captainscap1", 1, true) ~= nil)
+            bw_row_click(b, "captainscap1", "more")
+            bw_settle(env, a)
+            check("BS4e added from the other window: shown", bw_list(a):find("h:captainscap1", 1, true) ~= nil, bw_list(a))
+            eq("BS4e still narrowed", a.buy.suggest.Text.Value, "Show all")
+            local tab = Quartermaster.buy_tab
+            eq("BS4e Material counted in the narrowed window: 4 listed and aluminium", tab.count(QM_CAT.Material, a), 5)
+            eq("BS4e Equipment: the cap", tab.count(QM_CAT.Equipment, a), 1)
+            check("BS4e the other window's own counts", tab.count(QM_CAT.Equipment, b) >= 2)
+        end)
+
+        run_test("BS7 BuySuggest (on by default) read live: off hides the button and gives the footer back as before "
+            .. "Suggest; shown, the cart text gives it room and Clear and Buy narrow; greyed while the recipes are read",
+            function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local bv = view.buy
+            local function footer()
+                local out = {}
+                for _, c in ipairs(bv.footer._children) do
+                    if c.Visible ~= false and not c.IgnoreLayoutGroups then
+                        out[#out + 1] = tostring(c.UserData) .. "=" .. tostring(c.RectTransform.RelativeSize.X)
+                    end
+                end
+                return table.concat(out, ",")
+            end
+            eq("BS7 shown", footer(), "qm_buy_cart=0.53,qm_buy_suggest=0.15,qm_buy_clear=0.13,qm_buy_confirm=0.13")
+            env.settings.BuySuggest.Value = false
+            qm_frame(env)
+            eq("BS7 off: as before", footer(), "qm_buy_cart=0.56,qm_buy_clear=0.2,qm_buy_confirm=0.2")
+            eq("BS7 off: hidden", bv.suggest.Visible, false)
+            env.settings.BuySuggest.Value = true
+            qm_frame(env)
+            eq("BS7 on again", bv.suggest.Visible, true)
+            -- Before the recipes are read: shown, greyed, saying so.
+            local env2, _, view2 = bw_ready(nil, { money = 10000, }, bs_setup({ edit = function()
+                Quartermaster.buy_tab.materials.recipe_scan_step = function() return false end
+            end, }))
+            qm_frame(env2)
+            eq("BS7 working", tostring(view2.buy.suggest.Visible) .. "|" .. tostring(view2.buy.suggest.Enabled) .. "|"
+                .. view2.buy.suggest.ToolTip.SanitizedValue, "true|false|Working out which materials the recipes use...")
+            view2.buy.suggest.OnClicked()
+            qm_frame(env2)
+            eq("BS7 a click while greyed does nothing", tostring(view2.buy.pending), "nil")
+        end)
+
+        run_test("BS2c a purchase or a Clear while a click still counts drops it: goods that came after the count began are "
+            .. "not offered again, and a cleared cart stays empty", function()
+            local aboard = { steel = 64, plastic = 30, rubber = 32, aluminium = 32, flashpowder = 8, }
+            local env, W, view = bs_ready(nil, { money = 100000, aboard = aboard, })
+            bw_line_click(view, "plastic", "merchantresearch", "all")
+            bw_settle(env, view)
+            view.buy.suggest.OnClicked()
+            qm_frame(env)
+            check("BS2c counting", view.buy.pending ~= nil)
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            eq("BS2c bought", bw_purchases(W), "merchantresearch|plastic:12:true|false")
+            bs_wait(env, view)
+            eq("BS2c bought: dropped", bw_cart() .. "|" .. view.buy.suggest.Text.Value, "|Suggest")
+            bs_suggest(env, view)
+            eq("BS2c the next click counts them", bs_info(view, "plastic"), "42 aboard, 64 recommended.")
+            local env2, _, view2 = bs_ready(nil, { money = 100000, })
+            view2.buy.suggest.OnClicked()
+            qm_frame(env2)
+            check("BS2c counting again", view2.buy.pending ~= nil)
+            view2.buy.clear.OnClicked()
+            bs_wait(env2, view2)
+            eq("BS2c Clear: dropped", bw_cart() .. "|" .. view2.buy.suggest.Text.Value, "|Suggest")
+        end)
+
+        run_test("BS4f a material 20 recipes use is common and filled, one 19 use is listed only; the line under a row says "
+            .. "what the last click counted", function()
+            local env, W, view = bs_ready(nil, { money = 100000, recipes = { flashpowder = 20, rubber = 19, }, })
+            bs_suggest(env, view)
+            eq("BS4f 20: filled up to 32, as far as the stock goes",
+                bw_cart():match("flashpowder/merchantcity=%d+,flashpowder/merchantresearch=%d+"),
+                "flashpowder/merchantcity=4,flashpowder/merchantresearch=6")
+            eq("BS4f 19: not filled", bw_cart():find("rubber", 1, true), nil)
+            eq("BS4f 19: listed", bs_info(view, "rubber"), "10 aboard, 16 recommended.")
+            for _ = 1, 3 do W.sellable(W.mats.rubber, 0) end
+            bs_suggest(env, view)
+            eq("BS4f counted again", bs_info(view, "rubber"), "13 aboard, 16 recommended.")
+        end)
+
+        run_test("BS8 the Suggest button: its label keeps its case (ForceUpperCase No), as Clear's and Buy's do; Show all, "
+            .. "Clear and Buy fit their buttons with GUIButtonSmall's padding on a 1920x1080 screen (836 pixels) and a "
+            .. "1280x720 one (557, the font 12 for 14: style.xml's Font), and the cart text still fits; cut with its whole text as "
+            .. "its tooltip when it does not", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local tab = Quartermaster.buy_tab
+            eq("BS8 its case kept", view.buy.suggest.ForceUpperCase, 1)
+            local texts = { "Show all", "Suggest", "Clear", "Buy", }
+            for _, size in ipairs({ { 836, 1, }, { 557, 12 / 14, }, }) do
+                local px, scale = size[1], size[2]
+                local function measure(str)
+                    local caps = select(2, str:gsub("%u", ""))
+                    return (caps * 11 + (#str - caps) * 7) * scale
+                end
+                local shares = { ["Show all"] = tab.BUY_SUGGEST_WIDTH, Suggest = tab.BUY_SUGGEST_WIDTH,
+                    Clear = tab.BUY_SUGGEST_BUTTON_WIDTH, Buy = tab.BUY_SUGGEST_BUTTON_WIDTH, }
+                for _, label in ipairs(texts) do
+                    local need = measure(label) + 2 * tab.BUY_BUTTON_PAD
+                    check("BS8 " .. label .. " at " .. px .. " (" .. need .. " of " .. shares[label] * px .. ")",
+                        shares[label] * px >= need)
+                end
+                local cart = "Cart: 120 items, 12,345 mk. You have 123,456 mk."
+                check("BS8 the cart text at " .. px, tab.BUY_SUGGEST_CART_WIDTH * px >= measure(cart),
+                    tostring(measure(cart)))
+                local sum = tab.BUY_SUGGEST_CART_WIDTH + tab.BUY_SUGGEST_WIDTH + 2 * tab.BUY_SUGGEST_BUTTON_WIDTH + 3 * 0.02
+                check("BS8 the footer not over full", sum <= 1 + 1e-9, tostring(sum))
+            end
+            -- A footer too narrow for the cart text: cut, the whole text its tooltip.
+            view.buy.footer.Rect = { Width = 200, Height = 30, }
+            view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 190, Height = 400, }
+            bw_line_click(view, "captainscap1", "merchantcity", "more")
+            bw_settle(env, view)
+            local block = view.buy.cart_block
+            check("BS8 cut", block.Text.SanitizedValue ~= qm_block_text(block, true), block.Text.SanitizedValue)
+            eq("BS8 the whole text its tooltip", qm_block_text(block, true),
+                "Cart: 1 items, " .. bs_money(67) .. ". You have " .. bs_money(10000) .. ".")
+        end)
+
+        run_test("BS1a the levels are the same on both tabs at each keep setting: Sell offers above them, Buy fills below "
+            .. "them", function()
+            for _, case in ipairs({ { "Less", "32|16|4", }, { "Normal", "64|32|8", }, { "More", "128|64|16", }, }) do
+                local env, _, view = bs_ready(nil, { money = 100000, aboard = { steel = 10, plastic = 10, rubber = 3,
+                    aluminium = 1, flashpowder = 1, }, })
+                env.settings.SellSuggestKeep.Value = case[1]
+                bs_suggest(env, view)
+                local buy_keeps = {}
+                for _, pid in ipairs({ "steel", "rubber", "flashpowder", }) do
+                    local line = bs_info(view, pid) or ""
+                    buy_keeps[#buy_keeps + 1] = line:match("(%d+) recommended") or "none"
+                end
+                view.tab_buttons.sell.OnClicked()
+                sl_settle(env, view)
+                local sell_keeps = {}
+                for _, pid in ipairs({ "steel", "rubber", "flashpowder", }) do
+                    sell_keeps[#sell_keeps + 1] = sg_name_tip(view, pid):match("suggested keep (%d+)") or "none"
+                end
+                eq("BS1a " .. case[1] .. ": Buy", table.concat(buy_keeps, "|"), case[2])
+                eq("BS1a " .. case[1] .. ": Sell", table.concat(sell_keeps, "|"), case[2])
+            end
+        end)
+
+        run_test("BS1b one recipe scan for both tabs, by whichever asks first; it works with selling off, and with either "
+            .. "tab's file failing to load", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            eq("BS1b one scan from the Buy tab", env.prefab_walks, 1)
+            eq("BS1b shared", Quartermaster.sell_tab.materials, Quartermaster.buy_tab.materials)
+            eq("BS1b the Sell tab sees it done", Quartermaster.sell_tab.get_sell().suggest, "done")
+            view.tab_buttons.sell.OnClicked()
+            sl_settle(env, view)
+            for _ = 1, 10 do qm_frame(env) end
+            eq("BS1b no second scan", env.prefab_walks, 1)
+            -- Selling off: the Buy tab's Suggest works.
+            local env2 = new_env({ multiplayer = false, })
+            env2.settings.SellingEnabled.Value = false
+            env2.load_mod()
+            local W2 = bw_world(env2, { money = 10000, })
+            bs_setup()(env2, W2)
+            qm_finder_tablet(env2, W2, W2.tablet)
+            qm_think(env2)
+            local view2 = sl_view(W2)
+            bw_open(env2, view2)
+            bs_scan(env2, view2)
+            bs_suggest(env2, view2)
+            eq("BS1b selling off: filled", bs_cart(), (bs_expected(bs_default_mats(), 5000)))
+            -- sell_tab.lua failing to load: the Buy tab's Suggest still works.
+            local env3 = new_env({ multiplayer = false, })
+            md_load(env3, nil, { sell_tab = "simulated error loading sell_tab.lua", })
+            local W3 = bw_world(env3, { money = 10000, })
+            bs_setup()(env3, W3)
+            qm_finder_tablet(env3, W3, W3.tablet)
+            qm_think(env3)
+            local view3 = sl_view(W3)
+            bw_open(env3, view3)
+            bs_scan(env3, view3)
+            bs_suggest(env3, view3)
+            eq("BS1b sell_tab.lua failing: filled", bs_cart(), (bs_expected(bs_default_mats(), 5000)))
+            -- buy_tab.lua failing to load: the Sell tab's Suggest still works.
+            local env4 = new_env({ multiplayer = false, })
+            md_load(env4, nil, { buy_tab = "simulated error loading buy_tab.lua", })
+            local W4 = sg_world(env4)
+            qm_think(env4)
+            local view4 = sl_view(W4)
+            sl_open(env4, view4)
+            sg_scan(env4, view4)
+            eq("BS1b buy_tab.lua failing: the Sell scan done", Quartermaster.sell_tab.get_sell().suggest, "done")
+            view4.sell.suggest.OnClicked()
+            sl_settle(env4, view4)
+            check("BS1b buy_tab.lua failing: Sell suggests", sg_cart() ~= "", sg_cart())
+        end)
+
+        run_test("BS5e buy.suggest_fill alone: lowest share first, ties to more recipes then identifier; a copy that does "
+            .. "not fit passes that material over and the others go on; the multiplayer cap through max_of", function()
+            local buy = Quartermaster.buy_tab and Quartermaster.buy_tab.buy or nil
+            if buy == nil then
+                local env = new_env({ multiplayer = false, })
+                env.load_mod()
+                buy = Quartermaster.buy_tab.buy
+            end
+            local function group(pid, lines)
+                local g = { pid = pid, lines = {}, n_lines = #lines, }
+                for i, l in ipairs(lines) do
+                    g.lines[i] = { key = pid .. "/" .. l[1], price = l[2], available = l[3], bought = l[4], }
+                end
+                return g
+            end
+            local function run(wants, budget, max_of)
+                local r = buy.suggest_fill(wants, max_of or function(line) return line.available end, budget)
+                local out = {}
+                for key, q in pairs(r.alloc) do out[#out + 1] = key .. "=" .. q end
+                table.sort(out)
+                return table.concat(out, ",") .. "|" .. tostring(r.short) .. "|" .. r.spent
+            end
+            -- Equal shares and recipes: by identifier; one copy each in turn.
+            eq("BS5e ties by identifier", run({
+                { pid = "b", keep = 4, aboard = 0, n = 20, group = group("b", { { "s", 10, 9, }, }), },
+                { pid = "a", keep = 4, aboard = 0, n = 20, group = group("a", { { "s", 10, 9, }, }), },
+            }, 30), "a/s=2,b/s=1|true|30")
+            eq("BS5e ties by recipes", run({
+                { pid = "a", keep = 4, aboard = 0, n = 20, group = group("a", { { "s", 10, 9, }, }), },
+                { pid = "b", keep = 4, aboard = 0, n = 30, group = group("b", { { "s", 10, 9, }, }), },
+            }, 10), "b/s=1|true|10")
+            -- A dear one does not fit: passed over; the cheap one goes on.
+            eq("BS5e passed over, the others go on", run({
+                { pid = "dear", keep = 4, aboard = 0, n = 20, group = group("dear", { { "s", 100, 9, }, }), },
+                { pid = "cheap", keep = 4, aboard = 0, n = 20, group = group("cheap", { { "s", 10, 9, }, }), },
+            }, 50), "cheap/s=4|true|40")
+            -- Out of stock: not short.
+            eq("BS5e out of stock is not short", run({
+                { pid = "a", keep = 8, aboard = 0, n = 20, group = group("a", { { "s", 10, 3, }, { "t", 12, 2, }, }), },
+            }, 1000), "a/s=3,a/t=2|false|54")
+            -- The multiplayer cap: buy.line_max's.
+            eq("BS5e the multiplayer cap", run({
+                { pid = "a", keep = 64, aboard = 0, n = 20, group = group("a", { { "s", 10, 200, { [false] = 97, [true] = 0, }, },
+                    { "t", 12, 200, }, }), },
+            }, 100000, function(line) return buy.line_max(line, true, false) end), "a/s=3,a/t=61|false|762")
+        end)
+
+        run_test("BS5g a store's stock falling while the fill is worked out: the cart asks no more than is left", function()
+            local env, W, view = bs_ready(nil, { money = 5000, })
+            local buy = Quartermaster.buy_tab.buy
+            local real_clock, t = buy.clock, 0
+            buy.clock = function()
+                t = t + 1
+                return t
+            end
+            view.buy.suggest.OnClicked()
+            while view.buy.pending.fill == nil do qm_frame(env) end
+            check("BS5g filling", view.buy.pending.fill.job.done == false)
+            for _, e in ipairs(W.stores.merchantresearch.Stock) do
+                if e.ItemPrefab == W.mats.steel then e.Quantity = 1 end
+            end
+            buy.clock = real_clock
+            local real_step = buy.suggest_fill_step
+            buy.suggest_fill_step = function() return false end
+            env.now = env.now + buy.READ_INTERVAL
+            for _ = 1, 30 do qm_frame(env) end
+            buy.suggest_fill_step = real_step
+            check("BS5g still waiting", view.buy.pending ~= nil)
+            bs_wait(env, view)
+            eq("BS5g no more than is left", bs_cart():match("steel/merchantresearch=(%d+)"), "1")
+        end)
+
+        run_test("BS5f the fill is spread over frames: past its budget, one copy a frame, the cart untouched and the button "
+            .. "greyed until it is done, the same fill in the end; the tab left meanwhile drops it", function()
+            local env, _, view = bs_ready(nil, { money = 5000, })
+            local buy = Quartermaster.buy_tab.buy
+            local real_clock = buy.clock
+            local t = 0
+            buy.clock = function()
+                t = t + 1
+                return t
+            end
+            local steps = 0
+            local real_step = buy.suggest_fill_step
+            buy.suggest_fill_step = function(...)
+                steps = steps + 1
+                return real_step(...)
+            end
+            view.buy.suggest.OnClicked()
+            local seen_filling, cart_during = false, ""
+            while view.buy.pending ~= nil do
+                qm_frame(env)
+                local p = view.buy.pending
+                if p ~= nil and p.fill ~= nil then
+                    seen_filling = true
+                    cart_during = cart_during .. bs_cart()
+                    eq("BS5f greyed while filling", view.buy.suggest.Enabled, false)
+                end
+            end
+            bw_settle(env, view)
+            buy.clock, buy.suggest_fill_step = real_clock, real_step
+            check("BS5f filled over frames", seen_filling and steps > 50, tostring(steps))
+            eq("BS5f the cart untouched meanwhile", cart_during, "")
+            eq("BS5f the same fill", bs_cart(), (bs_expected(bs_default_mats(), 2500)))
+            -- The tab left while it fills: dropped, nothing in the cart.
+            local env2, _, view2 = bs_ready(nil, { money = 5000, })
+            local buy2 = Quartermaster.buy_tab.buy
+            buy2.clock = function()
+                t = t + 1
+                return t
+            end
+            view2.buy.suggest.OnClicked()
+            local n = 0
+            repeat
+                qm_frame(env2)
+                n = n + 1
+                assert(n < 500, "never filling")
+            until view2.buy.pending == nil or view2.buy.pending.fill ~= nil
+            check("BS5f left while filling", view2.buy.pending ~= nil and view2.buy.pending.fill ~= nil)
+            view2.tab_buttons.manifest.OnClicked()
+            for _ = 1, 5 do qm_frame(env2) end
+            view2.tab_buttons.buy.OnClicked()
+            bw_settle(env2, view2)
+            eq("BS5f the tab left: dropped", tostring(view2.buy.pending) .. "|" .. bs_cart(), "nil|")
+        end)
+
+        run_test("BS9 timing: 60 materials at 4 stores, the money short of filling them all: the click's frames, the "
+            .. "fill-in frame apart", function()
+            local stores = { "merchantcity", "merchantoutpost", "merchantresearch", "merchantclown", }
+            local env, W, view = bw_ready(nil, { money = 60000, empty = true, }, function(env2, W2)
+                local recipes = {}
+                for i = 1, 60 do
+                    local pid = string.format("mat%02d", i)
+                    local p = W2.prefab(pid, "Material " .. i, QM_CAT.Material)
+                    sg_prefab(env2, p, { "smallitem", })
+                    for _ = 1, 20 + (i % 30) do recipes[#recipes + 1] = { "id:" .. pid, } end
+                    for _ = 1, i % 10 do W2.sellable(p, 0) end
+                    for k, sid in ipairs(stores) do W2.stock(sid, p, 30, 10 + (i % 7) + k) end
+                end
+                sg_prefab(env2, W2.prefab("bs_product", "Product", QM_CAT.Weapon), {}, recipes)
+            end)
+            bs_scan(env, view)
+            local clock = os.clock
+            local frames, worst = 0, 0
+            -- The fill's own parts: its steps (buy.suggest_fill_step, a frame's budget each) and the departure purchases'
+            -- read.
+            local buy = Quartermaster.buy_tab.buy
+            local real_step, real_pending = buy.suggest_fill_step, buy.pending_departure
+            local steps, step_ms, step_worst, pending_ms = 0, 0, 0, 0
+            buy.suggest_fill_step = function(...)
+                local t0 = clock()
+                local r = real_step(...)
+                local ms = (clock() - t0) * 1000
+                steps, step_ms, step_worst = steps + 1, step_ms + ms, math.max(step_worst, ms)
+                return r
+            end
+            buy.pending_departure = function(...)
+                local t0 = clock()
+                local r = real_pending(...)
+                pending_ms = pending_ms + (clock() - t0) * 1000
+                return r
+            end
+            -- The plan (the first of the tab's Buy.suggest calls) and the rest of them.
+            local tablet = Quartermaster.tablet
+            local real_try = tablet.try
+            local suggest_calls = {}
+            tablet.try = function(context, fn)
+                if context ~= "Buy.suggest" then return real_try(context, fn) end
+                local t0 = clock()
+                local r = real_try(context, fn)
+                suggest_calls[#suggest_calls + 1] = (clock() - t0) * 1000
+                return r
+            end
+            view.buy.suggest.OnClicked()
+            -- The frames from the read after the count to the cart filled: the read's, the fill's (the plan, its steps,
+            -- the last one putting it in the cart), each kind's worst.
+            local kinds = { read = { 0, 0, }, fill = { 0, 0, }, last = { 0, 0, }, }
+            while view.buy.pending ~= nil do
+                local p = view.buy.pending
+                local t0 = clock()
+                qm_frame(env)
+                local ms = (clock() - t0) * 1000
+                frames, worst = frames + 1, math.max(worst, ms)
+                local kind = view.buy.pending == nil and "last" or p.fill ~= nil and "fill"
+                    or (p.reads ~= nil and p.fill == nil and view.buy.pending.fill ~= nil and "fill") or (p.reads ~= nil and "read")
+                if kind then kinds[kind] = { kinds[kind][1] + 1, math.max(kinds[kind][2], ms), } end
+                assert(frames < 2000, "never filled")
+            end
+            local after = 0
+            repeat
+                local t0 = clock()
+                qm_frame(env)
+                worst = math.max(worst, (clock() - t0) * 1000)
+                after = after + 1
+            until not view.buy.dirty
+            buy.suggest_fill_step, buy.pending_departure, tablet.try = real_step, real_pending, real_try
+            local n = 0
+            for _ in pairs(bw_get().cart) do n = n + 1 end
+            real_print(string.format("BS9 timing: 60 materials x 4 stores: click to fill %d frames; the read after the count "
+                .. "%d frames, worst %.2f ms; the fill %d frames, worst %.2f ms (its steps %d, %.1f ms in all, worst %.2f ms; "
+                .. "departure purchases %.2f ms; the plan %.2f ms, putting it in the cart %.2f ms); the fill-in frame (into the "
+                .. "cart, the list narrowed) %.2f ms; worst frame %.2f ms, then %d frames to draw; %d cart lines", frames,
+                kinds.read[1], kinds.read[2], kinds.fill[1], kinds.fill[2], steps, step_ms, step_worst, pending_ms,
+                suggest_calls[1] or -1, suggest_calls[#suggest_calls] or -1, kinds.last[2], worst, after, n))
+            check("BS9 filled", n > 0)
+            check("BS9 short of money", (bw_last_message(env) or ""):find("still short", 1, true) ~= nil, bw_last_message(env))
+            check("BS9 a world", W ~= nil)
+        end)
+    end
+    buy_suggest_tests()
 end
 buy_tests()
 

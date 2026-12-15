@@ -5,19 +5,25 @@
 -- quantity picker (less, more, all, none) that takes the cheapest store first, and the row's total; under it one line
 -- per store selling it, cheapest first, each with its own picker (a type one store sells has its store on the row and
 -- no line). A store whose reputation is not met has its line greyed with why. A footer with the cart's count and total,
--- the player's money (or what is short), Clear and Buy. The list is built and brought up to date as the Sell list is:
+-- the player's money (or what is short), Suggest, Clear and Buy. Suggest (BuySuggest, on by default) counts what is
+-- aboard afresh (window.request_count), then fills the cart with the common crafting materials below their recommended
+-- level (materials.lua, shared with the Sell tab's Suggest) within BuySuggestSpend percent of the player's money, and
+-- shows only the materials below their level, the cart's other types, and the common ones no store here sells. The list
+-- is built and brought up to date as the Sell list is:
 -- rows built once and kept, at most the window's ROWS_PER_FRAME built and WALK_PER_FRAME item types walked a frame and
 -- BUY_FRAME_BUDGET of work done, only changed texts written. BuyingEnabled (off by default) is the master switch, read
 -- live; nothing here needs selling or the store feature. Loaded by Lua/Autorun/init.lua from the module list
 -- (modules.lua) once the window has loaded; its install adds the tab to the window. Client-side only.
--- luacheck: read globals Quartermaster GUI Vector2 ConfigService SettingBase SettingList
+-- luacheck: read globals Quartermaster GUI Vector2 LuaUserData ConfigService SettingBase SettingRangeBase SettingList
 
 local SBQ = Quartermaster
 local shared = SBQ.shared
 local buy = dofile(SBQ.Path .. "/Lua/buy.lua")
+local materials = dofile(SBQ.Path .. "/Lua/materials.lua")
 
 local M = {}
 M.buy = buy
+M.materials = materials
 
 -- The tab's id (its buttons' UserData "qm_tab:buy", the window's view.tab, its panel at view.buy) and the name its
 -- errors are logged under ("Buy.render", ...).
@@ -25,14 +31,28 @@ M.id = "buy"
 M.name = "Buy"
 -- The Buy list's work one frame does at most (seconds of the window's clock), after one row at least.
 M.BUY_FRAME_BUDGET = 0.003
--- The footer's cart text width (a share of the footer).
+-- The time one frame of Suggest's fill may take (seconds of buy.clock), after one copy at least.
+M.BUY_SUGGEST_BUDGET = 0.003
+-- The footer's shares: the cart text and Clear and Buy, as before Suggest while it is hidden; shown, Suggest takes
+-- BUY_SUGGEST_WIDTH and the others give it room (Clear and Buy as wide as their labels need at 1280x720 and more; the
+-- cart text cut, its whole text as its tooltip, when it does not fit).
 M.BUY_CART_WIDTH = 0.56
+M.BUY_BUTTON_WIDTH = 0.2
+M.BUY_SUGGEST_WIDTH = 0.15
+M.BUY_SUGGEST_CART_WIDTH = 0.53
+M.BUY_SUGGEST_BUTTON_WIDTH = 0.13
 -- The switches (Config/Settings.xml), read while the game runs. BuyingEnabled is buying's master switch (off by
 -- default; one not found counts as off), BuyNeedsMerchant as SellNeedsMerchant is for selling (off by default).
 M.BUYING_SETTING = "BuyingEnabled"
 M.BUY_MERCHANT_SETTING = "BuyNeedsMerchant"
-M.SWITCHES = { M.BUYING_SETTING, M.BUY_MERCHANT_SETTING, }
+-- BuySuggest (on by default; one not found counts as on) shows the Suggest button.
+M.SUGGEST_SETTING = "BuySuggest"
+M.SWITCHES = { M.BUYING_SETTING, M.BUY_MERCHANT_SETTING, M.SUGGEST_SETTING, }
 M.SWITCH_DEFAULTS = { [M.BUYING_SETTING] = false, [M.BUY_MERCHANT_SETTING] = false, }
+-- The share of the player's money Suggest may spend (a range setting, percent, 10 to 100), read live; SPEND_DEFAULT when
+-- not found, unreadable or not a number (said once in the console).
+M.SPEND_SETTING = "BuySuggestSpend"
+M.SPEND_DEFAULT, M.SPEND_MIN, M.SPEND_MAX = 50, 10, 100
 -- Where bought goods go (buy.DELIVERY_MODES: Cargo, Departure, Me), a list setting; Cargo when not found.
 M.DELIVERY_SETTING = "BuyDelivery"
 -- Seconds between checks whether a purchase may be made now (buy.status) and of the player's money, while a window is
@@ -76,6 +96,14 @@ local buy_categories = {} -- { [category flag] = item types of buy_result with i
 local buy_where = nil -- the stores the last status check may buy from
 local buy_box = nil -- the open yes/no box ({ box, cart, close }), one at a time
 local frame_on = false -- the BuyingEnabled switch as this frame's state check read it
+local frame_suggest = false -- BuySuggest (with buying on) as this frame's state check read it
+local spend_setting = nil -- the BuySuggestSpend setting, when found
+-- Reads that ended done and that threw, counted: Suggest waits for one after its count.
+local reads_done, reads_failed = 0, 0
+-- Suggest's narrowed view (a panel's bv.narrow: { pids, info, missing, epoch, cart }): bumping narrow_epoch ends every
+-- panel's (Clear, a purchase that bought something, round end). frame_no counts the frames a window is open (M.state),
+-- so a panel tells a frame it was not shown (its tab or window left), which ends its view and its count request.
+local narrow_epoch, frame_no = 0, 0
 
 -- Helpers ---------------------------------------------------------------------------------------------------------
 
@@ -168,6 +196,24 @@ local function get_texts()
                 "Bought [count] items for [money] here, but the purchase could not be sent to the server. See the console (F3)."),
             buy_changed = text("quartermaster.buychanged", "The cart changed, so nothing was bought. Click Buy again."),
             buy_offer = text("quartermaster.buyoffer", "The offer changed, so nothing was bought. Click Buy again."),
+            buy_suggest = text("quartermaster.buysuggest", "Suggest"),
+            buy_suggest_tooltip = text("quartermaster.buysuggesttooltip",
+                "Fill the cart with the crafting materials below their recommended level and show only those. Buys nothing."),
+            buy_show_all = text("quartermaster.buyshowall", "Show all"),
+            buy_show_all_tooltip = text("quartermaster.buyshowalltooltip",
+                "Show everything the stores sell again. The cart is kept."),
+            buy_suggest_working = text("quartermaster.buysuggestworking", "Working out which materials the recipes use..."),
+            buy_suggest_failed = text("quartermaster.buysuggestfailed", "Could not read the recipes. See the console (F3)."),
+            buy_suggest_counting = text("quartermaster.buysuggestcounting", "Counting what is aboard..."),
+            buy_suggest_count_failed = text("quartermaster.buysuggestcountfailed",
+                "Could not count what is aboard, so nothing was suggested."),
+            buy_suggest_none = text("quartermaster.buysuggestnone", "Nothing is below its recommended level."),
+            buy_suggest_short = text("quartermaster.buysuggestshort",
+                "Suggested up to [money] ([percent]% of your money); some are still short."),
+            buy_suggest_short_cart = text("quartermaster.buysuggestshortcart",
+                "Suggested up to [money], what the rest of the cart leaves; some are still short."),
+            buy_suggest_info = text("quartermaster.buysuggestinfo", "[count] aboard, [keep] recommended."),
+            buy_not_sold = text("quartermaster.buynotsold", "None to buy here now."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
             partial = win.get_texts().partial,
@@ -191,6 +237,24 @@ local function delivery_mode()
         return buy.DEFAULT_DELIVERY
     end
     return value
+end
+
+-- The share of the player's money Suggest may spend, in percent (BuySuggestSpend, read live, kept within SPEND_MIN and
+-- SPEND_MAX); SPEND_DEFAULT when the setting is missing, unreadable or not a number (each said once in the console).
+local function spend_percent()
+    if spend_setting == nil then return M.SPEND_DEFAULT end
+    local ok, value = pcall(function() return spend_setting.Value end)
+    if not ok then
+        log_error_once("reading " .. M.SPEND_SETTING, value)
+        return M.SPEND_DEFAULT
+    end
+    local n = tonumber(value)
+    if n == nil then
+        log_error_once("reading " .. M.SPEND_SETTING, "the value " .. tostring(value) .. " is not a number; "
+            .. M.SPEND_DEFAULT .. "% is used")
+        return M.SPEND_DEFAULT
+    end
+    return math.max(M.SPEND_MIN, math.min(M.SPEND_MAX, math.floor(n + 0.5)))
 end
 
 -- An item type's name, icon and categories for the Buy list (buy.new_read's describe), as a Manifest row's.
@@ -272,6 +336,8 @@ local function say(message)
     ui.say(message, M.BUY_MESSAGE_COLOR)
 end
 
+local suggest_click -- the Suggest button's click (the Suggest section below)
+
 -- A line's reason why it cannot be bought (its store's reputation), nil when it can.
 local function rep_text(line, texts)
     local rep = line.rep
@@ -350,6 +416,8 @@ local function do_buy(sale_cart, quote)
             cart[key] = left > 0 and left or nil
         end
         cart_version = cart_version + 1
+        -- Bought something: Suggest's narrowed view ends.
+        narrow_epoch = narrow_epoch + 1
     end
     if summary.error ~= nil then
         log_error_once("Buy", summary.error)
@@ -429,6 +497,179 @@ local function confirm_buy()
     end
 end
 
+-- Suggest -----------------------------------------------------------------------------------------------------------
+-- The Suggest button: a click asks the window for a fresh count of what is aboard (window.request_count; the button
+-- greyed, "Counting what is aboard...", until it ends), then waits for a read of the stores that starts after it, then
+-- fills the cart and narrows the panel's list (suggest_fill). Aboard is the count's copies of the type (the sub, docked
+-- same-team craft and the crew; inside crates too) and those bought for the next round at any store here
+-- (buy.pending_departure). A count or read that fails says so and changes nothing; the window closed, the tab left, the
+-- round ended or the switch turned off drops the click, and so does a Clear or a purchase made while it waits: the
+-- count took its list of what is aboard before the goods came.
+
+-- The fill for the click waiting in bv (pending), from the count and the read now shown: each common material (used by
+-- materials.COMMON_RECIPES recipes or more) below its level that a store here sells with the reputation met gets copies
+-- up to its level within the budget (min(BuySuggestSpend percent of the money, rounded down, the money less the rest of
+-- the cart)), worked out over the next frames (buy.new_suggest_fill; suggest_apply once done). Nothing below its level:
+-- says so, the click ends and nothing changes.
+local function suggest_plan(bv, pending)
+    local texts = get_texts()
+    local counts, prefabs = materials.counts()
+    local rows, rows_by_pid = win.counted()
+    if counts == nil or rows == nil or buy_result == nil or buy_ctx == nil then
+        bv.pending = nil
+        return
+    end
+    local money = buy.balance(buy_ctx.campaign)
+    if money ~= balance then
+        balance = money
+        balance_version = balance_version + 1
+    end
+    local departure = buy.pending_departure(buy_ctx.cm, buy_ctx.location)
+    local scale = materials.scale()
+    local by_lower = {}
+    for _, group in ipairs(buy_result.groups) do by_lower[string.lower(group.pid)] = group end
+    local wants, info, missing, filled = {}, {}, {}, {}
+    local any = false
+    for lpid, n in pairs(counts) do
+        local keep = materials.keep_level(n, scale)
+        local group = by_lower[lpid]
+        local prefab = prefabs[lpid]
+        local pid = group ~= nil and group.pid or (prefab ~= nil and tostring(prefab.Identifier) or lpid)
+        local row = rows_by_pid[pid]
+        local aboard = (row ~= nil and row.total or 0) + (departure[lpid] or 0)
+        local common = n >= materials.COMMON_RECIPES
+        if keep ~= nil and aboard < keep then
+            if group ~= nil and group.best ~= nil then
+                any = true
+                info[pid] = { aboard = aboard, keep = keep, }
+                if common then
+                    wants[#wants + 1] = { pid = pid, keep = keep, aboard = aboard, n = n, group = group, }
+                    filled[pid] = true
+                end
+            elseif common and prefab ~= nil then
+                any = true
+                local shown = buy_describe(prefab, pid)
+                missing[#missing + 1] = { pid = pid, name = shown.name, lower_name = shown.name:lower(), icon = shown.icon,
+                    categories = shown.categories, aboard = aboard, keep = keep, }
+            end
+        end
+    end
+    if not any then
+        bv.pending = nil
+        say(texts.buy_suggest_none)
+        return
+    end
+    local rest = 0
+    for key, qty in pairs(cart) do
+        local line = buy_result.lines[key]
+        if line ~= nil and not filled[line.pid] then rest = rest + qty * line.price end
+    end
+    local percent = spend_percent()
+    local share = math.floor(balance * percent / 100)
+    local budget = math.max(0, math.min(share, balance - rest))
+    pending.fill = { job = buy.new_suggest_fill(wants, line_max, budget), wants = wants, info = info, missing = missing,
+        budget = budget, percent = budget == share and percent or nil, }
+end
+
+-- The fill worked out (pending.fill): the lines of the materials it fills set to it, every other cart line as it is;
+-- then the list shows only the materials below their level sold here (the rarer ones at the quantity they have), the
+-- cart's other types, and a greyed row for each common one below its level no store here sells, with the search and
+-- the category cleared, from the top.
+local function suggest_apply(view, bv, fill_plan)
+    local texts = get_texts()
+    local result, wants, info, missing = fill_plan.job.result, fill_plan.wants, fill_plan.info, fill_plan.missing
+    local lines = buy_result ~= nil and buy_result.lines or {}
+    for _, w in ipairs(wants) do
+        local group, changed = w.group, false
+        for i = 1, group.n_lines do
+            local key = group.lines[i].key
+            -- Kept to what the stores have by the read shown now: one may have ended while the fill was worked out.
+            local line = lines[key]
+            local q = math.min(result.alloc[key] or 0, line ~= nil and line_max(line) or 0)
+            if q <= 0 then q = nil end
+            if cart[key] ~= q then
+                cart[key] = q
+                changed = true
+            end
+        end
+        if changed then
+            cart_version = cart_version + 1
+            touch(w.pid)
+        end
+    end
+    local pids = {}
+    for pid in pairs(info) do pids[pid] = true end
+    for key in pairs(cart) do
+        local line = lines[key]
+        if line ~= nil then pids[line.pid] = true end
+    end
+    table.sort(missing, function(a, b)
+        if a.lower_name ~= b.lower_name then return a.lower_name < b.lower_name end
+        return a.pid < b.pid
+    end)
+    bv.narrow = { pids = pids, info = info, missing = missing, epoch = narrow_epoch, cart = cart_version, }
+    view.search.Text = ""
+    view.query, view.category = "", nil
+    bv.list.BarScroll = 0
+    if result.short then
+        -- percent is nil when the rest of the cart left less than the share.
+        local template = fill_plan.percent ~= nil and texts.buy_suggest_short or texts.buy_suggest_short_cart
+        say(fill_tag(fill(template, 0, format_money(fill_plan.budget)), "percent", fill_plan.percent))
+    end
+end
+
+-- The Suggest button's click on a view's panel (bv): narrowed, Show all brings the whole list back (the cart kept);
+-- else, with the recipes read and a read shown, asks for a fresh count (the fill follows, suggest_step).
+function suggest_click(view, bv)
+    if bv.narrow ~= nil then
+        bv.narrow = nil
+        bv.list.BarScroll = 0
+        return
+    end
+    if bv.pending ~= nil or materials.state() ~= "done" or buy_result == nil then return end
+    bv.pending = { request = win.request_count(M.id, view), epoch = narrow_epoch, }
+end
+
+-- One frame of a click waiting in view's panel bv: once its count is done, a read of the stores is started at once and
+-- waited for; then the fill, worked out over frames (suggest_plan), and put in the cart (suggest_apply). A failed count
+-- or read says so; a dropped one ends quietly; one that throws is logged once and ends.
+local function suggest_step(view, bv)
+    local pending = bv.pending
+    local state = pending.request.state
+    if state == "counting" then return end
+    if state ~= "done" then
+        bv.pending = nil
+        if state == "failed" then say(get_texts().buy_suggest_count_failed) end
+        return
+    end
+    if pending.reads == nil then
+        -- The count is done: the stores are read again from now, so the fill sees what they have left.
+        pending.reads, pending.fails = reads_done, reads_failed
+        buy_read, buy_read_at = nil, nil
+        return
+    end
+    if reads_failed ~= pending.fails then
+        bv.pending = nil
+        say(get_texts().buy_read_failed)
+        return
+    end
+    if pending.fill == nil then
+        if reads_done == pending.reads or buy_result == nil then return end
+        win.try("Buy.suggest", function() suggest_plan(bv, pending) end)
+        if bv.pending ~= pending or pending.fill == nil then
+            bv.pending = nil
+            return
+        end
+    end
+    -- The fill worked out a frame's budget at a time.
+    local done = win.try("Buy.suggest", function()
+        return buy.suggest_fill_step(pending.fill.job, buy.clock() + M.BUY_SUGGEST_BUDGET)
+    end)
+    if done == false then return end
+    bv.pending = nil
+    if done == true then win.try("Buy.suggest", function() suggest_apply(view, bv, pending.fill) end) end
+end
+
 -- The panel ---------------------------------------------------------------------------------------------------------
 
 local function build_buy_panel(view)
@@ -445,18 +686,35 @@ local function build_buy_panel(view)
     ui.keep_bar_space(list)
     local footer = ui.footer(panel.RectTransform, "qm_buy_footer")
     local cart_block = ui.footer_text(footer, M.BUY_CART_WIDTH, "qm_buy_cart")
-    local clear = ui.footer_button(footer, 0.2, texts.buy_clear, "qm_buy_clear", "buy.Clear", function()
+    -- Beside Clear and Buy; shown only with the BuySuggest switch on (buy_render).
+    local bv = nil
+    local suggest_button = ui.footer_button(footer, M.BUY_SUGGEST_WIDTH, texts.buy_suggest, "qm_buy_suggest",
+        "buy.Suggest", function() suggest_click(view, bv) end, win.try)
+    suggest_button.Visible = false
+    suggest_button.IgnoreLayoutGroups = true
+    suggest_button.Enabled = false
+    -- Its label changes (Show all): a label set after the button is built would be drawn in capitals by GUIButtonSmall's
+    -- style (forceuppercase; GUITextBlock.Text, GUITextBlock.cs:136-150), unlike Clear's and Buy's, set when they are
+    -- built, which keep their case (GUIButton.cs:271-302 builds the text with no style). No keeps it as written, as
+    -- Sell's Suggest does.
+    win.try("buy.Suggest label", function()
+        suggest_button.ForceUpperCase = LuaUserData.CreateEnumTable("Barotrauma.ForceUpperCase").No
+    end)
+    local clear = ui.footer_button(footer, M.BUY_BUTTON_WIDTH, texts.buy_clear, "qm_buy_clear", "buy.Clear", function()
         if next(cart) ~= nil then
             cart = {}
             cart_version = cart_version + 1
         end
+        narrow_epoch = narrow_epoch + 1
     end, win.try)
-    local confirm = ui.footer_button(footer, 0.2, texts.buy_confirm, "qm_buy_confirm", "buy.Confirm", confirm_buy, win.try)
+    local confirm = ui.footer_button(footer, M.BUY_BUTTON_WIDTH, texts.buy_confirm, "qm_buy_confirm", "buy.Confirm",
+        confirm_buy, win.try)
     footer.Recalculate()
     panel.Recalculate()
-    return { panel = panel, list = list, footer = footer, cart_block = cart_block, clear = clear, confirm = confirm,
-        entries = {}, placeholders = {}, layout = nil, layout_full = false, width = nil, walk = nil, refresh = nil,
-        need_walk = false, dirty = false, }
+    bv = { panel = panel, list = list, footer = footer, cart_block = cart_block, suggest = suggest_button, clear = clear,
+        confirm = confirm, entries = {}, placeholders = {}, layout = nil, layout_full = false, width = nil, walk = nil,
+        refresh = nil, need_walk = false, dirty = false, narrow = nil, pending = nil, }
+    return bv
 end
 
 -- The columns of a row and of a line, each a share of its width, so a line's sit under its row's: the icon (the
@@ -645,6 +903,40 @@ local function update_buy_line(entry, line, texts)
     entry.shown_version, entry.shown_texts, entry.shown_qty = buy_version, texts, qty
 end
 
+-- Suggest's line under a material's row in a narrowed list: how many are aboard and its recommended level.
+local function add_buy_info(bv, pid)
+    local layout = ui.row(bv.list, bv.width, ui.line_height(), "qm_buy_info:" .. pid)
+    local entry = { comp = layout, }
+    ui.block(layout, win.ROW_ICON_SIZE[1], nil)
+    entry.text = ui.block(layout, 1 - win.ROW_ICON_SIZE[1], "qm_buy_info_text")
+    layout.Recalculate()
+    return entry
+end
+
+-- A common material no store here sells, greyed in a narrowed list with no picker: its icon, name, Suggest's line and
+-- "None to buy here now."
+local function add_buy_missing(bv, m, texts)
+    local cols = columns_of(bv, texts)
+    local layout = ui.row(bv.list, bv.width, ui.row_height(), "qm_buy_missing:" .. m.pid)
+    local entry = { comp = layout, }
+    local icon_size = win.ROW_ICON_SIZE
+    if not ui.icon(layout, m.icon, icon_size, "qm_buy_icon") then ui.block(layout, icon_size[1], "qm_buy_no_icon") end
+    entry.name = ui.block(layout, cols.name, "qm_buy_name", GUI.Alignment.CenterLeft, GUI.Style.Font)
+    local rest = math.max(1 - icon_size[1] - cols.name, 0)
+    entry.info = ui.block(layout, rest * 0.6, "qm_buy_info_text")
+    entry.note = ui.block(layout, rest * 0.4, "qm_buy_note")
+    layout.Recalculate()
+    for _, field in ipairs({ "name", "info", "note", }) do
+        entry[field .. "_fit"] = ui.fit_of(entry[field])
+        ui.set_enabled(entry, field .. "_on", entry[field], false)
+    end
+    return entry
+end
+
+local function info_text(texts, info)
+    return fill_tag(fill(texts.buy_suggest_info, info.aboard), "keep", info.keep)
+end
+
 local function may_build(walk, deadline)
     return ui.may_build(walk, deadline, win.clock, win.ROWS_PER_FRAME)
 end
@@ -671,9 +963,22 @@ local function walk_buy_group(bv, walk, group, texts, deadline)
             end
         end
     end
+    local info = walk.info ~= nil and walk.info[group.pid] or nil
+    local info_key = "i\1" .. group.pid
+    if info ~= nil and bv.entries[info_key] == nil then
+        if not may_build(walk, deadline) then return false end
+        bv.entries[info_key] = add_buy_info(bv, group.pid)
+        walk.built = walk.built + 1
+    end
     update_buy_head(head, group, texts)
     local n = walk.n + 1
     walk.placed[n], walk.keys[n] = head.comp, head_key
+    if info ~= nil then
+        local entry = bv.entries[info_key]
+        ui.set_text(entry, "text_value", entry.text, info_text(texts, info))
+        n = n + 1
+        walk.placed[n], walk.keys[n] = entry.comp, info_key
+    end
     if with_lines then
         for i = 1, group.n_lines do
             local line = group.lines[i]
@@ -732,8 +1037,9 @@ end
 -- Brings the Buy list up to date with the last read, the cart, the search text and the category, as the Sell list
 -- is; and the footer with the cart's count and total and the player's money. A new read, search or category starts a
 -- walk over the list; a cart change alone only brings the texts up to date, the item types clicked first. Both are
--- spread over frames by BUY_FRAME_BUDGET.
-local function buy_render(view, bv)
+-- spread over frames by BUY_FRAME_BUDGET. The Suggest button is shown with suggest_on, live; a click waiting goes on
+-- here (suggest_step).
+local function buy_render(view, bv, suggest_on)
     local texts = get_texts()
     local deadline = win.clock() + M.BUY_FRAME_BUDGET
     local width = bv.list.Content.Rect.Width
@@ -742,6 +1048,58 @@ local function buy_render(view, bv)
         bv.width = width
         bv.entries, bv.placeholders, bv.note, bv.cols = {}, {}, nil, nil
         bv.layout, bv.layout_full, bv.walk, bv.refresh, bv.shown_version = nil, false, nil, nil, nil
+        bv.cart_fit, bv.footer_version = nil, nil
+    end
+    -- Suggest's narrowed view ends with narrow_epoch, the BuySuggest switch off, or a frame this panel was not shown
+    -- (its tab or its window left), and so does a click waiting; while it lasts, a cart change adds the cart's item
+    -- types to it (one added from another window is shown at once).
+    local left = bv.shown_frame ~= frame_no - 1
+    bv.shown_frame = frame_no
+    if bv.narrow ~= nil and (bv.narrow.epoch ~= narrow_epoch or not suggest_on or left) then bv.narrow = nil end
+    if bv.pending ~= nil and (bv.pending.epoch ~= narrow_epoch or not suggest_on or left) then bv.pending = nil end
+    if bv.pending ~= nil then suggest_step(view, bv) end
+    local narrow = bv.narrow
+    if narrow ~= nil and buy_result ~= nil and narrow.cart ~= cart_version then
+        for key in pairs(cart) do
+            local line = buy_result.lines[key]
+            if line ~= nil and not narrow.pids[line.pid] then
+                narrow.pids[line.pid] = true
+                bv.shown_narrow = nil -- walked again, so the new type's row shows
+            end
+        end
+        narrow.cart = cart_version
+    end
+    -- The button: greyed while the recipes are read ("working"), could not be ("failed"), no read is shown ("waiting")
+    -- or a click waits for its count ("counting"); narrowed, it reads Show all and is never greyed.
+    local suggest_shown = "off"
+    if narrow ~= nil then
+        suggest_shown = "narrow"
+    elseif suggest_on then
+        local state = materials.state()
+        suggest_shown = state == "failed" and "failed" or state ~= "done" and "working"
+            or bv.pending ~= nil and "counting" or buy_result ~= nil and "on" or "waiting"
+    end
+    if bv.suggest_shown ~= suggest_shown then
+        local visible = suggest_shown ~= "off"
+        if bv.suggest.Visible ~= visible or bv.cart_share == nil then
+            bv.suggest.Visible = visible
+            bv.suggest.IgnoreLayoutGroups = not visible
+            bv.cart_share = visible and M.BUY_SUGGEST_CART_WIDTH or M.BUY_CART_WIDTH
+            local button = visible and M.BUY_SUGGEST_BUTTON_WIDTH or M.BUY_BUTTON_WIDTH
+            bv.cart_block.RectTransform.RelativeSize = Vector2(bv.cart_share, 1.0)
+            bv.clear.RectTransform.RelativeSize = Vector2(button, 1.0)
+            bv.confirm.RectTransform.RelativeSize = Vector2(button, 1.0)
+            bv.footer.Recalculate()
+            bv.cart_fit, bv.footer_version = nil, nil
+        end
+        if (bv.suggest_shown == "narrow") ~= (suggest_shown == "narrow") then
+            bv.suggest.Text = make_raw_lstring(suggest_shown == "narrow" and texts.buy_show_all or texts.buy_suggest)
+        end
+        bv.suggest.Enabled = suggest_shown == "on" or suggest_shown == "narrow"
+        local tips = { on = texts.buy_suggest_tooltip, narrow = texts.buy_show_all_tooltip, failed = texts.buy_suggest_failed,
+            working = texts.buy_suggest_working, counting = texts.buy_suggest_counting, waiting = texts.buy_reading, }
+        bv.suggest.ToolTip = make_rich_string(tips[suggest_shown] or texts.buy_suggest_tooltip, false)
+        bv.suggest_shown = suggest_shown
     end
     if bv.footer_version ~= buy_version or bv.footer_cart ~= cart_version or bv.footer_balance ~= balance_version then
         local quote = buy_result ~= nil and buy.cart_total(cart, buy_result.lines) or { count = 0, total = 0, }
@@ -752,15 +1110,29 @@ local function buy_render(view, bv)
         else
             line = fill_tag(fill(texts.buy_cart, quote.count, format_money(quote.total)), "balance", format_money(balance))
         end
-        ui.set_text(bv, "cart_text", bv.cart_block, line)
+        -- Cut to the cart's share of the footer when it does not fit, its whole text as its tooltip.
+        if bv.cart_fit == nil then
+            local fit = ui.fit_of(bv.cart_block)
+            local pad = bv.cart_block.Padding
+            fit.width = bv.footer.Rect.Width * bv.cart_share - ((pad ~= nil and ((pad.X or 0) + (pad.Z or 0))) or 0)
+            bv.cart_fit, bv.cart_text = fit, nil
+        end
+        ui.set_fit(bv, "cart_text", bv.cart_block, bv.cart_fit, line)
         ui.set_enabled(bv, "confirm_on", bv.confirm, quote.count > 0 and quote.total <= balance)
         ui.set_enabled(bv, "clear_on", bv.clear, next(cart) ~= nil)
         bv.footer_version, bv.footer_cart, bv.footer_balance = buy_version, cart_version, balance_version
     end
-    if bv.shown_version ~= buy_version or bv.shown_query ~= view.query or bv.shown_category ~= view.category then
+    if bv.shown_version ~= buy_version or bv.shown_query ~= view.query or bv.shown_category ~= view.category
+        or bv.shown_narrow ~= (narrow or false) then
+        -- Narrowed or widened only (Suggest's click, or Show all): the rows the click changed are still brought up to
+        -- date first, then the list is walked again.
+        local touched_first = bv.shown_version == buy_version and bv.shown_query == view.query
+            and bv.shown_category == view.category and bv.shown_cart ~= cart_version
         bv.shown_version, bv.shown_query, bv.shown_category, bv.shown_cart = buy_version, view.query, view.category,
             cart_version
+        bv.shown_narrow = narrow or false
         bv.walk, bv.refresh, bv.need_walk = nil, nil, true
+        if touched_first then bv.refresh = { touched = buy_touched, ti = 1, next = 1, done = {}, } end
         buy_touched = {}
     elseif bv.shown_cart ~= cart_version then
         bv.shown_cart = cart_version
@@ -774,7 +1146,10 @@ local function buy_render(view, bv)
     local walk = bv.walk
     if walk == nil and bv.need_walk then
         walk = { next = 1, shown = 0, placed = {}, keys = {}, n = 0, q = win.manifest.query_key(view.query),
-            cat = view.category, }
+            cat = view.category, mi = 1, }
+        -- Narrowed, an empty search shows only the view's item types, with Suggest's lines and the common materials
+        -- no store here sells; a search covers the whole list.
+        if narrow ~= nil and walk.q == "" then walk.narrow, walk.info, walk.missing = narrow.pids, narrow.info, narrow.missing end
         bv.walk = walk
         bv.dirty = true
         win.update_category_buttons(view)
@@ -788,13 +1163,35 @@ local function buy_render(view, bv)
             if walked > 0 and win.clock() >= deadline then break end
             walked = walked + 1
             local group = groups[walk.next]
-            if win.manifest.matches_key(group, walk.q) and win.manifest.matches_category(group, walk.cat) then
+            if (walk.narrow == nil or walk.narrow[group.pid]) and win.manifest.matches_key(group, walk.q)
+                and win.manifest.matches_category(group, walk.cat) then
                 if not walk_buy_group(bv, walk, group, texts, deadline) then break end
                 walk.shown = walk.shown + 1
             end
             walk.next = walk.next + 1
         end
-        if walk.next <= #groups then
+        local missing = walk.next > #groups and walk.missing or nil
+        while missing ~= nil and walk.mi <= #missing do
+            local m = missing[walk.mi]
+            if win.manifest.matches_category(m, walk.cat) then
+                local key = "n\1" .. m.pid
+                local entry = bv.entries[key]
+                if entry == nil then
+                    if not may_build(walk, deadline) then break end
+                    entry = add_buy_missing(bv, m, texts)
+                    bv.entries[key] = entry
+                    walk.built = walk.built + 1
+                end
+                ui.set_fit(entry, "name_text", entry.name, entry.name_fit, m.name)
+                ui.set_fit(entry, "info_value", entry.info, entry.info_fit, info_text(texts, m))
+                ui.set_fit(entry, "note_value", entry.note, entry.note_fit, texts.buy_not_sold)
+                local n = walk.n + 1
+                walk.placed[n], walk.keys[n], walk.n = entry.comp, key, n
+                walk.shown = walk.shown + 1
+            end
+            walk.mi = walk.mi + 1
+        end
+        if walk.next <= #groups or (missing ~= nil and walk.mi <= #missing) then
             if not bv.layout_full and walk.n > (walk.applied or 0) then ui.append_layout(bv, walk) end
             bv.dirty = true
             return
@@ -875,6 +1272,7 @@ local function reset_buy()
     buy_categories = {}
     buy_where = nil
     buy_box = nil
+    narrow_epoch = narrow_epoch + 1
 end
 
 -- Whether a purchase may be made now (buy.status), the player's money and the delivery the setting gives, checked at
@@ -925,11 +1323,12 @@ end
 -- One frame of reading what the stores sell, while a window shows the Buy tab: a read starts at once when there is none
 -- yet (the window opened, or a purchase made), else once READ_INTERVAL has passed since the last one ended. It goes on
 -- at most buy.ENTRIES_PER_FRAME entries a frame and stops once buy.READ_BUDGET has passed (buy.read_step). A read that
--- throws is logged once, the list says it could not be read, and it is tried again after the same wait.
+-- throws is logged once, the list says it could not be read, and it is tried again after the same wait. Returns whether
+-- this frame read (Suggest's recipe scan runs only in frames that do not).
 local function step_buy_read(now)
-    if buy_ctx == nil then return end
+    if buy_ctx == nil then return false end
     if buy_read == nil then
-        if buy_read_at ~= nil and now - buy_read_at < buy.READ_INTERVAL then return end
+        if buy_read_at ~= nil and now - buy_read_at < buy.READ_INTERVAL then return false end
         buy_read = buy.new_read(buy_ctx, buy_describe)
     end
     local read = buy_read
@@ -937,17 +1336,20 @@ local function step_buy_read(now)
     if not ok then
         log_error_once("Buy.read", done)
         buy_read, buy_read_at = nil, now
+        reads_failed = reads_failed + 1
         if buy_result ~= nil or not buy_read_failed then
             buy_result, buy_read_failed = nil, true
             buy_version = buy_version + 1
         end
-        return
+        return true
     end
     if done then
         take_buy_result(read.result)
         buy_read = nil
         buy_read_at = now
+        reads_done = reads_done + 1
     end
+    return true
 end
 
 -- The delivery setting (a list setting, else a string one), or nil: one not found gives Cargo, said once.
@@ -964,6 +1366,25 @@ local function find_delivery()
         end
     end
     SBQ.log("setting " .. M.DELIVERY_SETTING .. " " .. why .. "; purchases go to the cargo room.")
+    return nil
+end
+
+-- The spend setting (a range setting, else an int one), or nil: one not found gives SPEND_DEFAULT, said once.
+local function find_spend()
+    if ConfigService == nil or SBQ.Package == nil then return nil end
+    local why = "not found"
+    local base = SettingBase or {}
+    for _, kind in ipairs({ SettingRangeBase ~= nil and SettingRangeBase.Int32 or false, base.Int32 or false, }) do
+        if kind then
+            local ok, has, setting = pcall(function()
+                return ConfigService.TryGetConfig(kind, SBQ.Package, M.SPEND_SETTING)
+            end)
+            if ok and has == true and setting ~= nil then return setting end
+            if not ok then why = "could not be read (" .. (tostring(has):match("^[^\r\n]*") or "") .. ")" end
+        end
+    end
+    SBQ.log("setting " .. M.SPEND_SETTING .. " " .. why .. "; Suggest spends up to " .. M.SPEND_DEFAULT
+        .. "% of your money.")
     return nil
 end
 
@@ -994,7 +1415,9 @@ end
 -- Once a frame while a window is open: hidden while BuyingEnabled is off; greyed with why when no purchase may be made
 -- now (step_buy_status).
 function M.state(now)
+    frame_no = frame_no + 1
     frame_on = buying_on()
+    frame_suggest = frame_on and switch_on(M.SUGGEST_SETTING)
     if frame_on then
         step_buy_status(now)
     elseif buy_state ~= "off" then
@@ -1006,8 +1429,12 @@ function M.state(now)
     return buy_state == "ok" and "ok" or "greyed", tip
 end
 
+-- The recipes Suggest needs are read once per load (materials.step), from the first frame the tab is shown with
+-- BuySuggest on, in frames that read nothing from the stores (never both in one frame).
 function M.read(now, shown)
-    if shown then step_buy_read(now) else buy_read = nil end
+    local read_frame = false
+    if shown then read_frame = step_buy_read(now) else buy_read = nil end
+    if shown and frame_suggest and not read_frame then materials.step("Buy.suggest") end
 end
 
 function M.build(view)
@@ -1015,13 +1442,26 @@ function M.build(view)
 end
 
 function M.render(view, bv)
-    buy_render(view, bv)
+    buy_render(view, bv, frame_suggest)
     return bv.dirty
 end
 
-function M.count(flag)
+-- The category buttons on this tab: the item types of the shown read with the category; in a view Suggest narrowed,
+-- only those it shows (with the common materials no store here sells).
+function M.count(flag, view)
     if buy_result == nil then return 0 end
-    return buy_categories[flag] or 0
+    local bv = view ~= nil and view[M.id] or nil
+    local narrow = bv ~= nil and bv.narrow or nil
+    if narrow == nil then return buy_categories[flag] or 0 end
+    local n = 0
+    for pid in pairs(narrow.pids) do
+        local group = buy_result.by_pid[pid]
+        if group ~= nil and group.categories[flag] then n = n + 1 end
+    end
+    for _, m in ipairs(narrow.missing) do
+        if m.categories[flag] then n = n + 1 end
+    end
+    return n
 end
 
 function M.round_end()
@@ -1039,7 +1479,7 @@ end
 -- The Buy tab's state for tests and the console: { state, result, cart, reading, balance, delivery (buy.delivery's) }.
 function M.get_buy()
     return { state = buy_state, result = buy_result, cart = cart, reading = buy_read ~= nil, balance = balance,
-        delivery = plan, }
+        delivery = plan, suggest = materials.state(), spend = spend_percent(), }
 end
 
 -- window: the window's module (tablet.lua), loaded and installed. Resets the tab, reaches the purchase's types and
@@ -1047,11 +1487,14 @@ end
 function M.install(window)
     win, ui = window, window.ui
     texts_cache = nil
-    frame_on = false
+    frame_on, frame_suggest = false, false
     reset_buy()
+    reads_done, reads_failed = 0, 0
+    materials.install(win)
     buy.install(win.try)
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
     delivery_setting = find_delivery()
+    spend_setting = find_spend()
     return win.add_tab(M)
 end
 

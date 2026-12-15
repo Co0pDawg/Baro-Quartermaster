@@ -1,0 +1,288 @@
+-- Quartermaster materials: the crafting materials' recommended levels, shared by the Sell tab's Suggest (what is above
+-- a level is offered for sale) and the Buy tab's (what is below it is bought). Of each item type with the Material
+-- category that the game's fabrication recipes use, N, the recipes that use it (by its identifier or by a tag it has,
+-- each recipe counted once per type), sets the level: N >= 40 keeps 64, 20 to 39 keeps 32, 9 to 19 keeps 16, 1 to 8
+-- keeps 8; a type no recipe uses has none. The SellSuggestKeep setting scales it (Less: half, More: double, rounded
+-- up). The recipes are read once per load, a frame at a time, by whichever tab asks first (step); the scan's state is
+-- this file's, so it works with either tab alone. Loaded by each tab with dofile; the first load of a mod load is kept
+-- on the Quartermaster table (Quartermaster.materials) and every later dofile gives that one, so both tabs share one
+-- scan (init.lua builds the table afresh on each load). Client-side only.
+-- luacheck: globals Quartermaster
+-- luacheck: read globals LuaUserData ItemPrefab ConfigService SettingBase SettingList
+
+local SBQ = Quartermaster
+if SBQ.materials ~= nil then return SBQ.materials end
+local iter_clr = SBQ.shared.iter_clr
+
+local M = {}
+SBQ.materials = M
+
+M.SUGGEST_TIERS = { { min = 40, keep = 64, }, { min = 20, keep = 32, }, { min = 9, keep = 16, }, { min = 1, keep = 8, }, }
+M.SUGGEST_SCALES = { Less = 0.5, Normal = 1, More = 2, }
+-- The keep setting (a list setting: Less, Normal, More), read live; Normal when not found.
+M.KEEP_SETTING = "SellSuggestKeep"
+-- A material used by this many recipes or more is a common one (the Buy tab's Suggest fills only those).
+M.COMMON_RECIPES = 20
+-- Item types one frame of the recipe scan reads at most, and the mod's time one frame of it may take (seconds, on
+-- M.clock): a frame stops once it has passed, after one item type at least.
+M.SCAN_PER_FRAME = 50
+M.SCAN_BUDGET = 0.002
+-- The mod's clock for the scan's budget: MoonSharp's os.clock reads DateTime.UtcNow.
+M.clock = os.clock
+-- FabricationRecipe (FabricationRecipe.cs:11) is not registered by LuaCs; its two required-item classes are
+-- (DefaultLuaRegistrar.cs:157-158), registered again here at no cost.
+M.RECIPE_CLASS = "Barotrauma.FabricationRecipe"
+M.BY_IDENTIFIER_CLASS = "Barotrauma.FabricationRecipe+RequiredItemByIdentifier"
+M.BY_TAG_CLASS = "Barotrauma.FabricationRecipe+RequiredItemByTag"
+
+-- Module state (one per mod load) ----------------------------------------------------------------------------------
+
+local win = nil -- the window (tablet.lua's module), set by install
+-- The scan in progress (M.new_recipe_scan), its state ("idle" until a tab first steps it, "working", "done",
+-- "failed"), and once done N per Material type ({ [lower-case pid] = N }) and each one's ItemPrefab.
+local scan, state, counts, prefabs = nil, "idle", nil, nil
+local material_flag = nil -- the Material category's flag (manifest.CATEGORIES)
+local keep_setting, keep_looked = nil, false -- the keep setting, when found; whether it was looked up
+
+-- Levels -----------------------------------------------------------------------------------------------------------
+
+-- The copies of a type with n recipes to keep at the keep setting scale ("Less", "Normal", "More"; another: "Normal");
+-- nil when n < 1.
+function M.keep_level(n, scale)
+    if type(n) ~= "number" or n < 1 then return nil end
+    local keep = 0
+    for _, tier in ipairs(M.SUGGEST_TIERS) do
+        if n >= tier.min then
+            keep = tier.keep
+            break
+        end
+    end
+    return math.ceil(keep * (M.SUGGEST_SCALES[scale] or 1))
+end
+
+-- The recipe scan --------------------------------------------------------------------------------------------------
+
+local function lower_id(id)
+    return string.lower(tostring(id))
+end
+
+-- A new scan of the game's recipes. is_material(prefab): whether the type has the Material category. Reaches every
+-- item type through ItemPrefab.Prefabs (the LuaCs ItemPrefab static, DefaultLib/LibShared.lua:82; a PrefabCollection
+-- LuaCs registers, DefaultLuaRegistrar.cs:196): its GetEnumerator (PrefabCollection.cs:547) returns an enumerator of
+-- no registered type, which MoonSharp hands over as a callable iterator (ClrToScriptConversions.EnumerationToDynValue,
+-- EnumerableWrapper's __call), so the scan takes one type per call, a frame at a time.
+function M.new_recipe_scan(is_material)
+    for _, name in ipairs({ M.RECIPE_CLASS, M.BY_IDENTIFIER_CLASS, M.BY_TAG_CLASS, }) do LuaUserData.RegisterType(name) end
+    return {
+        next_prefab = ItemPrefab.Prefabs.GetEnumerator(),
+        is_material = is_material,
+        reading = true,
+        recipes = 0,
+        by_id = {}, -- lower-case identifier -> { recipe numbers }
+        by_tag = {}, -- lower-case tag -> { recipe numbers }
+        materials = {}, -- { { pid (lower case), tags = { lower-case tags }, prefab } }
+        mi = 1,
+        counts = {}, -- lower-case identifier -> N, for every Material type
+        prefab_of = {}, -- lower-case identifier -> ItemPrefab, for every Material type
+        prefabs = 0, -- item types read
+        done = false,
+    }
+end
+
+local function index_recipe(s, recipe)
+    -- FabricationRecipe.RequiredItems (FabricationRecipe.cs:178), an ImmutableArray of no registered type: an IList,
+    -- which MoonSharp turns into a table from 1 (TableConversions.ConvertIListToTable). A required item names a type
+    -- (RequiredItemByIdentifier.ItemPrefabIdentifier, :68) or a tag (RequiredItemByTag.Tag, :131). Told apart by
+    -- LuaUserData.TypeOf, the object's own type name (obj.GetType().FullName, LuaUserDataService.cs:91-98, also on the
+    -- sandboxed service, SafeLuaUserDataService.cs:158-161), not IsTargetType, which looks the type up by name in every
+    -- loaded assembly on each call (LuaUserDataService.cs:76-88, PluginManagementService.GetType).
+    local ids, tags = {}, {}
+    for _, req in ipairs(recipe.RequiredItems) do
+        local class = LuaUserData.TypeOf(req)
+        if class == M.BY_IDENTIFIER_CLASS then
+            ids[lower_id(req.ItemPrefabIdentifier)] = true
+        elseif class == M.BY_TAG_CLASS then
+            tags[lower_id(req.Tag)] = true
+        end
+    end
+    s.recipes = s.recipes + 1
+    local r = s.recipes
+    for id in pairs(ids) do
+        local list = s.by_id[id] or {}
+        list[#list + 1] = r
+        s.by_id[id] = list
+    end
+    for tag in pairs(tags) do
+        local list = s.by_tag[tag] or {}
+        list[#list + 1] = r
+        s.by_tag[tag] = list
+    end
+end
+
+local function read_prefab(s, prefab)
+    s.prefabs = s.prefabs + 1
+    -- ItemPrefab.FabricationRecipes (ItemPrefab.cs:240), an ImmutableDictionary of no registered type: an IDictionary,
+    -- which MoonSharp turns into a table keyed by recipe hash (ClrToScriptConversions.cs:135-137).
+    for _, recipe in pairs(prefab.FabricationRecipes) do index_recipe(s, recipe) end
+    if s.is_material(prefab) then
+        -- ItemPrefab.Tags (ItemPrefab.cs:280; the tags attribute, ItemPrefab.cs:1055-1064), an ImmutableHashSet: a
+        -- callable iterator, as above. A recipe's tag matches a type that has it (RequiredItemByTag.ItemPrefabs,
+        -- FabricationRecipe.cs:146).
+        local tags = {}
+        for tag in iter_clr(prefab.Tags) do tags[#tags + 1] = lower_id(tag) end
+        s.materials[#s.materials + 1] = { pid = lower_id(prefab.Identifier), tags = tags, prefab = prefab, }
+    end
+end
+
+local function count_material(s, m)
+    local seen, n = {}, 0
+    local function add(list)
+        for _, r in ipairs(list or {}) do
+            if not seen[r] then
+                seen[r] = true
+                n = n + 1
+            end
+        end
+    end
+    add(s.by_id[m.pid])
+    for _, tag in ipairs(m.tags) do add(s.by_tag[tag]) end
+    s.counts[m.pid] = n
+    s.prefab_of[m.pid] = m.prefab
+end
+
+-- One frame of the scan: at most SCAN_PER_FRAME item types read, then the Material types counted, stopping once
+-- M.clock reaches deadline (nil: no time limit), after one item type at least. Returns whether it is done; s.counts
+-- then holds N for every Material type (lower-case identifier), s.prefab_of its ItemPrefab.
+function M.recipe_scan_step(s, deadline)
+    local clock = M.clock
+    local n = 0
+    while s.reading do
+        if n > 0 and (n >= M.SCAN_PER_FRAME or (deadline ~= nil and clock() >= deadline)) then return false end
+        local prefab = s.next_prefab()
+        if prefab == nil then
+            s.reading = false
+        else
+            read_prefab(s, prefab)
+            n = n + 1
+        end
+    end
+    while s.mi <= #s.materials do
+        if n > 0 and deadline ~= nil and clock() >= deadline then return false end
+        count_material(s, s.materials[s.mi])
+        s.mi = s.mi + 1
+        n = n + 1
+    end
+    s.done = true
+    return true
+end
+
+-- Whether an item type has the Material category (manifest.category_set; one that cannot be read has not).
+function M.is_material(prefab)
+    local ok, set = pcall(win.manifest.category_set, prefab.Category)
+    return ok and set[material_flag] == true
+end
+
+-- One frame of the recipe scan (M.recipe_scan_step, M.SCAN_BUDGET of M.clock), started on the first call; nothing
+-- once it is done or failed. context: the asking tab's name for the console ("Sell.suggest", "Buy.suggest"). One that
+-- throws, or ends with no Material type used by any recipe, is logged once under it and leaves Suggest off for this
+-- load, on both tabs.
+function M.step(context)
+    if state == "done" or state == "failed" then return end
+    local ok, done = pcall(function()
+        if scan == nil then
+            scan = M.new_recipe_scan(M.is_material)
+            state = "working"
+        end
+        return M.recipe_scan_step(scan, M.clock() + M.SCAN_BUDGET)
+    end)
+    if not ok then
+        win.log_error_once(context, done)
+        scan, state = nil, "failed"
+        return
+    end
+    if done then
+        local any = false
+        for _, n in pairs(scan.counts) do
+            if n >= 1 then
+                any = true
+                break
+            end
+        end
+        if not any then
+            win.log_error_once(context, "the recipes gave no counts (no Material type is used in a recipe)")
+            scan, state = nil, "failed"
+            return
+        end
+        counts, prefabs = scan.counts, scan.prefab_of
+        scan, state = nil, "done"
+    end
+end
+
+-- The scan's state: "idle", "working", "done" or "failed".
+function M.state()
+    return state
+end
+
+-- N per Material type ({ [lower-case pid] = N }) and each one's ItemPrefab ({ [lower-case pid] = prefab }) once the
+-- scan is done; nil before.
+function M.counts()
+    return counts, prefabs
+end
+
+-- The keep setting ----------------------------------------------------------------------------------------------------
+
+-- The keep setting (a list setting, else a string one, as organize.lua finds its sort order), or nil: one not found or
+-- whose lookup throws gives Normal keep levels, said once in the console.
+local function find_keep()
+    if ConfigService == nil or SBQ.Package == nil then return nil end
+    local why = "not found"
+    for _, kind in ipairs({ SettingList ~= nil and SettingList.String or false, SettingBase ~= nil and SettingBase.String or false, }) do
+        if kind then
+            local ok, has, setting = pcall(function()
+                return ConfigService.TryGetConfig(kind, SBQ.Package, M.KEEP_SETTING)
+            end)
+            if ok and has == true and setting ~= nil then return setting end
+            if not ok then why = "could not be read (" .. (tostring(has):match("^[^\r\n]*") or "") .. ")" end
+        end
+    end
+    SBQ.log("setting " .. M.KEEP_SETTING .. " " .. why .. "; Suggest keeps the Normal levels.")
+    return nil
+end
+
+local function value_of(setting)
+    return setting.Value
+end
+
+-- The keep setting's scale (a name in M.SUGGEST_SCALES), read live; Normal when the setting is missing, unreadable or
+-- another (each said once in the console).
+function M.scale()
+    if keep_setting == nil then return "Normal" end
+    local ok, value = pcall(value_of, keep_setting)
+    if not ok then
+        win.log_error_once("reading " .. M.KEEP_SETTING, value)
+        return "Normal"
+    end
+    if M.SUGGEST_SCALES[value] == nil then
+        win.log_error_once("reading " .. M.KEEP_SETTING, "the value " .. tostring(value)
+            .. " is not Less, Normal or More; Suggest keeps the Normal levels")
+        return "Normal"
+    end
+    return value
+end
+
+-- window: the window's module (tablet.lua), loaded and installed. Called by each tab's install; the first call of a
+-- load finds the Material category and the keep setting (said once when missing). The scan is never reset here.
+function M.install(window)
+    win = window
+    if material_flag == nil then
+        for _, c in ipairs(window.manifest.CATEGORIES) do
+            if c.name == "Material" then material_flag = c.flag end
+        end
+    end
+    if not keep_looked then
+        keep_looked = true
+        keep_setting = find_keep()
+    end
+end
+
+return M

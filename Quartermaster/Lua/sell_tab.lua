@@ -10,15 +10,17 @@
 -- SellingEnabled off turns all of selling off (this tab, quick selling, Suggest; store.lua drops its quality lines);
 -- SellFromWindow off only this tab. Loaded by Lua/Autorun/init.lua from the module list (modules.lua) once the window
 -- has loaded; its install adds the tab to the window. Client-side only.
--- luacheck: read globals Quartermaster GUI Vector2 LuaUserData ConfigService SettingBase SettingList
+-- luacheck: read globals Quartermaster GUI Vector2 LuaUserData
 
 local SBQ = Quartermaster
 local core = SBQ.core
 local shared = SBQ.shared
 local sell = dofile(SBQ.Path .. "/Lua/sell.lua")
+local materials = dofile(SBQ.Path .. "/Lua/materials.lua")
 
 local M = {}
 M.sell = sell
+M.materials = materials
 
 -- The tab's id (its buttons' UserData "qm_tab:sell", the window's view.tab, its panel at view.sell) and the name its
 -- errors are logged under ("Sell.render", ...).
@@ -47,8 +49,8 @@ M.SELL_MERCHANT_SETTING = "SellNeedsMerchant"
 M.SUGGEST_SETTING = "SellSuggest"
 M.SWITCHES = { M.SELLING_SETTING, M.SELL_SETTING, M.QUICK_SELL_SETTING, M.SELL_MERCHANT_SETTING, M.SUGGEST_SETTING, }
 M.SWITCH_DEFAULTS = { [M.QUICK_SELL_SETTING] = false, [M.SELL_MERCHANT_SETTING] = false, }
--- The Suggest button's keep levels (sell.SUGGEST_SCALES: Less, Normal, More), a list setting; Normal when not found.
-M.SUGGEST_KEEP_SETTING = "SellSuggestKeep"
+-- The Suggest button's keep levels (materials.lua's, shared with the Buy tab: Less, Normal, More), a list setting.
+M.SUGGEST_KEEP_SETTING = materials.KEEP_SETTING
 -- Seconds between checks whether a sale may be made now (sell.status), while a window is open and selling is on.
 M.SELL_STATUS_INTERVAL = 0.5
 -- The sale messages' colour: a green of the mod's own (the game's GUIStyle.Green is 154,213,163, style.xml:7).
@@ -83,16 +85,14 @@ local sell_alloc, sell_alloc_key = nil, nil
 local sell_categories = {} -- { [category flag] = item types of sell_result with it }
 local sell_where = nil -- the stores the last status check may sell to (step_sell_status)
 local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened for, close: No's }), one at a time
--- The Suggest button (suggest): the recipe scan in progress (scan, sell.new_recipe_scan), its state ("idle" until the
--- Sell tab is first shown with the SellSuggest switch on, "working", "done", "failed"), its counts once done ({
--- [lower-case pid] = N }), read once per load; key: the keep scale while suggestions are shown (the switch on and the
--- scan done), else false, and version, bumped when it changes (the rows' tooltips are written again).
--- keep: the SellSuggestKeep setting, when found. snap: the copies aboard outside the Sell list ({ seq = the window's
+-- The Suggest button (suggest): the recipe scan, its state and the keep levels are materials.lua's (read once per load,
+-- shared with the Buy tab; the scan starts the first time either tab is shown with its Suggest switch on). key: the
+-- keep scale while suggestions are shown (the switch on and the scan done), else false, and version, bumped when it
+-- changes (the rows' tooltips are written again). snap: the copies aboard outside the Sell list ({ seq = the window's
 -- count sequence of the Manifest count it was taken for, extra = { [pid] = n } }, suggest.take_snapshot); shown_snap:
--- the one the tooltips were last written for (a new one bumps version too: the tooltips say how many are aboard).
--- material_flag: the Material category's flag (manifest.CATEGORIES). The Suggest functions are its fields too.
-local suggest = { scan = nil, state = "idle", counts = nil, key = false, version = 0, keep = nil, snap = nil,
-    shown_snap = false, material_flag = nil, }
+-- the one the tooltips were last written for (a new one bumps version too: the tooltips say how many are aboard). The
+-- Suggest functions are its fields too.
+local suggest = { key = false, version = 0, snap = nil, shown_snap = false, }
 -- Suggest's narrowed view (a panel's sv.narrow: { pids, epoch, cart }): bumping narrow_epoch ends every panel's (a
 -- Clear, a cart sale that sold something, round end). frame_no counts the frames a window is open (M.state), so a panel
 -- tells a frame it was not shown (its tab or window left: a window opens on the Manifest), which ends its view too.
@@ -102,10 +102,6 @@ local narrow_epoch, frame_no = 0, 0
 
 local function log_error_once(context, err)
     win.log_error_once(context, err)
-end
-
-local function value_of(setting)
-    return setting.Value
 end
 
 -- Whether a switch (M.SWITCHES) is on, read live; one not found or unreadable has its default (tablet.read_switch).
@@ -322,23 +318,6 @@ local function clamp_cart()
     if changed then cart_version = cart_version + 1 end
 end
 
--- The keep setting's scale (a name in sell.SUGGEST_SCALES), Normal when the setting is missing, unreadable or another
--- (each said once in the console).
-function suggest.scale()
-    if suggest.keep == nil then return "Normal" end
-    local ok, value = pcall(value_of, suggest.keep)
-    if not ok then
-        log_error_once("reading " .. M.SUGGEST_KEEP_SETTING, value)
-        return "Normal"
-    end
-    if sell.SUGGEST_SCALES[value] == nil then
-        log_error_once("reading " .. M.SUGGEST_KEEP_SETTING, "the value " .. tostring(value)
-            .. " is not Less, Normal or More; Suggest keeps the Normal levels")
-        return "Normal"
-    end
-    return value
-end
-
 -- The snapshot for the window's latest complete Manifest count, once a Sell read has finished after it; else nil
 -- (no count yet in this open of the window, or no read finished since the count).
 function suggest.ready()
@@ -386,11 +365,12 @@ end
 -- and the rest over the next frames, as for a picker click. Does nothing while there is no snapshot (suggest.ready;
 -- the button is greyed then), and returns false then, else true. Sells nothing.
 function suggest.fill_cart()
-    if sell_result == nil or suggest.counts == nil or suggest.ready() == nil then return false end
-    local scale = suggest.scale()
+    local counts = materials.counts()
+    if sell_result == nil or counts == nil or suggest.ready() == nil then return false end
+    local scale = materials.scale()
     local changed = false
     for _, group in ipairs(sell_result.groups) do
-        local keep = sell.keep_level(suggest.counts[string.lower(group.pid)], scale)
+        local keep = materials.keep_level(counts[string.lower(group.pid)], scale)
         if keep ~= nil then
             local choice = sell.suggest_choice(group.count_by_variant, group.total, keep,
                 suggest.aboard(group.pid, group.total))
@@ -442,9 +422,10 @@ end
 -- many are aboard (suggest.aboard, with its sellable copies) when there is a snapshot; nil for a type it never
 -- suggests.
 function suggest.tip(pid, texts, sellable)
-    if not suggest.key or suggest.counts == nil then return nil end
-    local n = suggest.counts[string.lower(pid)]
-    local keep = sell.keep_level(n, suggest.key)
+    local counts = materials.counts()
+    if not suggest.key or counts == nil then return nil end
+    local n = counts[string.lower(pid)]
+    local keep = materials.keep_level(n, suggest.key)
     if keep == nil then return nil end
     local template = n == 1 and texts.sell_suggest_tip_one or texts.sell_suggest_tip
     local tip = fill(template, n):gsub("%[keep%]", tostring(keep))
@@ -468,47 +449,6 @@ function suggest.set_name_tip(entry, name, tip)
         entry.name.CanBeFocused = cut
     end
     entry.name_tip = key
-end
-
--- Whether an item type has the Material category (manifest.category_set; one that cannot be read has not).
-function suggest.is_material(prefab)
-    local ok, set = pcall(win.manifest.category_set, prefab.Category)
-    return ok and set[suggest.material_flag] == true
-end
-
--- One frame of the recipe scan (sell.recipe_scan_step, sell.SCAN_BUDGET of sell.clock), started on the first call.
--- One that throws is logged once and leaves Suggest off for this load.
-function suggest.step()
-    if suggest.state == "done" or suggest.state == "failed" then return end
-    local ok, done = pcall(function()
-        if suggest.scan == nil then
-            suggest.scan = sell.new_recipe_scan(suggest.is_material)
-            suggest.state = "working"
-        end
-        return sell.recipe_scan_step(suggest.scan, sell.clock() + sell.SCAN_BUDGET)
-    end)
-    if not ok then
-        log_error_once("Sell.suggest", done)
-        suggest.scan, suggest.state = nil, "failed"
-        return
-    end
-    if done then
-        -- A scan in which no Material type has a recipe found nothing to suggest: failed, not done.
-        local any = false
-        for _, n in pairs(suggest.scan.counts) do
-            if n >= 1 then
-                any = true
-                break
-            end
-        end
-        if not any then
-            log_error_once("Sell.suggest", "the recipes gave no counts (no Material type is used in a recipe)")
-            suggest.scan, suggest.state = nil, "failed"
-            return
-        end
-        suggest.counts = suggest.scan.counts
-        suggest.scan, suggest.state = nil, "done"
-    end
 end
 
 local function say(message)
@@ -1027,7 +967,8 @@ local function sell_render(view, sv, quick, suggest_on)
     if narrow ~= nil then
         suggest_shown = "narrow"
     elseif suggest_on then
-        suggest_shown = suggest.state == "failed" and "failed" or suggest.state ~= "done" and "working"
+        local state = materials.state()
+        suggest_shown = state == "failed" and "failed" or state ~= "done" and "working"
             or sell_result ~= nil and suggest.ready() ~= nil and "on" or "waiting"
     end
     if sv.suggest_shown ~= suggest_shown then
@@ -1273,24 +1214,6 @@ local function step_sell_read(now)
     return true
 end
 
--- The Suggest button's keep setting (a list setting, else a string one, as organize.lua finds its sort order), or nil:
--- one not found or whose lookup throws gives Normal keep levels, said once in the console.
-function suggest.find_keep()
-    if ConfigService == nil or SBQ.Package == nil then return nil end
-    local why = "not found"
-    for _, kind in ipairs({ SettingList ~= nil and SettingList.String or false, SettingBase ~= nil and SettingBase.String or false, }) do
-        if kind then
-            local ok, has, setting = pcall(function()
-                return ConfigService.TryGetConfig(kind, SBQ.Package, M.SUGGEST_KEEP_SETTING)
-            end)
-            if ok and has == true and setting ~= nil then return setting end
-            if not ok then why = "could not be read (" .. (tostring(has):match("^[^\r\n]*") or "") .. ")" end
-        end
-    end
-    SBQ.log("setting " .. M.SUGGEST_KEEP_SETTING .. " " .. why .. "; Suggest keeps the Normal levels.")
-    return nil
-end
-
 -- The tab (tablet.lua's tab contract) -------------------------------------------------------------------------------
 
 function M.label()
@@ -1349,8 +1272,8 @@ end
 function M.read(now, shown)
     local read_frame = false
     if shown then read_frame = step_sell_read(now) == true else sell_read = nil end
-    if shown and frame_suggest and not read_frame then suggest.step() end
-    local scale = frame_suggest and suggest.state == "done" and suggest.scale() or false
+    if shown and frame_suggest and not read_frame then materials.step("Sell.suggest") end
+    local scale = frame_suggest and materials.state() == "done" and materials.scale() or false
     local snap = suggest.ready() or false
     if scale ~= suggest.key or (scale and suggest.shown_snap ~= snap) then
         suggest.key = scale
@@ -1402,8 +1325,8 @@ end
 -- complete read), cart ({ [line key] = qty }), reading (a read is in progress), suggest (the recipe scan's state),
 -- suggest_counts ({ [lower-case pid] = N } once it is done) }.
 function M.get_sell()
-    return { state = sell_state, result = sell_result, cart = cart, reading = sell_read ~= nil, suggest = suggest.state,
-        suggest_counts = suggest.counts, }
+    return { state = sell_state, result = sell_result, cart = cart, reading = sell_read ~= nil, suggest = materials.state(),
+        suggest_counts = (materials.counts()), }
 end
 
 -- window: the window's module (tablet.lua), loaded and installed. Resets the tab, reaches the sale's types, statics
@@ -1414,15 +1337,10 @@ function M.install(window)
     frame_on, frame_quick, frame_suggest = false, false, false
     reset_sell()
     slow_list_said = false
-    suggest.scan, suggest.state, suggest.counts = nil, "idle", nil
     suggest.key, suggest.version = false, 0
-    suggest.material_flag = nil
-    for _, c in ipairs(win.manifest.CATEGORIES) do
-        if c.name == "Material" then suggest.material_flag = c.flag end
-    end
+    materials.install(win)
     sell.install(win.try)
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
-    suggest.keep = suggest.find_keep()
     return win.add_tab(M)
 end
 

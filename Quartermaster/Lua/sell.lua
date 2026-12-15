@@ -5,7 +5,7 @@
 -- (Store.cs:2492-2536), its copies steered by store.lua (store.sell_steered). Where the crew is and which stores it may
 -- reach are outpost.lua's checks, shared with other tabs; the store feature and the SellSubItems permission are
 -- selling's own. Client-side only. Loaded by sell_tab.lua via dofile.
--- luacheck: read globals Quartermaster LuaUserData Character Game TextManager Submarine ItemPrefab
+-- luacheck: read globals Quartermaster LuaUserData Character Game TextManager Submarine
 
 local SBQ = Quartermaster
 local core = SBQ.core
@@ -705,39 +705,11 @@ end
 
 -- Suggest -----------------------------------------------------------------------------------------------------
 -- The Sell tab's Suggest button fills the cart with surplus crafting materials: of each item type with the Material
--- category that the game's fabrication recipes use, every copy aboard above a keep level, capped at the copies the
--- store would sell. Aboard is the copies on the Sell list now plus the others aboard as the window's latest Manifest
--- count found them (docked same-team craft, the crew, places the store does not sell from; tablet.lua's
--- suggest.aboard): those count toward what is kept, and a sale lowers it at the next read. N, the recipes that use a
--- type (by its identifier or by a tag it has, each recipe counted once per type), sets the level: N >= 40 keeps 64,
--- 20 to 39 keeps 32, 9 to 19 keeps 16, 1 to 8 keeps 8; a type no recipe uses is never suggested. The keep setting
--- scales it (Less: half, More: double, rounded up). The recipes are read once per load (new_recipe_scan, recipe_scan_step).
-
-M.SUGGEST_TIERS = { { min = 40, keep = 64, }, { min = 20, keep = 32, }, { min = 9, keep = 16, }, { min = 1, keep = 8, }, }
-M.SUGGEST_SCALES = { Less = 0.5, Normal = 1, More = 2, }
--- Item types one frame of the recipe scan reads at most, and the mod's time one frame of it may take (seconds, on
--- M.clock): a frame stops once it has passed, after one item type at least.
-M.SCAN_PER_FRAME = 50
-M.SCAN_BUDGET = 0.002
--- FabricationRecipe (FabricationRecipe.cs:11) is not registered by LuaCs; its two required-item classes are
--- (DefaultLuaRegistrar.cs:157-158), registered again here at no cost.
-M.RECIPE_CLASS = "Barotrauma.FabricationRecipe"
-M.BY_IDENTIFIER_CLASS = "Barotrauma.FabricationRecipe+RequiredItemByIdentifier"
-M.BY_TAG_CLASS = "Barotrauma.FabricationRecipe+RequiredItemByTag"
-
--- The copies of a type with n recipes to keep at the keep setting scale ("Less", "Normal", "More"; another: "Normal");
--- nil when n < 1.
-function M.keep_level(n, scale)
-    if type(n) ~= "number" or n < 1 then return nil end
-    local keep = 0
-    for _, tier in ipairs(M.SUGGEST_TIERS) do
-        if n >= tier.min then
-            keep = tier.keep
-            break
-        end
-    end
-    return math.ceil(keep * (M.SUGGEST_SCALES[scale] or 1))
-end
+-- category that the game's fabrication recipes use, every copy aboard above its recommended level (materials.lua,
+-- shared with the Buy tab), capped at the copies the store would sell. Aboard is the copies on the Sell list now plus
+-- the others aboard as the window's latest Manifest count found them (docked same-team craft, the crew, places the
+-- store does not sell from; sell_tab.lua's suggest.aboard): those count toward what is kept, and a sale lowers it at
+-- the next read.
 
 -- A type's suggestion ({ [variant] = qty }) from its sellable copies (count_by_variant, total of them): its copies
 -- aboard above keep (none when keep is nil), at most the sellable copies, taken lowest variant first as the row picker
@@ -746,118 +718,6 @@ end
 function M.suggest_choice(count_by_variant, total, keep, aboard)
     if keep == nil then return {} end
     return core.reconcile_choice(count_by_variant, {}, math.max(0, math.max(aboard or total, total) - keep)) or {}
-end
-
-local function lower_id(id)
-    return string.lower(tostring(id))
-end
-
--- A new scan of the game's recipes. is_material(prefab): whether the type has the Material category. Reaches every
--- item type through ItemPrefab.Prefabs (the LuaCs ItemPrefab static, DefaultLib/LibShared.lua:82; a PrefabCollection
--- LuaCs registers, DefaultLuaRegistrar.cs:196): its GetEnumerator (PrefabCollection.cs:547) returns an enumerator of
--- no registered type, which MoonSharp hands over as a callable iterator (ClrToScriptConversions.EnumerationToDynValue,
--- EnumerableWrapper's __call), so the scan takes one type per call, a frame at a time.
-function M.new_recipe_scan(is_material)
-    for _, name in ipairs({ M.RECIPE_CLASS, M.BY_IDENTIFIER_CLASS, M.BY_TAG_CLASS, }) do LuaUserData.RegisterType(name) end
-    return {
-        next_prefab = ItemPrefab.Prefabs.GetEnumerator(),
-        is_material = is_material,
-        reading = true,
-        recipes = 0,
-        by_id = {}, -- lower-case identifier -> { recipe numbers }
-        by_tag = {}, -- lower-case tag -> { recipe numbers }
-        materials = {}, -- { { pid (lower case), tags = { lower-case tags } } }
-        mi = 1,
-        counts = {}, -- lower-case identifier -> N, for every Material type
-        prefabs = 0,
-        done = false,
-    }
-end
-
-local function index_recipe(scan, recipe)
-    -- FabricationRecipe.RequiredItems (FabricationRecipe.cs:178), an ImmutableArray of no registered type: an IList,
-    -- which MoonSharp turns into a table from 1 (TableConversions.ConvertIListToTable). A required item names a type
-    -- (RequiredItemByIdentifier.ItemPrefabIdentifier, :68) or a tag (RequiredItemByTag.Tag, :131). Told apart by
-    -- LuaUserData.TypeOf, the object's own type name (obj.GetType().FullName, LuaUserDataService.cs:91-98, also on the
-    -- sandboxed service, SafeLuaUserDataService.cs:158-161), not IsTargetType, which looks the type up by name in every
-    -- loaded assembly on each call (LuaUserDataService.cs:76-88, PluginManagementService.GetType).
-    local ids, tags = {}, {}
-    for _, req in ipairs(recipe.RequiredItems) do
-        local class = LuaUserData.TypeOf(req)
-        if class == M.BY_IDENTIFIER_CLASS then
-            ids[lower_id(req.ItemPrefabIdentifier)] = true
-        elseif class == M.BY_TAG_CLASS then
-            tags[lower_id(req.Tag)] = true
-        end
-    end
-    scan.recipes = scan.recipes + 1
-    local r = scan.recipes
-    for id in pairs(ids) do
-        local list = scan.by_id[id] or {}
-        list[#list + 1] = r
-        scan.by_id[id] = list
-    end
-    for tag in pairs(tags) do
-        local list = scan.by_tag[tag] or {}
-        list[#list + 1] = r
-        scan.by_tag[tag] = list
-    end
-end
-
-local function read_prefab(scan, prefab)
-    scan.prefabs = scan.prefabs + 1
-    -- ItemPrefab.FabricationRecipes (ItemPrefab.cs:240), an ImmutableDictionary of no registered type: an IDictionary,
-    -- which MoonSharp turns into a table keyed by recipe hash (ClrToScriptConversions.cs:135-137).
-    for _, recipe in pairs(prefab.FabricationRecipes) do index_recipe(scan, recipe) end
-    if scan.is_material(prefab) then
-        -- ItemPrefab.Tags (ItemPrefab.cs:280; the tags attribute, ItemPrefab.cs:1055-1064), an ImmutableHashSet: a
-        -- callable iterator, as above. A recipe's tag matches a type that has it (RequiredItemByTag.ItemPrefabs,
-        -- FabricationRecipe.cs:146).
-        local tags = {}
-        for tag in iter_clr(prefab.Tags) do tags[#tags + 1] = lower_id(tag) end
-        scan.materials[#scan.materials + 1] = { pid = lower_id(prefab.Identifier), tags = tags, }
-    end
-end
-
-local function count_material(scan, m)
-    local seen, n = {}, 0
-    local function add(list)
-        for _, r in ipairs(list or {}) do
-            if not seen[r] then
-                seen[r] = true
-                n = n + 1
-            end
-        end
-    end
-    add(scan.by_id[m.pid])
-    for _, tag in ipairs(m.tags) do add(scan.by_tag[tag]) end
-    scan.counts[m.pid] = n
-end
-
--- One frame of the scan: at most SCAN_PER_FRAME item types read, then the Material types counted, stopping once
--- M.clock reaches deadline (nil: no time limit), after one item type at least. Returns whether it is done; scan.counts
--- then holds N for every Material type (lower-case identifier).
-function M.recipe_scan_step(scan, deadline)
-    local clock = M.clock
-    local n = 0
-    while scan.reading do
-        if n > 0 and (n >= M.SCAN_PER_FRAME or (deadline ~= nil and clock() >= deadline)) then return false end
-        local prefab = scan.next_prefab()
-        if prefab == nil then
-            scan.reading = false
-        else
-            read_prefab(scan, prefab)
-            n = n + 1
-        end
-    end
-    while scan.mi <= #scan.materials do
-        if n > 0 and deadline ~= nil and clock() >= deadline then return false end
-        count_material(scan, scan.materials[scan.mi])
-        scan.mi = scan.mi + 1
-        n = n + 1
-    end
-    scan.done = true
-    return true
 end
 
 return M

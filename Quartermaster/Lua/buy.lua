@@ -212,6 +212,123 @@ function M.cart_total(cart, lines)
     return { count = count, total = total, }
 end
 
+-- Suggest's fill: the copies of each material it fills to buy, within budget. wants: an array of { pid, keep (its
+-- recommended level), aboard (below keep), n (the recipes that use it), group (buy.read_step's: lines cheapest first) };
+-- max_of(line): how many of a line may be in the cart. One copy at a time goes to the material with the lowest
+-- (aboard + filled) / keep (ties: more recipes, then identifier), from its cheapest line with room; a material reaches
+-- its level, runs out of lines with room, or has its next copy cost more than the budget left, and is passed over for
+-- good (the others go on). Spread over frames: new_suggest_fill, then suggest_fill_step until it returns true; job.result
+-- is then { alloc = { [line key] = qty }, spent, short (a copy did not fit the budget) }.
+function M.new_suggest_fill(wants, max_of, budget)
+    local job = { states = {}, heap = {}, size = 0, left = budget, max_of = max_of,
+        result = { alloc = {}, spent = 0, short = false, }, done = false, }
+    for i, w in ipairs(wants) do
+        job.states[i] = { w = w, filled = 0, li = 0, room = 0, }
+    end
+    -- Everything up to the levels within the budget: no copy is ever passed over, so the order does not matter and
+    -- the job is done at once.
+    local cost, takes = 0, {}
+    for _, w in ipairs(wants) do
+        local lines, need = w.group.lines, w.keep - w.aboard
+        for li = 1, w.group.n_lines do
+            if need <= 0 then break end
+            local k = math.min(math.max(max_of(lines[li]), 0), need)
+            if k > 0 then
+                cost = cost + k * lines[li].price
+                need = need - k
+                takes[#takes + 1] = { key = lines[li].key, k = k, }
+            end
+        end
+    end
+    if cost <= budget then
+        local alloc = job.result.alloc
+        for _, t in ipairs(takes) do alloc[t.key] = (alloc[t.key] or 0) + t.k end
+        job.result.spent = cost
+        job.done = true
+        return job
+    end
+    for _, st in ipairs(job.states) do
+        if st.w.aboard < st.w.keep then
+            job.size = job.size + 1
+            job.heap[job.size] = st
+        end
+    end
+    job.sorted = false
+    return job
+end
+
+-- Whether material a comes before b: the lower share of its level filled, then more recipes, then identifier.
+local function fill_before(a, b)
+    local x = (a.w.aboard + a.filled) * b.w.keep
+    local y = (b.w.aboard + b.filled) * a.w.keep
+    if x ~= y then return x < y end
+    if a.w.n ~= b.w.n then return a.w.n > b.w.n end
+    return a.w.pid < b.w.pid
+end
+
+local function fill_sift_down(heap, size, i)
+    while true do
+        local l, r, m = 2 * i, 2 * i + 1, i
+        if l <= size and fill_before(heap[l], heap[m]) then m = l end
+        if r <= size and fill_before(heap[r], heap[m]) then m = r end
+        if m == i then return end
+        heap[i], heap[m] = heap[m], heap[i]
+        i = m
+    end
+end
+
+-- One frame of the fill: copies given out until it is done or M.clock reaches deadline (nil: no time limit), after one
+-- copy at least. Returns whether it is done.
+function M.suggest_fill_step(job, deadline)
+    if job.done then return true end
+    local heap, max_of, result = job.heap, job.max_of, job.result
+    local alloc = result.alloc
+    if not job.sorted then
+        for i = math.floor(job.size / 2), 1, -1 do fill_sift_down(heap, job.size, i) end
+        job.sorted = true
+    end
+    local clock = M.clock
+    local n = 0
+    while job.size > 0 do
+        if n > 0 and deadline ~= nil and clock() >= deadline then return false end
+        n = n + 1
+        local st = heap[1]
+        -- Its cheapest line with room (lines cheapest first; a line once full stays full).
+        local lines, n_lines = st.w.group.lines, st.w.group.n_lines
+        while st.room <= 0 and st.li < n_lines do
+            st.li = st.li + 1
+            st.room = max_of(lines[st.li])
+        end
+        local line = st.room > 0 and lines[st.li] or nil
+        local drop = line == nil
+        if line ~= nil and line.price > job.left then
+            result.short, drop = true, true
+        end
+        if not drop then
+            alloc[line.key] = (alloc[line.key] or 0) + 1
+            st.room, st.filled = st.room - 1, st.filled + 1
+            result.spent = result.spent + line.price
+            job.left = job.left - line.price
+            drop = st.w.aboard + st.filled >= st.w.keep
+        end
+        if drop then
+            heap[1] = heap[job.size]
+            heap[job.size] = nil
+            job.size = job.size - 1
+        end
+        if job.size > 0 then fill_sift_down(heap, job.size, 1) end
+    end
+    job.done = true
+    return true
+end
+
+-- The fill in one go (new_suggest_fill and suggest_fill_step with no time limit): its result.
+function M.suggest_fill(wants, max_of, budget)
+    local job = M.new_suggest_fill(wants, max_of, budget)
+    while not M.suggest_fill_step(job, nil) do end
+    return job.result
+end
+
 -- Game calls ---------------------------------------------------------------------------------------------------
 
 local function first_line(err)
@@ -432,6 +549,25 @@ local function bought_by_delivery(cm, info)
             end
             local immediate = pi.DeliverImmediately == true
             by[immediate] = by[immediate] + (tonumber(pi.Quantity) or 0)
+        end
+    end
+    return out
+end
+
+-- How many of each item type the location's stores (every one, reachable or not: outpost.stores_of) hold for the next
+-- round ({ [lower-case pid] = n }): the purchases not delivered at once (DeliverImmediately false; the Departure delivery,
+-- and Cargo in multiplayer), from CargoManager.GetPurchasedItems (CargoManager.cs:483-486). They stay in that list until
+-- the next round starts (CargoManager.CreatePurchasedItems delivers them to the sub and clears it, CargoManager.cs:703-714,
+-- called at SinglePlayerCampaign.cs:223; the server's version is server_CargoManager.cs:535-544), so Suggest counts them as
+-- aboard and a second click before departure does not buy the same shortage again.
+function M.pending_departure(cm, location)
+    local out = {}
+    for _, info in ipairs(outpost.stores_of(location)) do
+        for pi in iter_clr(cm.GetPurchasedItems(info, false)) do
+            if pi ~= nil and pi.DeliverImmediately ~= true then
+                local pid = lower_id(pi.ItemPrefabIdentifier)
+                out[pid] = (out[pid] or 0) + (tonumber(pi.Quantity) or 0)
+            end
         end
     end
     return out

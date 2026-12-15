@@ -54,7 +54,11 @@
 -- for the load (greyed with unavailable(), its yes/no box closed), the windows on it go back to the Manifest, and every
 -- other tab keeps working; a box or button left on screen must then do nothing (window.is_tab_broken(id)). The window
 -- gives tabs: try(context, fn), log_error_once(context, err), get_texts() (partial), quality_names(), counted(),
--- update_category_buttons(view), is_tab_broken(id), find_switches(names, defaults) (the bool settings by name, looked up
+-- update_category_buttons(view), is_tab_broken(id), request_count(id, view) (a fresh Manifest count for the tab
+-- shown in view: a pass in flight is dropped and a new one starts at once, run while view shows the tab within the usual
+-- per-frame limits, the tab not reading meanwhile; returns a request whose state is "counting", then "done" (seq: its
+-- count_seq; the count is counted()'s) or "failed", or "dropped" when view is closed or leaves the tab, the round ends
+-- or another request replaces it), find_switches(names, defaults) (the bool settings by name, looked up
 -- once at install, a missing one said once: { [name] = setting }; defaults[name] == false means off when missing) and
 -- read_switch(found, defaults, name) (a switch read live, its default when missing or unreadable), ui (ui.lua: rows,
 -- text blocks, cut text, pickers, the footer, the yes/no box; its placeholder, note, apply_layout and append_layout keep
@@ -199,6 +203,9 @@ local pass = nil -- the pass in progress (manifest.new_pass; pass.finish once it
 -- until its rows are on screen; ended: the pass, once it ended complete.
 local stats = nil
 local report_pending = false -- a window opened and its console line is not printed yet
+-- A tab's request for a fresh count (M.request_count): { tab = id, view, state = "counting", "done", "failed" or
+-- "dropped", seq = count_seq once done }; nil when none was made.
+local count_request = nil
 local was_open = false
 local texts_cache = nil
 local labels_cache = nil
@@ -494,6 +501,8 @@ local function end_pass(now)
     local done = pass
     pass = nil
     last_scan = now
+    local request = count_request ~= nil and count_request.state == "counting" and count_request or nil
+    if request ~= nil and not done.complete then request.state = "failed" end
     if not done.complete then
         if rows == nil and not count_failed then
             count_failed = true
@@ -520,7 +529,14 @@ local function end_pass(now)
         count_failed = false
         rows_version = rows_version + 1
     end
+    if request ~= nil then request.state, request.seq = "done", count_seq end
     return done
+end
+
+-- A count request still waiting is dropped (its window closed or left the tab, the round ended, a new one).
+local function drop_count_request()
+    if count_request ~= nil and count_request.state == "counting" then count_request.state = "dropped" end
+    count_request = nil
 end
 
 -- One frame of the pass in progress: a budget of items read, or once every list is read, a budget of finishing
@@ -1797,7 +1813,9 @@ local function tick(dt)
     -- off is closed as No; with none shown a read in progress is dropped).
     for _, tab in ipairs(tabs) do tab_call(tab, "tick", #open > 0) end
     if #open == 0 then
-        -- Closed: no scanning. A pass in progress, finishing work included, is dropped (a tab's read by its tick).
+        -- Closed: no scanning. A pass in progress, finishing work included, is dropped (a tab's read by its tick), and
+        -- so is a count request.
+        drop_count_request()
         pass = nil
         stats = nil
         was_open = false
@@ -1837,12 +1855,28 @@ local function tick(dt)
     -- for that tab instead, and only one tab reads in a frame (the first shown; a second waits). A tab that waits for a
     -- complete count (wants_count) has a pass in flight while this open of the window has no complete count yet
     -- finished first, and its reads start when it ends.
+    -- A tab's count request (M.request_count) counts while its window shows the tab, that tab not reading meanwhile;
+    -- the window closed or on another tab drops it.
     local counting = rows == nil and pass ~= nil
+    local request = count_request
+    if request ~= nil and request.state == "counting" then
+        local shown = false
+        for _, view in ipairs(open) do
+            if view == request.view and view.tab == request.tab then shown = true end
+        end
+        if not shown then
+            drop_count_request()
+            request = nil
+        end
+    else
+        request = nil
+    end
     local manifest_needed, reader = false, nil
     for _, view in ipairs(open) do
         local module = tab_by_id[view.tab]
         local st = module ~= nil and tab_status[module.id] or nil
-        if st == nil or st.state ~= "ok" or (counting and tab_call(module, "wants_count") == true) then
+        if st == nil or st.state ~= "ok" or (counting and tab_call(module, "wants_count") == true)
+            or (request ~= nil and module.id == request.tab) then
             manifest_needed = true
         elseif reader == nil then
             reader = module
@@ -1999,6 +2033,7 @@ function M.round_end()
     scan_tablets = {}
     scan_tablets_version = scan_tablets_version + 1
     pass_finders = {}
+    drop_count_request()
     pass = nil
     stats = nil
     was_open = false
@@ -2047,6 +2082,17 @@ function M.counted()
     return rows, rows_by_pid, count_seq
 end
 
+-- A fresh count for the tab id shown in view (the contract at the top of this file): a request made before and still
+-- waiting is dropped, and so is the pass in flight; the new pass starts at the next frame, whatever REFRESH_INTERVAL.
+function M.request_count(id, view)
+    drop_count_request()
+    count_request = { tab = id, view = view, state = "counting", seq = nil, }
+    pass = nil
+    stats = nil
+    last_scan = nil
+    return count_request
+end
+
 -- Registers the per-frame check. Re-running it (cl_reloadlua) replaces the hook under the same name, removes the
 -- previous load's window patch (so its hotkey window is no longer shown), and the first tick of the new load
 -- removes the previous load's window content from each tablet's frame.
@@ -2074,6 +2120,7 @@ function M.install()
     pass = nil
     stats = nil
     report_pending = false
+    count_request = nil
     was_open = false
     texts_cache = nil
     labels_cache = nil
