@@ -41,8 +41,8 @@
 --                 progress). Never called while the tab is not shown, so it costs nothing then.
 --   wants_count() whether, while shown, it waits for a complete Manifest count (the window finishes a count in flight
 --                 that has none yet before the tab reads).
---   count(flag)   how many entries of its list have the category flag (its category buttons; 0 greys one). The window
---                 asks only when the view's tab or category changes: a tab whose counts change otherwise (a new read)
+--   count(flag, view)    how many entries of its list in view have the category flag (its category buttons; 0 greys
+--                 one). The window asks only when the view's tab or category changes: a tab whose counts change otherwise (a new read)
 --                 calls window.update_category_buttons(view) for each view showing it.
 --   tick(any_open)       every frame, with a window open or not, the one call besides state while the tab is not shown:
 --                 cheap (closing a yes/no box whose feature went off; any_open false: drop a read in progress).
@@ -877,7 +877,7 @@ update_category_buttons = function(view)
         if cb.flag ~= nil then
             local listed
             if module ~= nil then
-                listed = (tonumber(tab_call(module, "count", cb.flag)) or 0) > 0
+                listed = (tonumber(tab_call(module, "count", cb.flag, view)) or 0) > 0
                 -- A count that threw turned the tab off and put the window back on the Manifest, whose buttons that
                 -- call set; nothing more to do here.
                 if broken[module.id] ~= nil then return end

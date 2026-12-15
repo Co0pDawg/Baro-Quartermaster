@@ -87,6 +87,10 @@ local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened
 -- material_flag: the Material category's flag (manifest.CATEGORIES). The Suggest functions are its fields too.
 local suggest = { scan = nil, state = "idle", counts = nil, key = false, version = 0, keep = nil, snap = nil,
     shown_snap = false, material_flag = nil, }
+-- Suggest's narrowed view (a panel's sv.narrow: { pids, epoch, cart }): bumping narrow_epoch ends every panel's (a
+-- Clear, a cart sale that sold something, round end). frame_no counts the frames a window is open (M.state), so a panel
+-- tells a frame it was not shown (its tab or window left: a window opens on the Manifest), which ends its view too.
+local narrow_epoch, frame_no = 0, 0
 
 -- Helpers ---------------------------------------------------------------------------------------------------------
 
@@ -166,8 +170,13 @@ local function get_texts()
             sell_offer = text("quartermaster.selloffer", "The offer changed, so nothing was sold. Click Sell again."),
             sell_suggest = text("quartermaster.sellsuggest", "Suggest"),
             sell_suggest_tooltip = text("quartermaster.sellsuggesttooltip",
-                "Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; "
-                .. "Clear empties the cart. Nothing is sold until you click Sell."),
+                "Fill the cart with the crafting materials beyond what is worth keeping, and show only the items in the "
+                .. "cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the cart. "
+                .. "Nothing is sold until you click Sell."),
+            sell_show_all = text("quartermaster.sellshowall", "Show all"),
+            sell_show_all_tooltip = text("quartermaster.sellshowalltooltip",
+                "Show every item that can be sold again. The cart is kept."),
+            sell_suggest_none = text("quartermaster.sellsuggestnone", "Nothing to suggest."),
             sell_suggest_working = text("quartermaster.sellsuggestworking",
                 "Working out which materials the recipes use..."),
             sell_suggest_failed = text("quartermaster.sellsuggestfailed",
@@ -369,9 +378,9 @@ end
 -- sellable ones; none when it has none beyond); every other line of the cart stays as the player set it, in a row
 -- shown or filtered out. Only the item types whose lines changed are touched; their rows are brought up to date first
 -- and the rest over the next frames, as for a picker click. Does nothing while there is no snapshot (suggest.ready;
--- the button is greyed then). Sells nothing.
+-- the button is greyed then), and returns false then, else true. Sells nothing.
 function suggest.fill_cart()
-    if sell_result == nil or suggest.counts == nil or suggest.ready() == nil then return end
+    if sell_result == nil or suggest.counts == nil or suggest.ready() == nil then return false end
     local scale = suggest.scale()
     local changed = false
     for _, group in ipairs(sell_result.groups) do
@@ -391,6 +400,36 @@ function suggest.fill_cart()
         end
     end
     if changed then cart_version = cart_version + 1 end
+    return true
+end
+
+-- The Suggest button's click on a view's panel (sv): fills the cart (suggest.fill_cart), then narrows the panel's list
+-- to the item types in the cart (suggested or put in by hand), with the search and the category cleared so all of them
+-- show, from the top; a cart left empty keeps the list as it is and says there is nothing to suggest. While narrowed
+-- the button reads Show all: a click brings the whole list back, from the top, the cart kept.
+function suggest.click(view, sv)
+    if sv.narrow ~= nil then
+        sv.narrow = nil
+        sv.list.BarScroll = 0
+        return
+    end
+    if not suggest.fill_cart() then return end
+    local pids, any = {}, false
+    for key in pairs(cart) do
+        local line = sell_result.lines[key]
+        if line ~= nil then
+            pids[line.pid] = true
+            any = true
+        end
+    end
+    if not any then
+        ui.say(get_texts().sell_suggest_none, M.SELL_MESSAGE_COLOR)
+        return
+    end
+    sv.narrow = { pids = pids, epoch = narrow_epoch, cart = cart_version, }
+    view.search.Text = ""
+    view.query, view.category = "", nil
+    sv.list.BarScroll = 0
 end
 
 -- A row name's tooltip while suggestions are shown: how many recipes use the type, the copies Suggest keeps, and how
@@ -550,6 +589,8 @@ local function do_sell(sale_cart, empties, quote)
     end
     take_sold()
     if not empties then cart_version = cart_version + 1 end
+    -- The cart sold: Suggest's narrowed view ends. A quick sale keeps it: more of its rows may be sold one by one.
+    if empties then narrow_epoch = narrow_epoch + 1 end
     -- In multiplayer the server pays once it accepts the sale.
     local template = summary.multiplayer and texts.sell_sent or texts.sell_done
     say(fill(template, summary.count, format_money(summary.money)))
@@ -649,8 +690,9 @@ local function build_sell_panel(view)
     local footer = ui.footer(panel.RectTransform, "qm_sell_footer")
     local cart_block = ui.footer_text(footer, M.SELL_CART_WIDTH, "qm_sell_cart")
     -- Beside Clear; shown only with the SellSuggest switch on (sell_render).
+    local sv = nil
     local suggest_button = ui.footer_button(footer, M.SELL_SUGGEST_WIDTH, texts.sell_suggest, "qm_sell_suggest",
-        "sell.Suggest", suggest.fill_cart, win.try)
+        "sell.Suggest", function() suggest.click(view, sv) end, win.try)
     suggest_button.Visible = false
     suggest_button.IgnoreLayoutGroups = true
     suggest_button.Enabled = false
@@ -659,15 +701,17 @@ local function build_sell_panel(view)
             cart = {}
             cart_version = cart_version + 1
         end
+        narrow_epoch = narrow_epoch + 1
     end, win.try)
     local confirm = ui.footer_button(footer, 0.2, texts.sell_confirm, "qm_sell_confirm", "sell.Confirm", confirm_sale,
         win.try)
     footer.Recalculate()
     panel.Recalculate()
-    return { panel = panel, list = list, footer = footer, cart_block = cart_block, suggest = suggest_button, clear = clear,
+    sv = { panel = panel, list = list, footer = footer, cart_block = cart_block, suggest = suggest_button, clear = clear,
         confirm = confirm, entries = {},
         placeholders = {}, layout = nil, layout_full = false, width = nil, quick = nil, walk = nil, refresh = nil,
-        need_walk = false, dirty = false, }
+        need_walk = false, dirty = false, narrow = nil, }
+    return sv
 end
 
 -- An item type's row: its icon, its name, how many are sellable, and its own picker (less, more, all, none) for the
@@ -929,6 +973,33 @@ local function sell_render(view, sv, quick, suggest_on)
         sv.entries, sv.placeholders, sv.note = {}, {}, nil
         sv.layout, sv.layout_full, sv.walk, sv.refresh, sv.shown_version = nil, false, nil, nil, nil
     end
+    -- Suggest's narrowed view ends with narrow_epoch, the SellSuggest switch off, or a frame this panel was not shown
+    -- (its tab or its window left); while it lasts, a cart change adds the cart's item types to it (one added while
+    -- searching stays once the search is cleared; one added from another window is shown at once). A loop over the
+    -- cart, only when the cart changed. A view none of whose item types is left to sell after a new read ends too.
+    local narrow = sv.narrow
+    if narrow ~= nil and (narrow.epoch ~= narrow_epoch or not suggest_on or sv.shown_frame ~= frame_no - 1) then
+        sv.narrow, narrow = nil, nil
+    end
+    sv.shown_frame = frame_no
+    if narrow ~= nil and sell_result ~= nil and (narrow.cart ~= cart_version or narrow.result ~= sell_version) then
+        for key in pairs(cart) do
+            local line = sell_result.lines[key]
+            if line ~= nil and not narrow.pids[line.pid] then
+                narrow.pids[line.pid] = true
+                sv.shown_narrow = nil -- walked again, so the new type's row shows
+            end
+        end
+        narrow.cart, narrow.result = cart_version, sell_version
+        local left = false
+        for pid in pairs(narrow.pids) do
+            if sell_result.by_pid[pid] ~= nil then
+                left = true
+                break
+            end
+        end
+        if not left then sv.narrow, narrow = nil, nil end
+    end
     local alloc = current_alloc()
     if sv.footer_version ~= sell_version or sv.footer_cart ~= cart_version then
         local count, money = alloc ~= nil and alloc.count or 0, alloc ~= nil and alloc.total or 0
@@ -940,7 +1011,9 @@ local function sell_render(view, sv, quick, suggest_on)
     -- Greyed ("waiting") also while there is no snapshot for the latest Manifest count (suggest.ready): Suggest counts
     -- every copy aboard.
     local suggest_shown = "off"
-    if suggest_on then
+    if narrow ~= nil then
+        suggest_shown = "narrow"
+    elseif suggest_on then
         suggest_shown = suggest.state == "failed" and "failed" or suggest.state ~= "done" and "working"
             or sell_result ~= nil and suggest.ready() ~= nil and "on" or "waiting"
     end
@@ -953,9 +1026,15 @@ local function sell_render(view, sv, quick, suggest_on)
             sv.cart_block.RectTransform.RelativeSize = Vector2(cart_width, 1.0)
             sv.footer.Recalculate()
         end
-        sv.suggest.Enabled = suggest_shown == "on"
+        -- Narrowed, it reads Show all and is never greyed.
+        if (sv.suggest_shown == "narrow") ~= (suggest_shown == "narrow") then
+            sv.suggest.Text = make_raw_lstring(suggest_shown == "narrow" and texts.sell_show_all or texts.sell_suggest)
+        end
+        sv.suggest.Enabled = suggest_shown == "on" or suggest_shown == "narrow"
         local tip = texts.sell_suggest_tooltip
-        if suggest_shown == "failed" then
+        if suggest_shown == "narrow" then
+            tip = texts.sell_show_all_tooltip
+        elseif suggest_shown == "failed" then
             tip = texts.sell_suggest_failed
         elseif suggest_shown == "working" then
             tip = texts.sell_suggest_working
@@ -968,10 +1047,17 @@ local function sell_render(view, sv, quick, suggest_on)
         if sv.refresh == nil then sv.refresh = { touched = {}, ti = 1, next = 1, done = {}, } end
         sv.dirty = true
     end
-    if sv.shown_version ~= sell_version or sv.shown_query ~= view.query or sv.shown_category ~= view.category then
+    if sv.shown_version ~= sell_version or sv.shown_query ~= view.query or sv.shown_category ~= view.category
+        or sv.shown_narrow ~= (narrow or false) then
+        -- Narrowed or widened only (Suggest's click, or Show all): the rows the click changed are still brought up to
+        -- date first, then the list is walked again.
+        local touched_first = sv.shown_version == sell_version and sv.shown_query == view.query
+            and sv.shown_category == view.category and sv.shown_cart ~= cart_version
         sv.shown_version, sv.shown_query, sv.shown_category, sv.shown_cart = sell_version, view.query, view.category,
             cart_version
+        sv.shown_narrow = narrow or false
         sv.walk, sv.refresh, sv.need_walk = nil, nil, true
+        if touched_first then sv.refresh = { touched = sell_touched, ti = 1, next = 1, done = {}, } end
         sell_touched = {}
     elseif sv.shown_cart ~= cart_version then
         sv.shown_cart = cart_version
@@ -986,6 +1072,8 @@ local function sell_render(view, sv, quick, suggest_on)
     if walk == nil and sv.need_walk then
         walk = { next = 1, shown = 0, placed = {}, keys = {}, n = 0, q = win.manifest.query_key(view.query),
             cat = view.category, }
+        -- Narrowed, an empty search shows only the view's item types; a search covers the whole list.
+        if narrow ~= nil and walk.q == "" then walk.narrow = narrow.pids end
         sv.walk = walk
         sv.dirty = true
         win.update_category_buttons(view)
@@ -999,7 +1087,8 @@ local function sell_render(view, sv, quick, suggest_on)
             if walked > 0 and win.clock() >= deadline then break end
             walked = walked + 1
             local group = groups[walk.next]
-            if win.manifest.matches_key(group, walk.q) and win.manifest.matches_category(group, walk.cat) then
+            if (walk.narrow == nil or walk.narrow[group.pid]) and win.manifest.matches_key(group, walk.q)
+                and win.manifest.matches_category(group, walk.cat) then
                 if not walk_sell_group(sv, walk, group, texts, alloc, deadline) then break end
                 walk.shown = walk.shown + 1
             end
@@ -1093,6 +1182,7 @@ local function reset_sell()
     sell_categories = {}
     sell_where = nil
     sell_box = nil
+    narrow_epoch = narrow_epoch + 1
 end
 
 -- Whether a sale may be made now (sell.status), checked at most every SELL_STATUS_INTERVAL while a window is open and
@@ -1216,6 +1306,7 @@ end
 -- Once a frame while a window is open: the switches read, and whether a sale may be made now (step_sell_status, at
 -- most every SELL_STATUS_INTERVAL). Hidden while selling is off; greyed with why when no sale may be made now.
 function M.state(now)
+    frame_no = frame_no + 1
     frame_on = selling_on()
     if frame_on then
         step_sell_status(now)
@@ -1265,10 +1356,19 @@ function M.render(view, sv)
     return sv.dirty
 end
 
--- The category buttons on this tab: the item types of the shown read with the category.
-function M.count(flag)
+-- The category buttons on this tab: the item types of the shown read with the category; in a view whose list Suggest
+-- narrowed, only those it shows.
+function M.count(flag, view)
     if sell_result == nil then return 0 end
-    return sell_categories[flag] or 0
+    local sv = view ~= nil and view[M.id] or nil
+    local narrow = sv ~= nil and sv.narrow or nil
+    if narrow == nil then return sell_categories[flag] or 0 end
+    local n = 0
+    for pid in pairs(narrow.pids) do
+        local group = sell_result.by_pid[pid]
+        if group ~= nil and group.categories[flag] then n = n + 1 end
+    end
+    return n
 end
 
 -- Round end: the tab forgets this round's read and cart.

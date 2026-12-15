@@ -64,7 +64,10 @@
   <quartermaster.sellchanged>The cart changed, so nothing was sold. Click Sell again.</quartermaster.sellchanged>
   <quartermaster.selloffer>The offer changed, so nothing was sold. Click Sell again.</quartermaster.selloffer>
   <quartermaster.sellsuggest>Suggest</quartermaster.sellsuggest>
-  <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; Clear empties the cart. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
+  <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping, and show only the items in the cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the cart. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
+  <quartermaster.sellshowall>Show all</quartermaster.sellshowall>
+  <quartermaster.sellshowalltooltip>Show every item that can be sold again. The cart is kept.</quartermaster.sellshowalltooltip>
+  <quartermaster.sellsuggestnone>Nothing to suggest.</quartermaster.sellsuggestnone>
   <quartermaster.sellsuggestworking>Working out which materials the recipes use...</quartermaster.sellsuggestworking>
   <quartermaster.sellsuggestfailed>Could not read the recipes. See the console (F3).</quartermaster.sellsuggestfailed>
   <quartermaster.sellsuggesttip>Used in [count] recipes; suggested keep [keep].</quartermaster.sellsuggesttip>
@@ -104,7 +107,7 @@
   <Quartermaster.SellNeedsMerchant.DisplayCategory>Quartermaster</Quartermaster.SellNeedsMerchant.DisplayCategory>
   <Quartermaster.SellSuggest.DisplayName>Suggest button on the Sell tab</Quartermaster.SellSuggest.DisplayName>
   <Quartermaster.SellSuggest.Description>Adds a Suggest button that fills the Sell tab's cart with surplus crafting materials.</Quartermaster.SellSuggest.Description>
-  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It sets each crafting material's row to every copy aboard above what is worth keeping (none when there is nothing beyond it), lowest quality first, and sells nothing. Copies the store would not sell, such as those the crew carries, count toward what is kept, as the Manifest last counted them; other rows are left as they are, and Clear empties the cart. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses are left alone. Hover over a row's name to see its numbers. The recipes are read once per load, the first time the Sell tab opens. When off, there is no button and nothing is read.</Quartermaster.SellSuggest.Tooltip>
+  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It sets each crafting material's row to every copy aboard above what is worth keeping (none when there is nothing beyond it), lowest quality first, sells nothing, and shows only the items in the cart (Show all brings back the whole list; a search still looks through everything). Copies the store would not sell, such as those the crew carries, count toward what is kept, as the Manifest last counted them; other rows are left as they are, and Clear empties the cart. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses are left alone. Hover over a row's name to see its numbers. The recipes are read once per load, the first time the Sell tab opens. When off, there is no button and nothing is read.</Quartermaster.SellSuggest.Tooltip>
   <Quartermaster.SellSuggest.DisplayCategory>Quartermaster</Quartermaster.SellSuggest.DisplayCategory>
   <Quartermaster.SellSuggestKeep.DisplayName>Suggest keeps</Quartermaster.SellSuggestKeep.DisplayName>
   <Quartermaster.SellSuggestKeep.Description>How much of each crafting material the Suggest button keeps.</Quartermaster.SellSuggestKeep.Description>

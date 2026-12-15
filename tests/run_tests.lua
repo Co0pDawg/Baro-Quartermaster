@@ -8578,8 +8578,12 @@ run_test("TX1 English.xml has this round's texts as the code says them when the 
         sellnotsent = "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console "
             .. "(F3).",
         selloffer = "The offer changed, so nothing was sold. Click Sell again.",
-        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left "
-            .. "as they are; Clear empties the cart. Nothing is sold until you click Sell.",
+        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping, and show only the "
+            .. "items in the cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the "
+            .. "cart. Nothing is sold until you click Sell.",
+        sellshowall = "Show all",
+        sellshowalltooltip = "Show every item that can be sold again. The cart is kept.",
+        sellsuggestnone = "Nothing to suggest.",
         tabletlookupfailed = "Could not look for a Quartermaster Tablet. See the console (F3).",
         organizefloor = "Organize: [count] items could not be put back and are on the floor. See the console (F3).",
         locatenodevice = "Needs a powered status monitor on this sub, an item finder you carry, or a Quartermaster "
@@ -16269,6 +16273,11 @@ local SG_COPIES = {
     alloy = { [0] = 1, },
 }
 
+-- Suggest's narrowed view (SV1): the button reads Show all; a click brings the whole list back (the cart kept).
+local function sg_show_all(view)
+    if view.sell.suggest.Text.Value == "Show all" then view.sell.suggest.OnClicked() end
+end
+
 local function sg_name_tip(view, pid)
     local name = sl_head(view, pid).FindChild("qm_sell_name", false)
     if not name.CanBeFocused or name.ToolTip == nil then return "" end
@@ -16434,8 +16443,9 @@ run_test("SG4 SellSuggest off: no Suggest button and no recipe scan; on: the sca
     sg_scan(env, view)
     eq("SG4 done: live", view.sell.suggest.Enabled, true)
     eq("SG4 done: its tooltip", view.sell.suggest.ToolTip.SanitizedValue,
-        "Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; Clear "
-        .. "empties the cart. Nothing is sold until you click Sell.")
+        "Fill the cart with the crafting materials beyond what is worth keeping, and show only the items in the cart. Other "
+        .. "rows are left as they are; Show all brings back the whole list and Clear empties the cart. Nothing is sold "
+        .. "until you click Sell.")
     -- Once per load: other tabs, a round end and the tab again read nothing more.
     view.tab_buttons.manifest.OnClicked()
     qm_think(env)
@@ -16516,6 +16526,8 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     qm_frame(env)
     sl_settle(env, view)
     eq("SG5 Less: the tooltip", sg_name_tip(view, "copper"), "Used in 9 recipes; suggested keep 8. 20 aboard.")
+    sg_show_all(view)
+    sl_settle(env, view)
     -- One item type's row brought up to date a frame (a 10 ms clock reading): the rows Suggest changed come first, so
     -- after three frames the footer counts the new cart and the three changed rows show it.
     local t = 0
@@ -16540,13 +16552,18 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     eq("SG5 Less: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 4, copper = 8, fulgurium = 32, }), hand))
     env.settings.SellSuggestKeep.Value = "More"
     qm_frame(env)
+    sg_show_all(view)
     view.sell.suggest.OnClicked()
     sl_settle(env, view)
     eq("SG5 More: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 16, copper = 32, fulgurium = 128, }), hand))
     eq("SG5 More: nothing over the levels, so those rows 0; the rest as picked", sg_cart(), hand)
+    -- Narrowed to the cart's types (SV1), fulgurium's row is not shown: the whole list first.
+    sg_show_all(view)
+    sl_settle(env, view)
     eq("SG5 More: the tooltip", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 128. 70 aboard.")
     -- A cut name keeps its whole text in the tooltip, the suggestion's under it; with the switch off, the name alone.
     env.settings.SellSuggestKeep.Value = "Normal"
+    sg_show_all(view)
     qm_frame(env)
     sl_settle(env, view)
     local long = sl_head(view, "alloy").FindChild("qm_sell_name", false)
@@ -16706,8 +16723,9 @@ local function sg_next_read(env, view)
     return sl_settle(env, view)
 end
 
--- One click on Suggest, then the cart's titanium lines.
+-- One click on Suggest (after Show all when an earlier one narrowed the list), then the cart's titanium lines.
 local function sg_click(env, view)
+    sg_show_all(view)
     view.sell.suggest.OnClicked()
     sl_settle(env, view)
     return sg_titanium()
@@ -18210,6 +18228,283 @@ run_test("MD11 two held tablets, their windows on two different tab modules (Sel
     eq("MD11 one reader every frame", none, 0)
     eq("MD11 the stub's state each frame", stub.calls.state >= 20, true)
     eq("MD11 nothing logged", #qm_tablet_logs(env), 0)
+end)
+
+-- =================================================================================================
+-- SV1: Suggest narrows the Sell list to the item types in the cart (sell_tab.lua's suggest.click)
+-- =================================================================================================
+
+-- The item types the Sell list shows (its rows), in order.
+local function sv_heads(view)
+    local out = {}
+    for _, c in ipairs(view.sell.list.Content._children) do
+        local pid = tostring(c.UserData):match("^qm_sell_head:(.*)$")
+        if pid ~= nil then out[#out + 1] = pid end
+    end
+    return table.concat(out, ",")
+end
+
+-- Whether the list is narrowed: the Suggest button reads Show all.
+local function sv_narrowed(view)
+    return view.sell.suggest.Text.Value == "Show all"
+end
+
+-- The Suggest world, the Sell tab shown, the recipes read; the knife put in the cart by hand.
+local function sv_world()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sg_world(env)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sg_scan(env, view)
+    sl_row_click(view, "divingknife", "qm_sell_row_all")
+    sl_settle(env, view)
+    return env, W, view
+end
+
+-- Suggest clicked (after Show all when the list is narrowed already), then the frames until the list is drawn.
+local function sv_suggest(env, view)
+    sg_show_all(view)
+    view.sell.suggest.OnClicked()
+    sl_settle(env, view)
+end
+
+local SV_ALL = "chalcopyrite,copper,divingknife,fulgurium,steel,alloy,wire" -- by name; the alloy's is the long one
+local SV_VIEW = "copper,divingknife,fulgurium,steel"
+
+run_test("SV1a Suggest shows only the item types in the cart (the suggested ones and one put in by hand), each with every "
+    .. "line and its picker; a row lowered to 0 stays; the footer covers the cart; Show all brings the whole list back "
+    .. "with the cart kept", function()
+    local env, W, view = sv_world()
+    eq("SV1a the whole list first", sv_heads(view), SV_ALL)
+    eq("SV1a the button", view.sell.suggest.Text.Value, "Suggest")
+    local function sellable(v) return (sl_line_text(view, "steel", v) or ""):match("^[^|]*|([^|]*)") end
+    local before = sellable(0) .. "," .. sellable(1) .. "," .. sellable(3)
+    eq("SV1a steel's sellable counts first", before, "2,3,7")
+    view.sell.suggest.OnClicked()
+    sl_settle(env, view)
+    eq("SV1a narrowed to the cart's types", sv_heads(view), SV_VIEW)
+    eq("SV1a steel with all its lines", sl_list(view):match("h:steel,[^h]*"), "h:steel,steel/0,steel/1,steel/3")
+    eq("SV1a steel's lines: the full sellable counts", sellable(0) .. "," .. sellable(1) .. "," .. sellable(3), before)
+    check("SV1a steel's row picker", sl_head(view, "steel").FindChild("qm_sell_row_more", false) ~= nil
+        and sl_head(view, "steel").FindChild("qm_sell_row_less", false) ~= nil)
+    eq("SV1a the button reads Show all, live", view.sell.suggest.Text.Value .. "/" .. tostring(view.sell.suggest.Enabled),
+        "Show all/true")
+    eq("SV1a its tooltip", view.sell.suggest.ToolTip.SanitizedValue,
+        "Show every item that can be sold again. The cart is kept.")
+    local in_cart = 0
+    for _, q in pairs(Quartermaster.sell_tab.get_sell().cart) do in_cart = in_cart + q end
+    eq("SV1a the footer counts the whole cart", sl_footer(view):match("^Cart: (%d+) items"), tostring(in_cart))
+    -- More than suggested, and a row lowered to 0: it stays.
+    sl_click(view, "steel", 3, "qm_sell_more")
+    sl_row_click(view, "copper", "qm_sell_row_none")
+    sl_settle(env, view)
+    eq("SV1a copper at 0 stays", sv_heads(view), SV_VIEW)
+    view.search.Text = "steel"
+    sl_settle(env, view)
+    view.search.Text = ""
+    sl_settle(env, view)
+    eq("SV1a copper at 0 stays when the list is walked again", sv_heads(view), SV_VIEW)
+    check("SV1a steel's Excellent line in the cart", (Quartermaster.sell_tab.get_sell().cart[sl_key("steel", 3)] or 0) > 0)
+    local cart = sg_cart()
+    view.sell.suggest.OnClicked()
+    sl_settle(env, view)
+    eq("SV1a Show all: the whole list", sv_heads(view), SV_ALL)
+    eq("SV1a Show all: the cart kept", sg_cart(), cart)
+    eq("SV1a Show all: the button reads Suggest again", view.sell.suggest.Text.Value, "Suggest")
+    eq("SV1a nothing sold", #W.sales, 0)
+end)
+
+run_test("SV1b narrowed: a search looks through the whole list; a type added from it stays once the search is cleared; a "
+    .. "category narrows within the view", function()
+    local env, _, view = sv_world()
+    sv_suggest(env, view)
+    view.search.Text = "wire"
+    sl_settle(env, view)
+    eq("SV1b the search finds a type outside the view", sv_heads(view), "wire")
+    eq("SV1b still narrowed", sv_narrowed(view), true)
+    sl_row_click(view, "wire", "qm_sell_row_more")
+    view.search.Text = ""
+    sl_settle(env, view)
+    eq("SV1b cleared: the view with the wire", sv_heads(view), "copper,divingknife,fulgurium,steel,wire")
+    qm_click_cat(env, view, "Material")
+    sl_settle(env, view)
+    eq("SV1b Material within the view (not the ore or the alloy)", sv_heads(view), "copper,fulgurium,steel")
+    qm_click_cat(env, view, "Material")
+    sl_settle(env, view)
+    eq("SV1b the category off: the view", sv_heads(view), "copper,divingknife,fulgurium,steel,wire")
+end)
+
+run_test("SV1f Suggest with a search or a category on shows everything it picked, from the top; the category buttons count "
+    .. "only the narrowed list, and the whole one again after Show all", function()
+    local env, _, view = sv_world()
+    local function live()
+        local out = {}
+        for _, cb in ipairs(view.category_buttons) do
+            if cb.flag ~= nil and cb.button.Enabled then out[#out + 1] = cb.flag end
+        end
+        return table.concat(out, ",")
+    end
+    local all = live()
+    view.search.Text = "wire"
+    sl_settle(env, view)
+    view.sell.list.BarScroll = 0.6
+    sv_suggest(env, view)
+    eq("SV1f the search cleared", view.search.Text, "")
+    eq("SV1f all it picked", sv_heads(view), SV_VIEW)
+    eq("SV1f from the top", view.sell.list.BarScroll, 0)
+    check("SV1f fewer categories to pick", #live() < #all, live() .. " of " .. all)
+    view.sell.list.BarScroll = 0.6
+    view.sell.suggest.OnClicked()
+    sl_settle(env, view)
+    eq("SV1f Show all: from the top", view.sell.list.BarScroll, 0)
+    eq("SV1f Show all: every category again", live(), all)
+    qm_click_cat(env, view, "Weapon")
+    sl_settle(env, view)
+    check("SV1f a category first", sv_heads(view) ~= SV_ALL, sv_heads(view))
+    sv_suggest(env, view)
+    eq("SV1f the category cleared", tostring(view.category), "nil")
+    eq("SV1f all it picked again", sv_heads(view), SV_VIEW)
+end)
+
+run_test("SV1c the narrowed view ends with Clear, a sale that sold something, the SellSuggest switch off, leaving the tab, "
+    .. "leaving the window and round end; a sale that sold nothing keeps it", function()
+    local function ends(label, action, keeps)
+        local env, W, view = sv_world()
+        sv_suggest(env, view)
+        eq(label .. ": narrowed first", sv_narrowed(view) and sv_heads(view), SV_VIEW)
+        view = action(env, W, view) or view
+        sl_settle(env, view)
+        if keeps then
+            eq(label .. ": still narrowed", tostring(sv_narrowed(view)) .. "|" .. sv_heads(view), "true|" .. SV_VIEW)
+        else
+            eq(label .. ": the button reads Suggest", view.sell.suggest.Text.Value, "Suggest")
+            check(label .. ": the whole list", sv_heads(view):find("chalcopyrite", 1, true) ~= nil, sv_heads(view))
+        end
+    end
+    ends("SV1c Clear", function(_, _, view) view.sell.clear.OnClicked() end)
+    ends("SV1c a sale", function(env, W, view)
+        view.sell.confirm.OnClicked()
+        env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+        check("SV1c a sale: something sold", #W.sales > 0)
+    end)
+    ends("SV1c a sale that sold nothing", function(env, W, view)
+        view.sell.confirm.OnClicked()
+        W.info.Balance = 0
+        env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+        eq("SV1c nothing sold", #W.sales, 0)
+    end, true)
+    ends("SV1c a sale the game made nothing of", function(env, _, view)
+        local tab = Quartermaster.sell_tab
+        local real = tab.sell.sell
+        tab.sell.sell = function() return { count = 0, money = 0, sold = {}, state = "ok", } end
+        view.sell.confirm.OnClicked()
+        env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+        tab.sell.sell = real
+        eq("SV1c said", env.messages[#env.messages].text, "Nothing was sold.")
+    end, true)
+    ends("SV1c every shown type gone", function(env, W, view)
+        local kept = {}
+        for _, it in ipairs(W.sub) do
+            if SV_VIEW:find(tostring(it.Prefab.Identifier), 1, true) then
+                it.Removed = true
+            else
+                kept[#kept + 1] = it
+            end
+        end
+        for i = #W.sub, 1, -1 do W.sub[i] = nil end
+        for i, it in ipairs(kept) do W.sub[i] = it end
+        for _ = 1, 3 do
+            env.now = env.now + 3
+            sl_settle(env, view)
+        end
+    end)
+    ends("SV1c SellSuggest off", function(env)
+        env.settings.SellSuggest.Value = false
+        qm_frame(env)
+        env.settings.SellSuggest.Value = true
+    end)
+    ends("SV1c the tab left", function(env, _, view)
+        view.tab_buttons.manifest.OnClicked()
+        qm_frame(env)
+        view.tab_buttons.sell.OnClicked()
+    end)
+    ends("SV1c the window left", function(env, W, view)
+        W.put_away(W.captain)
+        qm_frame(env)
+        W.hold(W.captain, W.tablet)
+        qm_frame(env)
+        view.tab_buttons.sell.OnClicked()
+    end)
+    ends("SV1c round end", function(env, W)
+        Quartermaster.tablet.round_end()
+        qm_think(env)
+        local view = sl_view(W)
+        view.tab_buttons.sell.OnClicked()
+        return view
+    end)
+end)
+
+run_test("SV1d Suggest with nothing to suggest and nothing put in by hand: the whole list stays and the tab says so",
+    function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    env.settings.SellSuggestKeep.Value = "More"
+    local W = sg_world(env)
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sg_scan(env, view)
+    view.sell.suggest.OnClicked()
+    sl_settle(env, view)
+    eq("SV1d the cart empty", sg_cart(), "")
+    eq("SV1d the whole list", sv_heads(view), SV_ALL)
+    eq("SV1d the button reads Suggest", view.sell.suggest.Text.Value, "Suggest")
+    eq("SV1d said", env.messages[#env.messages] and env.messages[#env.messages].text, "Nothing to suggest.")
+    eq("SV1d nothing sold", #W.sales, 0)
+end)
+
+run_test("SV1e two held tablets, both windows on Sell: Suggest on one narrows that window's list only, and it stays "
+    .. "narrowed while both are shown", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sg_world(env)
+    local second = qm_new_tablet(env, W, 50)
+    W.captain._held = { W.tablet, second, }
+    qm_think(env)
+    local views = Quartermaster.tablet.get_views()
+    local a, b = views[W.tablet.ID], views[second.ID]
+    check("SV1e two windows", a ~= nil and b ~= nil and a ~= b)
+    a.tab_buttons.sell.OnClicked()
+    b.tab_buttons.sell.OnClicked()
+    sg_scan(env, a)
+    sl_settle(env, b)
+    a.sell.suggest.OnClicked()
+    sl_settle(env, a)
+    for _ = 1, 10 do qm_frame(env) end
+    eq("SV1e the clicked window narrowed", tostring(sv_narrowed(a)) .. "|" .. sv_heads(a),
+        "true|copper,fulgurium,steel")
+    eq("SV1e the other window's whole list", tostring(sv_narrowed(b)) .. "|" .. sv_heads(b), "false|" .. SV_ALL)
+    -- The cart is shared: what the other window puts in it shows here at once, as this window's Sell sells it too.
+    sl_row_click(b, "wire", "qm_sell_row_more")
+    sl_settle(env, a)
+    eq("SV1e a type added from the other window shows", tostring(sv_narrowed(a)) .. "|" .. sv_heads(a),
+        "true|copper,fulgurium,steel,wire")
+end)
+
+run_test("SV1g a quick sale in the narrowed view keeps it", function()
+    local env, W, view = sv_world()
+    env.settings.QuickSell.Value = true
+    qm_frame(env)
+    sv_suggest(env, view)
+    sl_click(view, "steel", 3, "qm_sell_one")
+    for _ = 1, 3 do
+        env.now = env.now + 3
+        sl_settle(env, view)
+    end
+    check("SV1g sold", #W.sales > 0)
+    eq("SV1g still narrowed", tostring(sv_narrowed(view)) .. "|" .. sv_heads(view), "true|" .. SV_VIEW)
 end)
 
 -- Summary -----------------------------------------------------------------------------------------
