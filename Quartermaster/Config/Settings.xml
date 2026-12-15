@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Quartermaster's mod settings, loaded by Lua For Barotrauma through ModConfig.xml. Names and texts:
      Texts/English.xml (Quartermaster.<Name>.DisplayName, .Description, .Tooltip, .DisplayCategory). One switch per
-     feature, each read while the game runs, so a change applies without restarting. -->
+     feature, each read while the game runs, so a change applies without restarting. The menu lists settings by
+     display category, then by display name (LuaCs's LuaCsPackageSettings sorts them; this file's order is not used),
+     so the master switches share the category "Features", which sorts before "Quartermaster". -->
 <Configuration>
   <Settings>
+    <Setting Name="SellingEnabled" Type="bool" Value="true" />
     <Setting Name="StoreQualityLines" Type="bool" Value="true" />
     <Setting Name="HotkeyEnabled" Type="bool" Value="true" />
     <Setting Name="Hotkey" Type="control" Value="F5" />

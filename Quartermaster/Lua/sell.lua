@@ -2,16 +2,19 @@
 -- screen. Pure planning (which store buys what, the cart clamped to what is sellable) plus the game calls: whether a
 -- sale may be made now (status), a read of what the game would sell from the sub (new_read, read_step, spread over
 -- frames) and the sale itself (sell), which goes through CargoManager.SellItems as the store screen's does
--- (Store.cs:2492-2536), its copies steered by store.lua (store.sell_steered). Client-side only. Loaded by tablet.lua via
--- dofile.
+-- (Store.cs:2492-2536), its copies steered by store.lua (store.sell_steered). Where the crew is and which stores it may
+-- reach are outpost.lua's checks, shared with other tabs; the store feature and the SellSubItems permission are
+-- selling's own. Client-side only. Loaded by sell_tab.lua via dofile.
 -- luacheck: read globals Quartermaster LuaUserData Character Game TextManager Submarine ItemPrefab
 
 local SBQ = Quartermaster
 local core = SBQ.core
 local shared = SBQ.shared
 local iter_clr = shared.iter_clr
+local outpost = dofile(SBQ.Path .. "/Lua/outpost.lua")
 
 local M = {}
+M.outpost = outpost
 
 -- Seconds between reads of the sellable items while the Sell tab is shown, at least; and the share of that time the
 -- game's list call may take: the next read starts no sooner than LIST_SHARE times the last list call's duration after
@@ -48,11 +51,8 @@ M.TYPES = {
 
 local try = function(_, fn) return fn() end
 local available = false
-local Level = nil -- static Barotrauma.Level
 local PurchasedItem = nil -- static Barotrauma.PurchasedItem (its constructors)
 local CampaignMode = nil -- static Barotrauma.CampaignMode (AllowedToManageCampaign)
-local MultiPlayerCampaign = nil -- static Barotrauma.MultiPlayerCampaign (HasCampaignInteractionAvailable)
-local InteractionType = nil -- CampaignMode.InteractionType
 local ClientPermissions = nil -- Barotrauma.Networking.ClientPermissions
 
 -- Pure planning ------------------------------------------------------------------------------------------------
@@ -227,28 +227,6 @@ end
 
 -- Game calls ---------------------------------------------------------------------------------------------------
 
-local function stores_of(location)
-    local out = {}
-    local dict = location.Stores
-    if dict == nil then return out end
-    local function add(info)
-        if info ~= nil then out[#out + 1] = info end
-    end
-    if type(dict) == "table" then
-        for _, info in pairs(dict) do add(info) end
-    elseif type(dict) == "function" then
-        for entry in dict do add(entry.Value) end
-    else
-        for info in iter_clr(dict.Values) do add(info) end
-    end
-    -- By identifier, so equal prices always pick the same store.
-    local keyed = {}
-    for i, info in ipairs(out) do keyed[i] = { id = tostring(info.Identifier), info = info, } end
-    table.sort(keyed, function(a, b) return a.id < b.id end)
-    for i, k in ipairs(keyed) do out[i] = k.info end
-    return out
-end
-
 local function count_of(coll)
     local n = 0
     for item in iter_clr(coll) do
@@ -262,21 +240,18 @@ end
 function M.install(try_fn)
     try = try_fn or try
     available = false
-    Level, PurchasedItem, CampaignMode, MultiPlayerCampaign, InteractionType, ClientPermissions =
-        nil, nil, nil, nil, nil, nil
+    PurchasedItem, CampaignMode, ClientPermissions = nil, nil, nil
     local ok = try("Sell.install", function()
         for _, name in ipairs(M.TYPES) do LuaUserData.RegisterType(name) end
-        Level = LuaUserData.CreateStatic("Barotrauma.Level")
         PurchasedItem = LuaUserData.CreateStatic("Barotrauma.PurchasedItem")
         CampaignMode = LuaUserData.CreateStatic("Barotrauma.CampaignMode")
-        MultiPlayerCampaign = LuaUserData.CreateStatic("Barotrauma.MultiPlayerCampaign")
-        InteractionType = LuaUserData.CreateEnumTable("Barotrauma.CampaignMode+InteractionType")
         ClientPermissions = LuaUserData.CreateEnumTable("Barotrauma.Networking.ClientPermissions")
-        if Level == nil or PurchasedItem == nil or CampaignMode == nil or MultiPlayerCampaign == nil
-            or InteractionType == nil or InteractionType.Store == nil or ClientPermissions == nil
+        if PurchasedItem == nil or CampaignMode == nil or ClientPermissions == nil
             or ClientPermissions.SellSubItems == nil then
             error("a type or enum the sale needs was not found", 0)
         end
+        -- The outpost checks' own statics and enum (Level, MultiPlayerCampaign, CampaignMode.InteractionType).
+        outpost.install()
         return true
     end)
     available = ok == true
@@ -292,63 +267,6 @@ function M.disable()
     available = false
 end
 
-local function campaign_of()
-    local session = Game ~= nil and Game.GameSession or nil
-    return session ~= nil and session.Campaign or nil
-end
-
--- The merchant the controlled character can talk to now (a character whose CampaignInteractionType is Store, within
--- the game's interaction distance, Character.CanInteractWith(Character), Character.cs:6166), the nearest when there
--- are several; nil when none.
-local function merchant_in_reach(ctl)
-    local best, best_dist = nil, nil
-    local pos = ctl.WorldPosition
-    for c in iter_clr(Character.CharacterList) do
-        if c ~= nil and c ~= ctl and c.Removed ~= true and c.IsDead ~= true
-            and c.CampaignInteractionType == InteractionType.Store and ctl.CanInteractWith(c) == true then
-            local p = c.WorldPosition
-            local dist = 0
-            if pos ~= nil and p ~= nil then
-                local dx, dy = p.X - pos.X, p.Y - pos.Y
-                dist = dx * dx + dy * dy
-            end
-            if best_dist == nil or dist < best_dist then best, best_dist = c, dist end
-        end
-    end
-    return best
-end
-
--- Whether the server lets players use campaign interactions from anywhere (ServerSettings.
--- AllowRemoteCampaignInteractions, read through LuaCs's Game.ServerSettings); false when it cannot be read.
-local function remote_allowed()
-    local ok, value = pcall(function()
-        local settings = Game.ServerSettings
-        return settings ~= nil and settings.AllowRemoteCampaignInteractions == true
-    end)
-    return ok and value == true
-end
-
--- Whether the crew's sub (Submarine.MainSub, Submarine.cs:151, LuaCs's Submarine static) is docked to the level's
--- outpost, directly or through docked craft: the level's outpost (Level.Loaded, Level.cs:410; StartOutpost,
--- Level.cs:488) is among the subs joined to it by docking ports
--- (Submarine.GetConnectedSubs, Submarine.cs:1436-1458: the sub and every sub docked to it, directly or through others,
--- refreshed each frame by Submarine.Update, :2182-2184). Subs are matched by their entity ID (Entity.ID, Entity.cs:35).
--- Where the player stands does not matter. Only the start outpost counts: status needs an outpost level
--- (IsLoadedFriendlyOutpost, Level.cs:552-557), whose one outpost is its start outpost, and such a level has no end
--- outpost (HasEndOutpost, Level.cs:4487-4495).
-local function docked_to_outpost()
-    local loaded = Level.Loaded
-    local main = Submarine ~= nil and Submarine.MainSub or nil
-    if loaded == nil or main == nil then return false end
-    local start = loaded.StartOutpost
-    if start == nil then return false end
-    local id = start.ID
-    for sub in iter_clr(main.GetConnectedSubs()) do
-        if sub ~= nil and sub.ID == id then return true end
-    end
-    return false
-end
-
 -- Whether a sale may be made now, and where. needs_merchant: the SellNeedsMerchant switch. Returns a state and, when
 -- it is "ok", the context { campaign, cm, location, stores = array of StoreInfo it may sell to, merchant_store (that
 -- store's id, when the merchant rule applies), multiplayer }. States: "unavailable" (selling off: a failed install,
@@ -362,38 +280,16 @@ end
 -- allows remote interactions, and also needs the game's own check to pass.
 function M.status(needs_merchant)
     if not available or SBQ.store == nil or SBQ.store.is_active() ~= true then return "unavailable", nil end
-    local campaign = campaign_of()
-    if campaign == nil then return "campaign", nil end
-    if Level.IsLoadedFriendlyOutpost ~= true or not docked_to_outpost() then return "outpost", nil end
-    local location = campaign.Map ~= nil and campaign.Map.CurrentLocation or nil
-    if location == nil then return "outpost", nil end
-    local stores = stores_of(location)
-    if #stores == 0 then return "outpost", nil end
-    local cm = campaign.CargoManager
+    local where, place = outpost.place()
+    if where ~= "ok" then return where, nil end
+    local cm = place.campaign.CargoManager
     if cm == nil then return "unavailable", nil end
-    local multiplayer = Game.IsMultiplayer == true
-    local ctl = Character ~= nil and Character.Controlled or nil
-    if multiplayer then
-        if CampaignMode.AllowedToManageCampaign(ClientPermissions.SellSubItems) ~= true then return "permission", nil end
-        if ctl == nil or MultiPlayerCampaign.HasCampaignInteractionAvailable(ctl, InteractionType.Store) ~= true then
-            return "merchant", nil
-        end
-        if not remote_allowed() then needs_merchant = true end
+    if Game.IsMultiplayer == true and CampaignMode.AllowedToManageCampaign(ClientPermissions.SellSubItems) ~= true then
+        return "permission", nil
     end
-    local merchant_store = nil
-    if needs_merchant then
-        if ctl == nil then return "merchant", nil end
-        local merchant = merchant_in_reach(ctl)
-        if merchant == nil then return "merchant", nil end
-        merchant_store = tostring(merchant.MerchantIdentifier)
-        local only = {}
-        for _, info in ipairs(stores) do
-            if tostring(info.Identifier) == merchant_store then only[1] = info end
-        end
-        if #only == 0 then return "merchant", nil end
-        stores = only
-    end
-    return "ok", { campaign = campaign, cm = campaign.CargoManager, location = location, stores = stores,
+    local reach, stores, merchant_store, multiplayer = outpost.reach(place.stores, needs_merchant)
+    if reach ~= "ok" then return reach, nil end
+    return "ok", { campaign = place.campaign, cm = cm, location = place.location, stores = stores,
         merchant_store = merchant_store, multiplayer = multiplayer, }
 end
 

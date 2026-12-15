@@ -30,6 +30,7 @@
   <quartermaster.findernotablet>No Quartermaster Tablet aboard to use as an Item Finder.</quartermaster.findernotablet>
   <quartermaster.needtablet>A Quartermaster Tablet is needed aboard.</quartermaster.needtablet>
   <quartermaster.tabletlookupfailed>Could not look for a Quartermaster Tablet. See the console (F3).</quartermaster.tabletlookupfailed>
+  <quartermaster.tabunavailable>Not available. See the console (F3).</quartermaster.tabunavailable>
   <quartermaster.tabsell>Sell</quartermaster.tabsell>
   <quartermaster.selltab>Sell items from the sub to this outpost's stores.</quartermaster.selltab>
   <quartermaster.sellunavailable>Selling from the window is not available. See the console (F3).</quartermaster.sellunavailable>
@@ -83,12 +84,12 @@
   <Quartermaster.HotkeyNeedsTablet.DisplayCategory>Quartermaster</Quartermaster.HotkeyNeedsTablet.DisplayCategory>
   <Quartermaster.FinderTab.DisplayName>Item Finder tab in the window</Quartermaster.FinderTab.DisplayName>
   <Quartermaster.FinderTab.Description>Adds an Item Finder tab, the tablet's own item finder, to the Quartermaster window.</Quartermaster.FinderTab.Description>
-  <Quartermaster.FinderTab.Tooltip>When on, the window has an Item Finder tab that shows the tablet's own item finder, and Locate uses that finder first. It works only while the tablet is aboard your crew's sub. When off, the tab is greyed and Locate uses status monitors and item finders as before.</Quartermaster.FinderTab.Tooltip>
-  <Quartermaster.FinderTab.DisplayCategory>Quartermaster</Quartermaster.FinderTab.DisplayCategory>
+  <Quartermaster.FinderTab.Tooltip>When on, the window has an Item Finder tab that shows the tablet's own item finder, and Locate uses that finder first. It works only while the tablet is aboard your crew's sub. When off, the tab is hidden and Locate uses status monitors and item finders as before.</Quartermaster.FinderTab.Tooltip>
+  <Quartermaster.FinderTab.DisplayCategory>Features</Quartermaster.FinderTab.DisplayCategory>
   <Quartermaster.LocateButton.DisplayName>Locate buttons on the list</Quartermaster.LocateButton.DisplayName>
   <Quartermaster.LocateButton.Description>Adds a Locate button to each row of the Quartermaster window.</Quartermaster.LocateButton.Description>
   <Quartermaster.LocateButton.Tooltip>When on, each row ends with a Locate button that shows where those items are on the Item Finder. When off, the column is gone and the quality split gets its width.</Quartermaster.LocateButton.Tooltip>
-  <Quartermaster.LocateButton.DisplayCategory>Quartermaster</Quartermaster.LocateButton.DisplayCategory>
+  <Quartermaster.LocateButton.DisplayCategory>Features</Quartermaster.LocateButton.DisplayCategory>
   <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
   <Quartermaster.SellFromWindow.Description>Adds a Sell tab that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
   <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
@@ -109,6 +110,10 @@
   <Quartermaster.SellSuggestKeep.Description>How much of each crafting material the Suggest button keeps.</Quartermaster.SellSuggestKeep.Description>
   <Quartermaster.SellSuggestKeep.Tooltip>Less keeps half the usual amount, More keeps double, rounded up; Normal keeps 64, 32, 16 or 8 by how many recipes use the material.</Quartermaster.SellSuggestKeep.Tooltip>
   <Quartermaster.SellSuggestKeep.DisplayCategory>Quartermaster</Quartermaster.SellSuggestKeep.DisplayCategory>
+  <Quartermaster.SellingEnabled.DisplayName>Selling</Quartermaster.SellingEnabled.DisplayName>
+  <Quartermaster.SellingEnabled.Description>Turns on everything this mod does when you sell: the store's quality lines and the window's Sell tab.</Quartermaster.SellingEnabled.Description>
+  <Quartermaster.SellingEnabled.Tooltip>When on, the settings below for the store's quality lines and the Sell tab apply. When off, the store is the game's own (no quality lines, sales are not steered to the copies you picked), and the window has no Sell tab, no quick sell and no Suggest; a sale waiting for Yes or No is cancelled. A change applies at once, also while the store or the window is open.</Quartermaster.SellingEnabled.Tooltip>
+  <Quartermaster.SellingEnabled.DisplayCategory>Features</Quartermaster.SellingEnabled.DisplayCategory>
   <Quartermaster.StoreQualityLines.DisplayName>Quality lines in the store</Quartermaster.StoreQualityLines.DisplayName>
   <Quartermaster.StoreQualityLines.Description>Lets you choose how many copies of each quality to sell at an outpost store.</Quartermaster.StoreQualityLines.Description>
   <Quartermaster.StoreQualityLines.Tooltip>When on, the store's two sell tabs list each item's qualities (and clean or tainted genetic material) on lines of their own, so you choose which copies are sold. Turning it on or off applies the next time the store builds its sell lists, such as when you open the store again.</Quartermaster.StoreQualityLines.Tooltip>
@@ -124,7 +129,7 @@
   <Quartermaster.OrganizeEnabled.DisplayName>Organize buttons on cabinets</Quartermaster.OrganizeEnabled.DisplayName>
   <Quartermaster.OrganizeEnabled.Description>Adds Organize and sort-order buttons to storage cabinets.</Quartermaster.OrganizeEnabled.Description>
   <Quartermaster.OrganizeEnabled.Tooltip>When on, storage cabinets with bottom slots for containers get two buttons: Organize, after the game's Merge (and, on your own sub, the container-tags button), and the sort order, which takes the place of the game's Sort button (hidden while these are on). Turning it off removes them at once and brings Sort back.</Quartermaster.OrganizeEnabled.Tooltip>
-  <Quartermaster.OrganizeEnabled.DisplayCategory>Quartermaster</Quartermaster.OrganizeEnabled.DisplayCategory>
+  <Quartermaster.OrganizeEnabled.DisplayCategory>Features</Quartermaster.OrganizeEnabled.DisplayCategory>
   <Quartermaster.OrganizeKeepStacks.DisplayName>Stacks kept in the cabinet</Quartermaster.OrganizeKeepStacks.DisplayName>
   <Quartermaster.OrganizeKeepStacks.Description>How many stacks of each item Organize keeps in the cabinet's main slots.</Quartermaster.OrganizeKeepStacks.Description>
   <Quartermaster.OrganizeKeepStacks.Tooltip>Organize keeps this many stacks of each item (the best quality, fullest first) in the cabinet's main slots, and puts the rest in the containers in its bottom slots.</Quartermaster.OrganizeKeepStacks.Tooltip>
