@@ -77,10 +77,11 @@ local get_time = shared.get_time
 -- }
 -- opts = { keep = stacks kept per type, order = one of M.ORDERS, main_only = sort the main slots only, pack_small =
 --   small stacks into the containers when that frees slots (pack_small, the full plan only), free = the cabinet's
---   last main slots to leave empty (the full plan only; 0 or nil: none) }
+--   last main slots to leave empty (the full plan only; 0 or nil: none; at most all but one main slot is left) }
 -- Returns { layout = { [c] = { [s] = { units } } }, mode = "full" | "safe" | "main" | "none", packed = swaps made,
 -- reserved = how many of the last main slots the plan left out (fewer than opts.free when the containers below
--- cannot take what that needs), free = how many of those are empty in the layout (a pinned unit can sit in one)
+-- cannot take what that needs, or opts.free is not below the main slots), free = how many of those are empty in the
+-- layout (a pinned unit can sit in one)
 -- (packed, reserved and free nil for the sort) }: every unit in
 -- exactly one stack, no stack over its slot's limit, one kind of unit per stack (the game stacks only the same type
 -- and quality, all at full condition or all empty; a partly used one stands alone).
@@ -826,7 +827,8 @@ local function without_last(state, k)
 end
 
 -- One plan of a state, its units not yet assigned (settle does that). The walk below runs it again on its own result.
--- opts.free (the full plan only): the cabinet's last main slots to leave empty. The full plan is made as if they did
+-- opts.free (the full plan only): the cabinet's last main slots to leave empty, at most all but one of them (one main
+-- slot is always planned for use; a cabinet of one main slot frees none). The full plan is made as if they did
 -- not exist, sending whole types down when the slots left cannot hold one stack of each type there (attempt_full),
 -- into the containers once packing has made its room (place_down); when the containers below cannot take them, one
 -- slot fewer is left free, the last slot last, down to none. The safe plan stays the last resort, with none free.
@@ -854,7 +856,8 @@ local function plan_once(state, opts)
     local types = group_types(work.units)
     table.sort(types, function(a, b) return before(a.best, b.best) end)
     local main_n = state.containers[1].slots
-    for k = math.min(opts.free or 0, main_n), 0, -1 do
+    -- At most all but one of the cabinet's own slots: one stays in use (a 1-slot cabinet frees none).
+    for k = math.min(opts.free or 0, math.max(main_n - 1, 0)), 0, -1 do
         local at = k > 0 and without_last(work, k) or work
         local bins, down = attempt_full(at, opts, types, k > 0)
         if bins ~= nil then
@@ -1790,7 +1793,7 @@ end
 -- One click: Organize (main_only false) or the sort-order button's sort (main_only true). Does nothing while a
 -- multiplayer click's first check is pending, without a controlled character, or when it cannot use the cabinet.
 -- on_close: OrganizeOnClose runs it (its console line says so). Organize leaves the last OrganizeFreeSlots main slots
--- empty (as many as the containers below leave room for; the line says when fewer).
+-- empty (as many as the containers below leave room for, and never every main slot; the line says when fewer).
 local function click(comp, main_only, on_close)
     if busy or blocked() or not active then return end
     local ctl = controlled()

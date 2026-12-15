@@ -809,10 +809,13 @@ end
 
 -- Suggest -----------------------------------------------------------------------------------------------------
 -- The Sell tab's Suggest button fills the cart with surplus crafting materials: of each item type with the Material
--- category that the game's fabrication recipes use, every copy above a keep level. N, the recipes that use a type (by
--- its identifier or by a tag it has, each recipe counted once per type), sets the level: N >= 40 keeps 64, 20 to 39
--- keeps 32, 9 to 19 keeps 16, 1 to 8 keeps 8; a type no recipe uses is never suggested. The keep setting scales it
--- (Less: half, More: double, rounded up). The recipes are read once per load (new_recipe_scan, recipe_scan_step).
+-- category that the game's fabrication recipes use, every copy aboard above a keep level, capped at the copies the
+-- store would sell. Aboard is the copies on the Sell list now plus the others aboard as the window's latest Manifest
+-- count found them (docked same-team craft, the crew, places the store does not sell from; tablet.lua's
+-- suggest.aboard): those count toward what is kept, and a sale lowers it at the next read. N, the recipes that use a
+-- type (by its identifier or by a tag it has, each recipe counted once per type), sets the level: N >= 40 keeps 64,
+-- 20 to 39 keeps 32, 9 to 19 keeps 16, 1 to 8 keeps 8; a type no recipe uses is never suggested. The keep setting
+-- scales it (Less: half, More: double, rounded up). The recipes are read once per load (new_recipe_scan, recipe_scan_step).
 
 M.SUGGEST_TIERS = { { min = 40, keep = 64, }, { min = 20, keep = 32, }, { min = 9, keep = 16, }, { min = 1, keep = 8, }, }
 M.SUGGEST_SCALES = { Less = 0.5, Normal = 1, More = 2, }
@@ -840,11 +843,13 @@ function M.keep_level(n, scale)
     return math.ceil(keep * (M.SUGGEST_SCALES[scale] or 1))
 end
 
--- A type's suggestion ({ [variant] = qty }): its copies above keep (none when keep is nil), taken lowest variant first
--- as the row picker does (core.reconcile_choice, from an empty cart).
-function M.suggest_choice(count_by_variant, total, keep)
+-- A type's suggestion ({ [variant] = qty }) from its sellable copies (count_by_variant, total of them): its copies
+-- aboard above keep (none when keep is nil), at most the sellable copies, taken lowest variant first as the row picker
+-- does (core.reconcile_choice, from an empty cart, which takes no more than count_by_variant has). aboard: every copy
+-- aboard (tablet.lua's suggest.aboard); the sellable copies when nil or fewer.
+function M.suggest_choice(count_by_variant, total, keep, aboard)
     if keep == nil then return {} end
-    return core.reconcile_choice(count_by_variant, {}, math.max(0, total - keep)) or {}
+    return core.reconcile_choice(count_by_variant, {}, math.max(0, math.max(aboard or total, total) - keep)) or {}
 end
 
 local function lower_id(id)

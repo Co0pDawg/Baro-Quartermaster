@@ -12291,7 +12291,7 @@ run_test("OG72 free slots 3: the last 3 main slots empty, no gap above, what no 
 end)
 
 run_test("OG73 free slots never cost an item: a container with room for one stack leaves 1 of 3 free, a full one none; "
-    .. "more free slots than the cabinet has frees what it can", function()
+    .. "more free slots than the cabinet has frees all but one", function()
     -- The container's first 11 slots hold filler the cabinet's own slots do not take; its last slot is free.
     local function cabinet(W)
         W.P.filler = W.prefab("filler", { name = "Filler", })
@@ -12327,13 +12327,98 @@ run_test("OG73 free slots never cost an item: a container with room for one stac
         W.mine(cab).organize.OnClicked()
         eq(label .. "a second click moves nothing", og_logs(env, " 0 moved"), 1)
     end
-    -- 10 free on a cabinet of 4 main slots: all 4, everything below.
-    local env, W, _, cab, boxes = og_free_world({ free = 10, main = 4, fill = { { 1, "wire", 8, }, { 2, "fpga", 5, },
-        { 4, "bandage", 8, }, }, })
-    W.mine(cab).organize.OnClicked()
-    eq("OG73 10 of 4: main empty", W.layout_text(cab, 1, 4), ",,,")
-    eq("OG73 10 of 4: below", W.layout_text(boxes[1], 1, 4), "bandagex8,fpgax5,wirex8,")
-    eq("OG73 10 of 4: said", og_logs(env, ", 4 of 10 slots left free"), 1)
+    -- 10 free on a cabinet of 4 main slots: all but one, 3, and the rest below; as 3 asked.
+    local function four(free)
+        local env, W, _, cab, boxes = og_free_world({ free = free, main = 4, fill = { { 1, "wire", 8, }, { 2, "fpga", 5, },
+            { 4, "bandage", 8, }, }, })
+        W.mine(cab).organize.OnClicked()
+        return env, W.layout_text(cab, 1, 4), W.layout_text(boxes[1], 1, 4)
+    end
+    local env, main, below = four(10)
+    eq("OG73 10 of 4: one slot in use, three free", main, "bandagex8,,,")
+    eq("OG73 10 of 4: below", below, "fpgax5,wirex8,,")
+    eq("OG73 10 of 4: said", og_logs(env, ", 3 of 10 slots left free"), 1)
+    local _, main3, below3 = four(3)
+    eq("OG73 10 of 4: as 3 asked", main .. "|" .. below, main3 .. "|" .. below3)
+end)
+
+run_test("OG88 free slots keep one of the cabinet's own slots in use: a 1-slot cabinet frees none; fewer asked than the "
+    .. "cabinet's slots plan as before (OG40's cabinet, its figures recorded at a0f6a72)", function()
+    for _, free in ipairs({ 1, 3, }) do
+        local env, W, _, cab, boxes = og_free_world({ free = free, main = 1, fill = { { 1, "wire", 8, }, }, })
+        W.mine(cab).organize.OnClicked()
+        local label = "OG88 1 slot, " .. free .. " asked: "
+        eq(label .. "the wire stays up", W.layout_text(cab, 1, 1), "wirex8")
+        eq(label .. "nothing below", W.layout_text(boxes[1], 1, 4), ",,,")
+        eq(label .. "nothing moved, and said", og_logs(env, "8 items, 0 moved") .. "/"
+            .. og_logs(env, ", 0 of " .. free .. " slots left free"), "1/1")
+    end
+    -- OG40's cabinet (35 main slots, five boxes): mode/reserved/free/packed and the slots used per container, as
+    -- a0f6a72 planned them.
+    local _, W, M = og_load()
+    local st = M.read_state(og_owner_cabinet(W))
+    local want = {
+        [1] = "full/1/1/11 used 34,12,5,3,2,11",
+        [5] = "full/5/5/7 used 30,12,5,9,8,11",
+        [20] = "full/9/9/3 used 26,12,12,12,12,12",
+    }
+    for _, free in ipairs({ 1, 5, 20, }) do
+        local plan = M.plan(st, { keep = 1, order = "Name", pack_small = true, free = free, })
+        local used = og_used(plan, #st.containers)
+        eq("OG88 OG40's cabinet, " .. free .. " asked", string.format("%s/%s/%s/%s used %d,%d,%d,%d,%d,%d", plan.mode,
+            tostring(plan.reserved), tostring(plan.free), tostring(plan.packed), used[1], used[2], used[3], used[4], used[5],
+            used[6]), want[free])
+    end
+end)
+
+run_test("OG89 Sort not found on the first add, which pushed the name below the bar, and found on a re-add: after the "
+    .. "flip the name is placed as a first add on that bar would place it", function()
+    -- 52 characters: the name fits beside three buttons (Merge, Organize, the order in Sort's place), not four.
+    local name = string.rep("x", 52)
+    local env = new_env()
+    local W = og_world(env)
+    local cab = W.cabinet()
+    W.create_gui(cab, name)
+    local game_sort = W.buttons(cab)[1]
+    game_sort.Style = setmetatable({}, { __index = function() error("simulated style failure") end, })
+    -- The bar built before the load: the load's first add, with Sort not found.
+    Item = { ItemList = { cab.Item, }, }
+    env.load_mod()
+    Item = nil
+    local function place(bar)
+        local rt = bar.label.RectTransform
+        return string.format("offset %d, width %d, area %.4f, window %d, content %d", rt.AbsoluteOffset.Y, rt.MaxSize.X,
+            bar.custom.RectTransform.RelativeSize.Y, bar.frame.Rect.Height, bar.content.Rect.Height)
+    end
+    eq("OG89 the first add: the name below the bar", W.bars[cab].label.RectTransform.AbsoluteOffset.Y, 40)
+    -- The style readable again: the re-add finds Sort.
+    game_sort.Style = { Name = "SortItemsButton", }
+    W.open(cab)
+    W.tick()
+    eq("OG89 the re-add: swapped", og_row(W, cab), OG_SWAPPED)
+    -- The twin: the same name, its first add with Sort found.
+    local twin = W.cabinet()
+    W.create_gui(twin, name)
+    eq("OG89 the twin: beside three", place(W.bars[twin]):match("^offset %d+, width %d+"), "offset 0, width "
+        .. (560 - 3 * 40))
+    eq("OG89 placed as the twin's", place(W.bars[cab]), place(W.bars[twin]))
+end)
+
+run_test("OG90 Organize on close: the selected item's container another component than the one its buttons were added "
+    .. "for (on the same window) is not noted, so closing it organizes nothing", function()
+    local env, W, _, cab, _, plans = og_close_world()
+    eq("OG90 the cabinet's buttons", W.mine(cab).n, 2)
+    -- Another component on the cabinet's window: a storage container's (no Organize buttons of its own), as the
+    -- selected item's inventory.
+    local other = W.toolbox()
+    other.GuiFrame = cab.GuiFrame
+    cab.Item.OwnInventory = other.Inventory
+    W.open(cab)
+    W.tick()
+    W.fill(other, 1, W.P.wire, 4)
+    og_close(W)
+    eq("OG90 no plan", plans.n, 0)
+    eq("OG90 no line", og_logs(env, "on close"), 0)
 end)
 
 run_test("OG74 free slots: the sort-order button does not use them; a setting it cannot read, or out of range, is 0 and "
@@ -14751,8 +14836,16 @@ run_test("SL22 the game's list call: once per read and timed; the next periodic 
     reads = W.reads
     qm_frame(env)
     view.tab_buttons.sell.OnClicked()
+    -- Suggest on (its default): the open's first count, in flight, ends first; the read starts the frame after.
+    local held = 0
+    while tablet.is_scanning() do
+        qm_frame(env)
+        held = held + 1
+        assert(held < 1000, "the count never ended")
+    end
+    eq("SL22 opened again: no read while the first count ends", W.reads, reads)
     qm_frame(env)
-    eq("SL22 opened again: read at once", W.reads, reads + 1)
+    eq("SL22 opened again: read at once after it", W.reads, reads + 1)
 end)
 
 run_test("SL23 a periodic read that finds what is shown changes nothing on screen: no row built, no field written, no "
@@ -16446,8 +16539,8 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     eq("SG5 the rows show it", sl_row_text(view, "steel"):match("^(%d+)") .. "/" .. sl_row_text(view, "divingknife"):match(
         "^(%d+)") .. "/" .. sl_row_text(view, "wire"):match("^(%d+)") .. "/" .. sl_row_text(view, "chalcopyrite"):match(
         "^(%d+)"), "4/3/20/30")
-    eq("SG5 a name's tooltip", sg_name_tip(view, "steel"), "Used in 3 recipes; suggested keep 8.")
-    eq("SG5 fulgurium's", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 64.")
+    eq("SG5 a name's tooltip", sg_name_tip(view, "steel"), "Used in 3 recipes; suggested keep 8. 12 aboard.")
+    eq("SG5 fulgurium's", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 64. 70 aboard.")
     eq("SG5 none on a Material no recipe uses", sg_name_tip(view, "chalcopyrite"), "")
     eq("SG5 none on a type that is not a Material", sg_name_tip(view, "wire"), "")
     eq("SG5 none on the knife", sg_name_tip(view, "divingknife"), "")
@@ -16456,7 +16549,7 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     sl_settle(env, view)
     qm_frame(env)
     sl_settle(env, view)
-    eq("SG5 Less: the tooltip", sg_name_tip(view, "copper"), "Used in 9 recipes; suggested keep 8.")
+    eq("SG5 Less: the tooltip", sg_name_tip(view, "copper"), "Used in 9 recipes; suggested keep 8. 20 aboard.")
     -- One item type's row brought up to date a frame (a 10 ms clock reading): the rows Suggest changed come first, so
     -- after three frames the footer counts the new cart and the three changed rows show it.
     local t = 0
@@ -16485,7 +16578,7 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     sl_settle(env, view)
     eq("SG5 More: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 16, copper = 32, fulgurium = 128, }), hand))
     eq("SG5 More: nothing over the levels, so those rows 0; the rest as picked", sg_cart(), hand)
-    eq("SG5 More: the tooltip", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 128.")
+    eq("SG5 More: the tooltip", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 128. 70 aboard.")
     -- A cut name keeps its whole text in the tooltip, the suggestion's under it; with the switch off, the name alone.
     env.settings.SellSuggestKeep.Value = "Normal"
     qm_frame(env)
@@ -16493,7 +16586,7 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     local long = sl_head(view, "alloy").FindChild("qm_sell_name", false)
     eq("SG5 a long name cut", long.Text.SanitizedValue:sub(-3), "...")
     eq("SG5 its tooltip: the name, then the suggestion's", long.ToolTip.SanitizedValue, SG_LONG_NAME
-        .. "\nUsed in 1 recipe; suggested keep 8.")
+        .. "\nUsed in 1 recipe; suggested keep 8. 1 aboard.")
     env.settings.SellSuggest.Value = false
     qm_frame(env)
     sl_settle(env, view)
@@ -16503,7 +16596,7 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     env.settings.SellSuggest.Value = true
     qm_frame(env)
     sl_settle(env, view)
-    eq("SG5 on again: steel's back", sg_name_tip(view, "steel"), "Used in 3 recipes; suggested keep 8.")
+    eq("SG5 on again: steel's back", sg_name_tip(view, "steel"), "Used in 3 recipes; suggested keep 8. 12 aboard.")
     eq("SG5 nothing sold at all", #W.sales, 0)
     eq("SG5 nothing logged", qm_count_logs(env, "Sell"), 0)
     check("SG5 still Normal", tablet.get_sell().suggest == "done")
@@ -16602,6 +16695,246 @@ run_test("SG10 a recipe scan that ends with no Material type used by any recipe 
     eq("SG10 why", view.sell.suggest.ToolTip.SanitizedValue, "Could not read the recipes. See the console (F3).")
     for _ = 1, 20 do qm_frame(env) end
     eq("SG10 logged once", qm_count_logs(env, "Sell.suggest", "the recipes gave no counts"), 1)
+end)
+
+-- sg_world with titanium, a Material 20 recipes use (keeps 32). where: sellable = { [quality] = n } on the store's list
+-- (W.sellable; unlisted: those left out of the sub's item list, so the Manifest does not list them); and aboard but
+-- not sold: crew = n carried by the captain, nested = n in a storage container loose in the cargo bay, docked = n
+-- aboard a docked craft of the sub's team.
+local function sg_aboard_world(env, where)
+    local W = sg_world(env)
+    local P = W.P
+    P.titanium = W.prefab("titanium", "Titanium", QM_CAT.Material)
+    local recipes = {}
+    for _ = 1, 20 do recipes[#recipes + 1] = { "id:titanium", } end
+    sg_prefab(env, W.prefab("titaniumproduct", "Titanium Product", QM_CAT.Weapon), {}, recipes)
+    sg_prefab(env, P.titanium, { "smallitem", })
+    local function holdable() return { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, }, } end
+    for q, n in pairs(where.sellable or {}) do
+        for _ = 1, n do
+            W.sellable(P.titanium, q)
+            if where.unlisted then table.remove(W.sub_items) end
+        end
+    end
+    for _ = 1, where.crew or 0 do W.give(W.captain, W.item(P.titanium, { holdable(), })) end
+    if (where.nested or 0) > 0 then
+        local box = W.item(W.P.toolbox, { holdable(), { _clr_type = QM_COMP .. "ItemContainer", }, }, { hull = W.hulls.cargo, })
+        for _ = 1, where.nested do W.inside(box, W.item(P.titanium, { holdable(), })) end
+    end
+    for _ = 1, where.docked or 0 do
+        local it = W.item(P.titanium, { holdable(), }, { hull = W.hulls.cargo, })
+        table.remove(W.sub_items)
+        W.docked_items[#W.docked_items + 1] = it
+    end
+    return W
+end
+
+-- The cart's titanium lines, as sg_cart gives them.
+local function sg_titanium()
+    local out = {}
+    for line in sg_cart():gmatch("titanium/[^,]+") do out[#out + 1] = line end
+    return table.concat(out, ",")
+end
+
+-- The next periodic Sell read (READ_INTERVAL later), and the frames until it has ended and the list is drawn.
+local function sg_next_read(env, view)
+    env.now = env.now + Quartermaster.tablet.sell.READ_INTERVAL + 0.01
+    return sl_settle(env, view)
+end
+
+-- One click on Suggest, then the cart's titanium lines.
+local function sg_click(env, view)
+    view.sell.suggest.OnClicked()
+    sl_settle(env, view)
+    return sg_titanium()
+end
+
+run_test("SG11 Suggest counts every copy aboard (the Sell list's copies now, plus the others aboard as the Manifest last "
+    .. "counted them: docked craft, the crew, nested items) against the keep level, capped at the sellable copies, lowest "
+    .. "quality first; the names' tooltips say how many are aboard", function()
+    -- The window counts (the Manifest tab), then the Sell tab, the recipes, one click on Suggest.
+    local function suggest(where)
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = sg_aboard_world(env, where)
+        qm_think(env)
+        local view = sl_view(W)
+        for _ = 1, 5 do qm_frame(env) end
+        local counted = qm_row_text(view, "titanium", "qm_total")
+        sl_open(env, view)
+        sg_scan(env, view)
+        return sg_click(env, view), counted, env, W, view
+    end
+    -- 20 sellable (12 Normal, 8 Excellent), 30 more aboard: 50 less 32, 18, the Normal ones first.
+    local spread = { sellable = { [0] = 12, [2] = 8, }, crew = 10, nested = 10, docked = 10, }
+    local cart, counted, env, W, view = suggest(spread)
+    eq("SG11 the Manifest tab shows 50", counted, "50")
+    eq("SG11 20 sellable of 50 aboard: 18, lowest quality first", cart, "titanium/0=12,titanium/2=6")
+    local others = {}
+    for line in sg_cart():gmatch("[^,]+") do
+        if not line:find("^titanium/") then others[#others + 1] = line end
+    end
+    eq("SG11 the other materials as SG5's (sellable equals aboard)", table.concat(others, ","),
+        sg_expected(SG_COPIES, { steel = 8, copper = 16, fulgurium = 64, }))
+    eq("SG11 the tooltip says how many are aboard", sg_name_tip(view, "titanium"),
+        "Used in 20 recipes; suggested keep 32. 50 aboard.")
+    eq("SG11 nothing sold", #W.sales, 0)
+    -- A new count (5 more on the crew, counted on the Manifest tab): greyed, the tooltip without the number, until the
+    -- next Sell read has finished; then live, the tooltip follows, and Suggest takes all 20.
+    for _ = 1, 5 do W.give(W.captain, W.item(W.P.titanium, { { _clr_type = QM_COMP .. "Holdable",
+        _clr_bases = { [QM_COMP .. "Pickable"] = true, }, }, })) end
+    view.tab_buttons.manifest.OnClicked()
+    qm_refresh(env)
+    view.tab_buttons.sell.OnClicked()
+    sl_settle(env, view)
+    eq("SG11 a new count: greyed until the next read", tostring(view.sell.suggest.Enabled) .. "/"
+        .. sg_name_tip(view, "titanium"), "false/Used in 20 recipes; suggested keep 32.")
+    sg_next_read(env, view)
+    eq("SG11 the next read: live, the tooltip follows", tostring(view.sell.suggest.Enabled) .. "/"
+        .. sg_name_tip(view, "titanium"), "true/Used in 20 recipes; suggested keep 32. 55 aboard.")
+    eq("SG11 55 aboard: 23, capped at the 20 sellable", sg_click(env, view), "titanium/0=12,titanium/2=8")
+    eq("SG11 all 50 sellable: 18", (suggest({ sellable = { [0] = 30, [2] = 20, }, })), "titanium/0=18")
+    eq("SG11 5 sellable of 50 aboard: the 5", (suggest({ sellable = { [0] = 5, }, crew = 15, nested = 15, docked = 15, })),
+        "titanium/0=5")
+    eq("SG11 20 aboard, below the level: none", (suggest({ sellable = { [0] = 10, }, crew = 10, })), "")
+    eq("SG11 a type the Manifest does not list: its 40 sellable, 8", (suggest({ sellable = { [0] = 40, }, unlisted = true, })),
+        "titanium/0=8")
+    -- The rule alone (sell.suggest_choice): aboard above the level, at most the sellable copies; fewer aboard than
+    -- sellable, or none given, counts the sellable ones.
+    local sell = Quartermaster.tablet.sell
+    local function choice(aboard)
+        local c = sell.suggest_choice({ [0] = 2, [1] = 3, [3] = 7, }, 12, 8, aboard)
+        return tostring(c[0] or 0) .. "/" .. tostring(c[1] or 0) .. "/" .. tostring(c[3] or 0)
+    end
+    eq("SG11 the rule: 14 aboard, 6 over", choice(14), "2/3/1")
+    eq("SG11 the rule: 30 aboard, capped at the 12 sellable", choice(30), "2/3/7")
+    eq("SG11 the rule: 5 aboard counts the 12 sellable", choice(5), "2/2/0")
+    eq("SG11 the rule: none given", choice(nil), "2/2/0")
+end)
+
+run_test("SG12 aboard follows the live Sell list: after a sale, or copies taken out by hand, the next read lowers it with "
+    .. "no new Manifest count; a new count greys Suggest until the next read, then gives the new figure", function()
+    -- Manifest counts started (passes) in the open's load.
+    local passes = 0
+    local function open(where)
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local real_new_pass = Quartermaster.tablet.manifest.new_pass
+        Quartermaster.tablet.manifest.new_pass = function(...)
+            passes = passes + 1
+            return real_new_pass(...)
+        end
+        local W = sg_aboard_world(env, where)
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        sg_scan(env, view)
+        return env, W, view
+    end
+    -- 50 sellable, keep 32: 18. Sold; the read after the sale: none more (not 18 again).
+    local env, W, view = open({ sellable = { [0] = 50, }, })
+    eq("SG12 50 sellable: 18", sg_click(env, view), "titanium/0=18")
+    local counted = passes
+    view.sell.confirm.OnClicked()
+    env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+    sl_settle(env, view)
+    local sold = false
+    for _, sale in ipairs(W.sales) do
+        if sale.items:find("titanium:18", 1, true) then sold = true end
+    end
+    check("SG12 the 18 sold", sold, #W.sales > 0 and W.sales[#W.sales].items or "no sale")
+    eq("SG12 after the sale's read: none more", sg_click(env, view), "")
+    eq("SG12 the tooltip: 32 aboard", sg_name_tip(view, "titanium"), "Used in 20 recipes; suggested keep 32. 32 aboard.")
+    eq("SG12 no Manifest count since", passes, counted)
+    -- 20 sellable and 30 on a crew member, keep 32: 18. 10 taken from the cabinet by hand (into the captain's pockets;
+    -- the crew member's 30 unchanged): after the next read, 8, with no new count.
+    env, W, view = open({ sellable = { [0] = 20, }, crew = 30, })
+    eq("SG12 20 sellable, 30 carried: 18", sg_click(env, view), "titanium/0=18")
+    counted = passes
+    local taken = 0
+    for i = #W.sub, 1, -1 do
+        local it = W.sub[i]
+        if taken < 10 and it.Prefab == W.P.titanium then
+            table.remove(W.sub, i)
+            W.give(W.captain, it)
+            taken = taken + 1
+        end
+    end
+    sg_next_read(env, view)
+    eq("SG12 10 taken by hand: after the next read, 8", sg_click(env, view), "titanium/0=8")
+    eq("SG12 no Manifest count since", passes, counted)
+    -- A new count (the 10 now counted on the crew: 50 aboard, 10 sellable): greyed until the next read has finished,
+    -- then live with the new figure, 18 capped at the 10 sellable.
+    view.tab_buttons.manifest.OnClicked()
+    qm_refresh(env)
+    view.tab_buttons.sell.OnClicked()
+    sl_settle(env, view)
+    eq("SG12 a new count: greyed", view.sell.suggest.Enabled, false)
+    eq("SG12 greyed: a click changes nothing", sg_click(env, view), "titanium/0=8")
+    sg_next_read(env, view)
+    eq("SG12 the next read: live", view.sell.suggest.Enabled, true)
+    eq("SG12 the new figure", sg_click(env, view), "titanium/0=10")
+    eq("SG12 its tooltip", sg_name_tip(view, "titanium"), "Used in 20 recipes; suggested keep 32. 50 aboard.")
+    check("SG12 the counts were seen", passes >= 3, tostring(passes))
+end)
+
+run_test("SG13 the Sell tab shown before the window's first count ended, Suggest on: the count ends first, then the list "
+    .. "reads, then Suggest is live, never both in one frame; Suggest off: the count is dropped as before", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local tablet = Quartermaster.tablet
+    local W = sg_aboard_world(env, { sellable = { [0] = 12, [2] = 8, }, crew = 10, nested = 10, docked = 10, })
+    local frame_no, count_frames, read_frames = 0, {}, {}
+    local real_step, real_finish, real_read = tablet.manifest.step, tablet.manifest.finish_step, tablet.sell.read_step
+    tablet.manifest.step = function(...)
+        count_frames[frame_no] = true
+        return real_step(...)
+    end
+    tablet.manifest.finish_step = function(...)
+        count_frames[frame_no] = true
+        return real_finish(...)
+    end
+    tablet.sell.read_step = function(...)
+        read_frames[frame_no] = true
+        return real_read(...)
+    end
+    frame_no = 1
+    qm_frame(env)
+    local view = sl_view(W)
+    check("SG13 the first count going", tablet.is_scanning())
+    view.tab_buttons.sell.OnClicked()
+    repeat
+        frame_no = frame_no + 1
+        qm_frame(env)
+        assert(frame_no < 3000, "Suggest never live")
+    until view.sell.suggest.Enabled == true
+    tablet.manifest.step, tablet.manifest.finish_step, tablet.sell.read_step = real_step, real_finish, real_read
+    local last_count, first_read, both = 0, nil, 0
+    for f in pairs(count_frames) do
+        if f > last_count then last_count = f end
+        if read_frames[f] then both = both + 1 end
+    end
+    for f in pairs(read_frames) do
+        if first_read == nil or f < first_read then first_read = f end
+    end
+    eq("SG13 no frame both counts and reads", both, 0)
+    check("SG13 the count ran past the click", last_count > 2, tostring(last_count))
+    check("SG13 the list read after the count ended", first_read ~= nil and first_read > last_count,
+        tostring(first_read) .. " after " .. tostring(last_count))
+    sl_settle(env, view)
+    eq("SG13 live: the suggestion", sg_click(env, view), "titanium/0=12,titanium/2=6")
+    -- Suggest off: the pass in flight is dropped when the Sell tab is shown, and the list reads at once.
+    env = new_env({ multiplayer = false, })
+    env.settings.SellSuggest.Value = false
+    env.load_mod()
+    tablet = Quartermaster.tablet
+    W = sg_aboard_world(env, { sellable = { [0] = 12, }, })
+    qm_frame(env)
+    view = sl_view(W)
+    check("SG13 off: the first count going", tablet.is_scanning())
+    view.tab_buttons.sell.OnClicked()
+    qm_frame(env)
+    eq("SG13 off: dropped, read at once", tostring(tablet.is_scanning()) .. "/" .. W.reads, "false/1")
 end)
 
 run_test("SG8 the Sell footer: with Suggest hidden, as before Suggest (cart 0.56, Clear 0.2, Sell 0.2); shown, the cart "

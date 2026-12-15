@@ -133,6 +133,9 @@ local picked_version = nil -- scan_tablets_version the hotkey's window last pick
 local last_tick = nil -- when the last tick ran, for a frame's time when the think hook gives none
 local window_patched = false
 local rows = nil -- last complete manifest (array of rows), nil before the first complete scan
+-- { [pid] = row } of rows (the finishing job's grouping, g.by_pid), set with rows; read only while rows is set.
+local rows_by_pid = nil
+local count_seq = 0 -- bumped at each complete pass (Suggest's snapshot is taken once per complete count)
 local rows_skipped = 0 -- items that threw and were left out of rows
 local row_categories = nil -- { [category flag] = rows with it } for rows (manifest.new_finish's category_rows)
 local rows_version = 0 -- bumped whenever rows (or rows_skipped, or count_failed) change
@@ -169,8 +172,12 @@ local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened
 -- Sell tab is first shown with the SellSuggest switch on, "working", "done", "failed"), its counts once done ({
 -- [lower-case pid] = N }), read once per load; key: the keep scale while suggestions are shown (the switch on and the
 -- scan done), else false, and version, bumped when it changes (the rows' tooltips are written again).
--- keep: the SellSuggestKeep setting, when found. The Suggest functions are its fields too.
-local suggest = { scan = nil, state = "idle", counts = nil, key = false, version = 0, keep = nil, }
+-- keep: the SellSuggestKeep setting, when found. snap: the copies aboard outside the Sell list ({ seq = count_seq of
+-- the Manifest count it was taken for, extra = { [pid] = n } }, suggest.take_snapshot); shown_snap: the one the
+-- tooltips were last written for (a new one bumps version too: the tooltips say how many are aboard). The Suggest
+-- functions are its fields too.
+local suggest = { scan = nil, state = "idle", counts = nil, key = false, version = 0, keep = nil, snap = nil,
+    shown_snap = false, }
 
 -- Helpers ---------------------------------------------------------------------------------------------
 
@@ -299,6 +306,7 @@ local function get_texts()
                 "Could not read the recipes. See the console (F3)."),
             sell_suggest_tip = text("quartermaster.sellsuggesttip", "Used in [count] recipes; suggested keep [keep]."),
             sell_suggest_tip_one = text("quartermaster.sellsuggesttipone", "Used in 1 recipe; suggested keep [keep]."),
+            sell_suggest_tip_aboard = text("quartermaster.sellsuggesttipaboard", "[count] aboard."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
             -- The condition states' words (manifest.CONDITION_STATES).
@@ -521,9 +529,11 @@ local function end_pass(now)
     end
     scan_tablets = tablets
     scan_tablets_version = scan_tablets_version + 1
+    count_seq = count_seq + 1
     local job = done.finish
     if rows == nil or job.changed or done.skipped ~= rows_skipped then
         rows = job.rows
+        rows_by_pid = job.g.by_pid
         row_categories = job.category_rows
         rows_skipped = done.skipped
         count_failed = false
@@ -1616,19 +1626,58 @@ function suggest.scale()
     return value
 end
 
+-- The snapshot for the window's latest complete Manifest count, once a Sell read has finished after it; else nil
+-- (no count yet in this open of the window, or no read finished since the count).
+function suggest.ready()
+    local snap = suggest.snap
+    if rows == nil or snap == nil or snap.seq ~= count_seq then return nil end
+    return snap
+end
+
+-- Takes the snapshot from a Sell read that finished (result, sell.read_step's) when the latest complete Manifest count
+-- has none yet: per item type of the read, the copies the store would not sell, max(0, Manifest total - Sell list
+-- total). One loop over the read's groups, once per complete count.
+function suggest.take_snapshot(result)
+    if rows == nil or (suggest.snap ~= nil and suggest.snap.seq == count_seq) then return end
+    local extra = {}
+    for _, group in ipairs(result.groups) do
+        local row = rows_by_pid[group.pid]
+        extra[group.pid] = math.max(0, (row ~= nil and row.total or 0) - group.total)
+    end
+    suggest.snap = { seq = count_seq, extra = extra, }
+end
+
+-- The copies of an item type aboard, for Suggest: its copies on the Sell list shown now (sellable) plus those the
+-- store would not sell, as the latest complete Manifest count found them (the sub, docked same-team craft and the
+-- crew; the snapshot's; a type the snapshot's read did not list had none sellable then, so all its counted copies).
+-- So a sale, or copies taken out of a cabinet, lower it with the next read; only the copies outside the Sell list wait
+-- for the next count. nil while there is no snapshot (suggest.ready). One lookup: nothing is counted here.
+function suggest.aboard(pid, sellable)
+    local snap = suggest.ready()
+    if snap == nil then return nil end
+    local extra = snap.extra[pid]
+    if extra == nil then
+        local row = rows_by_pid[pid]
+        extra = row ~= nil and row.total or 0
+    end
+    return extra + sellable
+end
+
 -- Suggest: each item type Suggest has a keep level for (a Material type some recipe uses) gets its suggestion for the
--- shown read (sell.suggest_choice, at the keep setting's scale; none when it has no copies beyond the level); every
--- other line of the cart stays as the player set it, in a row shown or filtered out. Only the item types whose lines
--- changed are touched; their rows are brought up to date first and the rest over the next frames, as for a picker
--- click. Sells nothing.
+-- shown read (sell.suggest_choice, at the keep setting's scale: its copies aboard beyond the level, capped at the
+-- sellable ones; none when it has none beyond); every other line of the cart stays as the player set it, in a row
+-- shown or filtered out. Only the item types whose lines changed are touched; their rows are brought up to date first
+-- and the rest over the next frames, as for a picker click. Does nothing while there is no snapshot (suggest.ready;
+-- the button is greyed then). Sells nothing.
 function suggest.fill_cart()
-    if sell_result == nil or suggest.counts == nil then return end
+    if sell_result == nil or suggest.counts == nil or suggest.ready() == nil then return end
     local scale = suggest.scale()
     local changed = false
     for _, group in ipairs(sell_result.groups) do
         local keep = sell.keep_level(suggest.counts[string.lower(group.pid)], scale)
         if keep ~= nil then
-            local choice = sell.suggest_choice(group.count_by_variant, group.total, keep)
+            local choice = sell.suggest_choice(group.count_by_variant, group.total, keep,
+                suggest.aboard(group.pid, group.total))
             for _, line in ipairs(group.variants) do
                 local qty = choice[line.variant]
                 if qty ~= nil and qty <= 0 then qty = nil end
@@ -1643,15 +1692,19 @@ function suggest.fill_cart()
     if changed then cart_version = cart_version + 1 end
 end
 
--- A row name's tooltip while suggestions are shown: how many recipes use the type and the copies Suggest keeps; nil
--- for a type it never suggests.
-function suggest.tip(pid, texts)
+-- A row name's tooltip while suggestions are shown: how many recipes use the type, the copies Suggest keeps, and how
+-- many are aboard (suggest.aboard, with its sellable copies) when there is a snapshot; nil for a type it never
+-- suggests.
+function suggest.tip(pid, texts, sellable)
     if not suggest.key or suggest.counts == nil then return nil end
     local n = suggest.counts[string.lower(pid)]
     local keep = sell.keep_level(n, suggest.key)
     if keep == nil then return nil end
     local template = n == 1 and texts.sell_suggest_tip_one or texts.sell_suggest_tip
-    return (fill(template, n):gsub("%[keep%]", tostring(keep)))
+    local tip = fill(template, n):gsub("%[keep%]", tostring(keep))
+    local aboard = suggest.aboard(pid, sellable)
+    if aboard ~= nil then tip = tip .. " " .. fill(texts.sell_suggest_tip_aboard, aboard) end
+    return tip
 end
 
 -- The row name's tooltip: the whole name when set_fit cut it, and the suggestion's tip (tip, or nil) under it. Written
@@ -2094,7 +2147,7 @@ local function update_sell_head(entry, group, texts, alloc)
         return
     end
     set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
-    suggest.set_name_tip(entry, group.name, suggest.tip(group.pid, texts))
+    suggest.set_name_tip(entry, group.name, suggest.tip(group.pid, texts, group.total))
     set_text(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
     local _, _, priced = best_store(group.pid)
     set_text(entry, "qty_text", entry.qty, tostring(qty))
@@ -2278,7 +2331,8 @@ end
 -- change alone keeps the list as placed and only brings the texts up to date (step_sell_refresh), the item types
 -- clicked first. Both are spread over frames by the frame's budget (M.SELL_FRAME_BUDGET of M.clock, one row or item
 -- type at least), and view.sell.dirty stays true until both are done. The Suggest button is shown with suggest_on, live
--- once the recipe scan is done; suggestions shown or hidden, or a new keep scale, bring every row's texts up to date.
+-- once the recipe scan is done and a Sell read has finished after the window's latest complete Manifest count
+-- (suggest.ready); suggestions shown or hidden, a new keep scale or a new snapshot bring every row's texts up to date.
 local function sell_render(view, quick, suggest_on)
     local sv = view.sell
     local texts = get_texts()
@@ -2299,10 +2353,12 @@ local function sell_render(view, quick, suggest_on)
         set_enabled(sv, "clear_on", sv.clear, next(cart) ~= nil)
         sv.footer_version, sv.footer_cart = sell_version, cart_version
     end
+    -- Greyed ("waiting") also while there is no snapshot for the latest Manifest count (suggest.ready): Suggest counts
+    -- every copy aboard.
     local suggest_shown = "off"
     if suggest_on then
         suggest_shown = suggest.state == "failed" and "failed" or suggest.state ~= "done" and "working"
-            or sell_result ~= nil and "on" or "waiting"
+            or sell_result ~= nil and suggest.ready() ~= nil and "on" or "waiting"
     end
     if sv.suggest_shown ~= suggest_shown then
         local visible = suggest_shown ~= "off"
@@ -2523,6 +2579,7 @@ local function step_sell_read(now)
     if done then
         say_slow_list(read)
         take_sell_result(read.result)
+        suggest.take_snapshot(read.result)
         sell_read = nil
         sell_read_at = now
     end
@@ -2980,20 +3037,29 @@ local function tick(dt)
         sell_state, sell_ctx, sell_read = "off", nil, nil
     end
     -- The manifest is counted only while a window shows a tab other than Sell: on the Sell tab a frame reads what can
-    -- be sold instead, never both.
+    -- be sold instead, never both. Suggest needs a complete count: with its switch on, a pass in flight while this
+    -- open of the window has no complete count yet is finished first, and the Sell tab's reads start when it ends.
+    local suggest_on = sell_on and switch_on(M.SUGGEST_SETTING)
+    local first_count = suggest_on and rows == nil and pass ~= nil
     local manifest_needed, sell_needed = false, false
     for _, view in ipairs(open) do
-        if view.tab == M.TAB_SELL and sell_state == "ok" then sell_needed = true else manifest_needed = true end
+        if view.tab == M.TAB_SELL and sell_state == "ok" and not first_count then
+            sell_needed = true
+        else
+            manifest_needed = true
+        end
     end
     local read_frame = false
     if sell_needed then read_frame = step_sell_read(now) == true else sell_read = nil end
     -- Suggest: the recipes are read once per load, from the first frame a window shows the Sell tab with the switch on,
     -- in frames that read nothing to sell (never both in one frame).
-    local suggest_on = sell_on and switch_on(M.SUGGEST_SETTING)
     if sell_needed and suggest_on and not read_frame then suggest.step() end
     local scale = suggest_on and suggest.state == "done" and suggest.scale() or false
-    if scale ~= suggest.key then
+    -- A new snapshot, or none, while suggestions are shown: the tooltips' aboard numbers are written again.
+    local snap = suggest.ready() or false
+    if scale ~= suggest.key or (scale and suggest.shown_snap ~= snap) then
         suggest.key = scale
+        suggest.shown_snap = snap
         suggest.version = suggest.version + 1
     end
     if not manifest_needed then
