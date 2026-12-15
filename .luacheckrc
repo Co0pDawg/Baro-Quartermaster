@@ -24,10 +24,18 @@ local luacs_globals = {
     "Character",
     "Submarine",
     "Timer",
-    -- LuaCs mod settings: ConfigService.TryGetConfig and the setting types' statics (the tablet's hotkey).
+    -- The Item static (Item.ItemList: Organize adds its buttons to windows built before a reload).
+    "Item",
+    -- LuaCs mod settings: ConfigService.TryGetConfig and the setting types' statics (the tablet's hotkey,
+    -- Organize's settings).
     "ConfigService",
     "SettingBase",
     "SettingControl",
+    "SettingRangeBase",
+    "SettingList",
+    -- PlayerInput.KeyHit and Keys.Escape (LuaCs's Lua/DefaultLib/LibClient.lua): Escape closes the tablet's window.
+    "PlayerInput",
+    "Keys",
 }
 
 -- core.lua is pure logic and must not touch any game globals.
@@ -42,13 +50,13 @@ files["Quartermaster/Lua/store.lua"] = {
     read_globals = luacs_globals,
 }
 
--- shared.lua, manifest.lua and tablet.lua read the mod's table and the engine globals; only store.lua and
+-- shared.lua, manifest.lua, tablet.lua and organize.lua read the mod's table and the engine globals; only store.lua and
 -- init.lua write the Quartermaster table.
 local reader_globals = { "Quartermaster" }
 for _, name in ipairs(luacs_globals) do
     reader_globals[#reader_globals + 1] = name
 end
-for _, path in ipairs({ "shared", "manifest", "tablet" }) do
+for _, path in ipairs({ "shared", "manifest", "tablet", "organize" }) do
     files["Quartermaster/Lua/" .. path .. ".lua"] = {
         read_globals = reader_globals,
     }
@@ -82,9 +90,15 @@ files["tests/run_tests.lua"] = {
         "Character",
         "Submarine",
         "Timer",
+        "Item",
+        "ItemPrefab",
         "ConfigService",
         "SettingBase",
         "SettingControl",
+        "SettingRangeBase",
+        "SettingList",
+        "PlayerInput",
+        "Keys",
         "print",
     },
 }

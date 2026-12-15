@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <infotexts language="English" nowhitespace="false" translatedname="English">
   <entityname.quartermastertablet>Quartermaster Tablet</entityname.quartermastertablet>
-  <entitydescription.quartermastertablet>Hold it to see every item aboard and on the crew: how many, of which quality, and who or what holds them.</entitydescription.quartermastertablet>
+  <entitydescription.quartermastertablet>Hold it to see every item aboard and on the crew: how many, of which quality, and who or what holds them. It is an item finder too, and while it is aboard, the hotkey opens its window for any crew member.</entitydescription.quartermastertablet>
   <quartermaster.title>Quartermaster</quartermaster.title>
   <quartermaster.loose>Loose in [room]</quartermaster.loose>
   <quartermaster.outside>Outside</quartermaster.outside>
@@ -16,12 +16,137 @@
   <quartermaster.condempty>empty</quartermaster.condempty>
   <quartermaster.condlow>low</quartermaster.condlow>
   <quartermaster.condpartial>partial</quartermaster.condpartial>
+  <quartermaster.locate>Show where these are on the Item Finder.</quartermaster.locate>
+  <quartermaster.located>Shown on the Item Finder. Click again to clear.</quartermaster.located>
+  <quartermaster.locatenodevice>Needs a powered status monitor on this sub, an item finder you carry, or a Quartermaster Tablet aboard with its Item Finder tab on.</quartermaster.locatenodevice>
+  <quartermaster.locatenomap>Open a status monitor or hold an item finder once.</quartermaster.locatenomap>
+  <quartermaster.locatecarried>The Item Finder cannot show items the crew carries.</quartermaster.locatecarried>
+  <quartermaster.locateoff>Locating is not available. See the console (F3).</quartermaster.locateoff>
+  <quartermaster.tabmanifest>Manifest</quartermaster.tabmanifest>
+  <quartermaster.tabfinder>Item Finder</quartermaster.tabfinder>
+  <quartermaster.findertab>Show this tablet's Item Finder.</quartermaster.findertab>
+  <quartermaster.findernotaboard>The Item Finder works only while the tablet is aboard your crew's sub.</quartermaster.findernotaboard>
+  <quartermaster.finderoff>The Item Finder tab is turned off in the mod settings.</quartermaster.finderoff>
+  <quartermaster.findernotablet>No Quartermaster Tablet aboard to use as an Item Finder.</quartermaster.findernotablet>
+  <quartermaster.needtablet>A Quartermaster Tablet is needed aboard.</quartermaster.needtablet>
+  <quartermaster.tabletlookupfailed>Could not look for a Quartermaster Tablet. See the console (F3).</quartermaster.tabletlookupfailed>
+  <quartermaster.tabsell>Sell</quartermaster.tabsell>
+  <quartermaster.selltab>Sell items from the sub to this outpost's stores.</quartermaster.selltab>
+  <quartermaster.sellunavailable>Selling from the window is not available. See the console (F3).</quartermaster.sellunavailable>
+  <quartermaster.sellcampaign>Selling works only in a campaign.</quartermaster.sellcampaign>
+  <quartermaster.selloutpost>Selling works only while the sub is docked at a friendly outpost with a store.</quartermaster.selloutpost>
+  <quartermaster.sellpermission>You do not have permission to sell the sub's items.</quartermaster.sellpermission>
+  <quartermaster.sellmerchant>Stand next to a merchant to sell.</quartermaster.sellmerchant>
+  <quartermaster.sellreading>Reading what can be sold...</quartermaster.sellreading>
+  <quartermaster.sellreadfailed>Could not read what can be sold. See the console (F3).</quartermaster.sellreadfailed>
+  <quartermaster.sellempty>Nothing aboard can be sold here.</quartermaster.sellempty>
+  <quartermaster.sellsellable>[count] sellable</quartermaster.sellsellable>
+  <quartermaster.sellnoprice>No store here buys this.</quartermaster.sellnoprice>
+  <quartermaster.sellnocash>No store here can pay for this.</quartermaster.sellnocash>
+  <quartermaster.sellleftout>[count] left out: no store can pay</quartermaster.sellleftout>
+  <quartermaster.sellall>All</quartermaster.sellall>
+  <quartermaster.sellnone>None</quartermaster.sellnone>
+  <quartermaster.sellclear>Clear</quartermaster.sellclear>
+  <quartermaster.sellconfirm>Sell</quartermaster.sellconfirm>
+  <quartermaster.sellone>Sell 1</quartermaster.sellone>
+  <quartermaster.selleverything>Sell all</quartermaster.selleverything>
+  <quartermaster.sellcart>Cart: [count] items, [money]</quartermaster.sellcart>
+  <quartermaster.sellboxheader>Sell from the sub</quartermaster.sellboxheader>
+  <quartermaster.sellboxtext>Sell [count] items for [money]?</quartermaster.sellboxtext>
+  <quartermaster.selldone>Sold [count] items for [money].</quartermaster.selldone>
+  <quartermaster.sellsent>Sale sent: [count] items for [money]. The server confirms it.</quartermaster.sellsent>
+  <quartermaster.sellnothing>Nothing was sold.</quartermaster.sellnothing>
+  <quartermaster.sellfailed>The sale stopped. See the console (F3).</quartermaster.sellfailed>
+  <quartermaster.sellpartial>Sold [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartial>
+  <quartermaster.sellpartialsent>Sale sent: [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartialsent>
+  <quartermaster.sellnotsent>Sold [count] items for [money] here, but the sale could not be sent to the server. See the console (F3).</quartermaster.sellnotsent>
+  <quartermaster.sellchanged>The cart changed, so nothing was sold. Click Sell again.</quartermaster.sellchanged>
+  <quartermaster.selloffer>The offer changed, so nothing was sold. Click Sell again.</quartermaster.selloffer>
+  <quartermaster.sellsuggest>Suggest</quartermaster.sellsuggest>
+  <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping. Other rows are left as they are; Clear empties the cart. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
+  <quartermaster.sellsuggestworking>Working out which materials the recipes use...</quartermaster.sellsuggestworking>
+  <quartermaster.sellsuggestfailed>Could not read the recipes. See the console (F3).</quartermaster.sellsuggestfailed>
+  <quartermaster.sellsuggesttip>Used in [count] recipes; suggested keep [keep].</quartermaster.sellsuggesttip>
+  <quartermaster.sellsuggesttipone>Used in 1 recipe; suggested keep [keep].</quartermaster.sellsuggesttipone>
+  <quartermaster.sellsuggesttipaboard>[count] aboard.</quartermaster.sellsuggesttipaboard>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
-  <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without the tablet.</Quartermaster.HotkeyEnabled.Description>
-  <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window at any time during a round, without holding the tablet. The tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>
+  <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>
+  <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window during a round, for whichever crew member you control, without holding the tablet. With "Hotkey needs a tablet aboard" on, a Quartermaster Tablet must be aboard. A held tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>
   <Quartermaster.HotkeyEnabled.DisplayCategory>Quartermaster</Quartermaster.HotkeyEnabled.DisplayCategory>
   <Quartermaster.Hotkey.DisplayName>Manifest hotkey</Quartermaster.Hotkey.DisplayName>
   <Quartermaster.Hotkey.Description>The key that opens and closes the Quartermaster window.</Quartermaster.Hotkey.Description>
   <Quartermaster.Hotkey.Tooltip>Opens and closes the Quartermaster window when the hotkey setting is on. It does nothing while you type in the chat, the console or a text box.</Quartermaster.Hotkey.Tooltip>
   <Quartermaster.Hotkey.DisplayCategory>Quartermaster</Quartermaster.Hotkey.DisplayCategory>
+  <Quartermaster.HotkeyNeedsTablet.DisplayName>Hotkey needs a tablet aboard</Quartermaster.HotkeyNeedsTablet.DisplayName>
+  <Quartermaster.HotkeyNeedsTablet.Description>The hotkey opens the window only while a Quartermaster Tablet is aboard.</Quartermaster.HotkeyNeedsTablet.Description>
+  <Quartermaster.HotkeyNeedsTablet.Tooltip>When on, the hotkey opens the window only while a Quartermaster Tablet is aboard your sub (in a cabinet, on the floor or on any crew member) or carried by you; that tablet's Item Finder is the window's, and the window closes when the tablet leaves. When off, the hotkey works without a tablet, and the Item Finder tab works only once a tablet is found aboard.</Quartermaster.HotkeyNeedsTablet.Tooltip>
+  <Quartermaster.HotkeyNeedsTablet.DisplayCategory>Quartermaster</Quartermaster.HotkeyNeedsTablet.DisplayCategory>
+  <Quartermaster.FinderTab.DisplayName>Item Finder tab in the window</Quartermaster.FinderTab.DisplayName>
+  <Quartermaster.FinderTab.Description>Adds an Item Finder tab, the tablet's own item finder, to the Quartermaster window.</Quartermaster.FinderTab.Description>
+  <Quartermaster.FinderTab.Tooltip>When on, the window has an Item Finder tab that shows the tablet's own item finder, and Locate uses that finder first. It works only while the tablet is aboard your crew's sub. When off, the tab is greyed and Locate uses status monitors and item finders as before.</Quartermaster.FinderTab.Tooltip>
+  <Quartermaster.FinderTab.DisplayCategory>Quartermaster</Quartermaster.FinderTab.DisplayCategory>
+  <Quartermaster.LocateButton.DisplayName>Locate buttons on the list</Quartermaster.LocateButton.DisplayName>
+  <Quartermaster.LocateButton.Description>Adds a Locate button to each row of the Quartermaster window.</Quartermaster.LocateButton.Description>
+  <Quartermaster.LocateButton.Tooltip>When on, each row ends with a Locate button that shows where those items are on the Item Finder. When off, the column is gone and the quality split gets its width.</Quartermaster.LocateButton.Tooltip>
+  <Quartermaster.LocateButton.DisplayCategory>Quartermaster</Quartermaster.LocateButton.DisplayCategory>
+  <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
+  <Quartermaster.SellFromWindow.Description>Adds a Sell tab that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
+  <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
+  <Quartermaster.SellFromWindow.DisplayCategory>Quartermaster</Quartermaster.SellFromWindow.DisplayCategory>
+  <Quartermaster.QuickSell.DisplayName>Quick sell buttons</Quartermaster.QuickSell.DisplayName>
+  <Quartermaster.QuickSell.Description>Adds Sell 1 and Sell all buttons to each line of the Sell tab.</Quartermaster.QuickSell.Description>
+  <Quartermaster.QuickSell.Tooltip>When on, each line of the Sell tab gets Sell 1 and Sell all buttons that sell at once, with no question asked. Off by default.</Quartermaster.QuickSell.Tooltip>
+  <Quartermaster.QuickSell.DisplayCategory>Quartermaster</Quartermaster.QuickSell.DisplayCategory>
+  <Quartermaster.SellNeedsMerchant.DisplayName>Selling needs a merchant</Quartermaster.SellNeedsMerchant.DisplayName>
+  <Quartermaster.SellNeedsMerchant.Description>The Sell tab works only next to a merchant, and sells only to that merchant's store.</Quartermaster.SellNeedsMerchant.Description>
+  <Quartermaster.SellNeedsMerchant.Tooltip>When on, the Sell tab works only while you can talk to a merchant, and sells only to that merchant's store. In multiplayer this applies anyway unless the server allows campaign interactions from anywhere.</Quartermaster.SellNeedsMerchant.Tooltip>
+  <Quartermaster.SellNeedsMerchant.DisplayCategory>Quartermaster</Quartermaster.SellNeedsMerchant.DisplayCategory>
+  <Quartermaster.SellSuggest.DisplayName>Suggest button on the Sell tab</Quartermaster.SellSuggest.DisplayName>
+  <Quartermaster.SellSuggest.Description>Adds a Suggest button that fills the Sell tab's cart with surplus crafting materials.</Quartermaster.SellSuggest.Description>
+  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It sets each crafting material's row to every copy aboard above what is worth keeping (none when there is nothing beyond it), lowest quality first, and sells nothing. Copies the store would not sell, such as those the crew carries, count toward what is kept, as the Manifest last counted them; other rows are left as they are, and Clear empties the cart. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses are left alone. Hover over a row's name to see its numbers. The recipes are read once per load, the first time the Sell tab opens. When off, there is no button and nothing is read.</Quartermaster.SellSuggest.Tooltip>
+  <Quartermaster.SellSuggest.DisplayCategory>Quartermaster</Quartermaster.SellSuggest.DisplayCategory>
+  <Quartermaster.SellSuggestKeep.DisplayName>Suggest keeps</Quartermaster.SellSuggestKeep.DisplayName>
+  <Quartermaster.SellSuggestKeep.Description>How much of each crafting material the Suggest button keeps.</Quartermaster.SellSuggestKeep.Description>
+  <Quartermaster.SellSuggestKeep.Tooltip>Less keeps half the usual amount, More keeps double, rounded up; Normal keeps 64, 32, 16 or 8 by how many recipes use the material.</Quartermaster.SellSuggestKeep.Tooltip>
+  <Quartermaster.SellSuggestKeep.DisplayCategory>Quartermaster</Quartermaster.SellSuggestKeep.DisplayCategory>
+  <Quartermaster.StoreQualityLines.DisplayName>Quality lines in the store</Quartermaster.StoreQualityLines.DisplayName>
+  <Quartermaster.StoreQualityLines.Description>Lets you choose how many copies of each quality to sell at an outpost store.</Quartermaster.StoreQualityLines.Description>
+  <Quartermaster.StoreQualityLines.Tooltip>When on, the store's two sell tabs list each item's qualities (and clean or tainted genetic material) on lines of their own, so you choose which copies are sold. Turning it on or off applies the next time the store builds its sell lists, such as when you open the store again.</Quartermaster.StoreQualityLines.Tooltip>
+  <Quartermaster.StoreQualityLines.DisplayCategory>Quartermaster</Quartermaster.StoreQualityLines.DisplayCategory>
+  <quartermaster.organize>Organize: keep the best stack of each item here, put the extras in the containers in the bottom slots, and sort by [order].</quartermaster.organize>
+  <quartermaster.organizesort>Sort order: [order]. Click for the next order; sorts this cabinet again at once.</quartermaster.organizesort>
+  <quartermaster.organizefloor>Organize: [count] items could not be put back and are on the floor. See the console (F3).</quartermaster.organizefloor>
+  <quartermaster.sortby.name>name</quartermaster.sortby.name>
+  <quartermaster.sortby.category>category</quartermaster.sortby.category>
+  <quartermaster.sortby.quantity>quantity</quartermaster.sortby.quantity>
+  <quartermaster.sortby.quality>quality</quartermaster.sortby.quality>
+  <quartermaster.sortby.condition>condition</quartermaster.sortby.condition>
+  <Quartermaster.OrganizeEnabled.DisplayName>Organize buttons on cabinets</Quartermaster.OrganizeEnabled.DisplayName>
+  <Quartermaster.OrganizeEnabled.Description>Adds Organize and sort-order buttons to storage cabinets.</Quartermaster.OrganizeEnabled.Description>
+  <Quartermaster.OrganizeEnabled.Tooltip>When on, storage cabinets with bottom slots for containers get two buttons: Organize, after the game's Merge (and, on your own sub, the container-tags button), and the sort order, which takes the place of the game's Sort button (hidden while these are on). Turning it off removes them at once and brings Sort back.</Quartermaster.OrganizeEnabled.Tooltip>
+  <Quartermaster.OrganizeEnabled.DisplayCategory>Quartermaster</Quartermaster.OrganizeEnabled.DisplayCategory>
+  <Quartermaster.OrganizeKeepStacks.DisplayName>Stacks kept in the cabinet</Quartermaster.OrganizeKeepStacks.DisplayName>
+  <Quartermaster.OrganizeKeepStacks.Description>How many stacks of each item Organize keeps in the cabinet's main slots.</Quartermaster.OrganizeKeepStacks.Description>
+  <Quartermaster.OrganizeKeepStacks.Tooltip>Organize keeps this many stacks of each item (the best quality, fullest first) in the cabinet's main slots, and puts the rest in the containers in its bottom slots.</Quartermaster.OrganizeKeepStacks.Tooltip>
+  <Quartermaster.OrganizeKeepStacks.DisplayCategory>Quartermaster</Quartermaster.OrganizeKeepStacks.DisplayCategory>
+  <Quartermaster.OrganizeSort.DisplayName>Cabinet sort order</Quartermaster.OrganizeSort.DisplayName>
+  <Quartermaster.OrganizeSort.Description>The order Organize sorts a cabinet in.</Quartermaster.OrganizeSort.Description>
+  <Quartermaster.OrganizeSort.Tooltip>Name; Category (the tablet's category order); Quantity (most copies first); Quality (highest first); Condition (emptiest first). The sort-order button on a cabinet changes that cabinet's order only, kept across rounds and restarts; cabinets whose button was never used follow this.</Quartermaster.OrganizeSort.Tooltip>
+  <Quartermaster.OrganizeSort.DisplayCategory>Quartermaster</Quartermaster.OrganizeSort.DisplayCategory>
+  <Quartermaster.OrganizePackSmall.DisplayName>Small stacks go into the containers</Quartermaster.OrganizePackSmall.DisplayName>
+  <Quartermaster.OrganizePackSmall.Description>Organize moves small stacks from the cabinet's main slots into its bottom containers when that makes room for full stacks.</Quartermaster.OrganizePackSmall.Description>
+  <Quartermaster.OrganizePackSmall.Tooltip>When on, Organize swaps a small stack in a main slot with extra stacks from the bottom containers, but only when the plan frees space by it: the small stack fits in one container slot, and the extras it brings up would otherwise take more than one. Nothing is lost. A click then settles the cabinet, so rarely it ends on a slot or a stack more than with this off. When off, Organize leaves small stacks where its other rules put them.</Quartermaster.OrganizePackSmall.Tooltip>
+  <Quartermaster.OrganizePackSmall.DisplayCategory>Quartermaster</Quartermaster.OrganizePackSmall.DisplayCategory>
+  <Quartermaster.OrganizeOnClose.DisplayName>Organize when a cabinet closes</Quartermaster.OrganizeOnClose.DisplayName>
+  <Quartermaster.OrganizeOnClose.Description>Organizes a cabinet when you close it, if its contents changed while it was open.</Quartermaster.OrganizeOnClose.Description>
+  <Quartermaster.OrganizeOnClose.Tooltip>When on, closing a cabinet with Organize buttons (or opening another item) organizes it as its Organize button would, but only when something was put in, taken out or moved while it was open. Nothing runs when it is unchanged, or when a click would not run then. A big cabinet pauses about as long as a click on Organize does. Off by default.</Quartermaster.OrganizeOnClose.Tooltip>
+  <Quartermaster.OrganizeOnClose.DisplayCategory>Quartermaster</Quartermaster.OrganizeOnClose.DisplayCategory>
+  <Quartermaster.OrganizeFreeSlots.DisplayName>Free slots left in the cabinet</Quartermaster.OrganizeFreeSlots.DisplayName>
+  <Quartermaster.OrganizeFreeSlots.Description>How many of the cabinet's own last slots Organize leaves empty, so you can double-click items into it.</Quartermaster.OrganizeFreeSlots.Description>
+  <Quartermaster.OrganizeFreeSlots.Tooltip>Organize leaves this many of the cabinet's own slots empty at the end (the last ones, above the row of containers), and puts what no longer fits above into the containers in the bottom slots. Nothing is lost for it: when the containers are full, the items stay in the cabinet and fewer slots are left free. One of the cabinet's own slots always stays in use. The sort-order button does not use it. 0 leaves none.</Quartermaster.OrganizeFreeSlots.Tooltip>
+  <Quartermaster.OrganizeFreeSlots.DisplayCategory>Quartermaster</Quartermaster.OrganizeFreeSlots.DisplayCategory>
+  <Quartermaster.OrganizeSortByCabinet.DisplayName>Each cabinet's sort order</Quartermaster.OrganizeSortByCabinet.DisplayName>
+  <Quartermaster.OrganizeSortByCabinet.Description>The sort orders chosen with each cabinet's sort-order button, kept between rounds and restarts.</Quartermaster.OrganizeSortByCabinet.Description>
+  <Quartermaster.OrganizeSortByCabinet.Tooltip>Set by the sort-order buttons on the cabinets, not by hand. Up to 100 cabinets are kept; the one changed longest ago is dropped first and goes back to the cabinet sort order.</Quartermaster.OrganizeSortByCabinet.Tooltip>
+  <Quartermaster.OrganizeSortByCabinet.DisplayCategory>Quartermaster</Quartermaster.OrganizeSortByCabinet.DisplayCategory>
 </infotexts>

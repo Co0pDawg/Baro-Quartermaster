@@ -1,13 +1,14 @@
--- Quartermaster: lets the player choose how many copies of each quality to sell at an outpost
--- store (character inventory tab and sell-from-sub tab), and adds the Quartermaster Tablet, a held item
--- that shows a manifest of the ship's items by quality and holder. Client-side only; does nothing on server.
+-- Quartermaster: three features, each loaded on its own. The store: choose how many copies of each quality to sell at
+-- an outpost store (character inventory tab and sell-from-sub tab). The Quartermaster Tablet: a window with the
+-- manifest of the ship's items by quality and holder, an Item Finder tab and a Sell tab, opened by the held tablet or
+-- a hotkey. Organize: buttons on storage cabinets that sort them. Client-side only; does nothing on server.
 --
 -- Lua/Autorun (STANDARDS.md): runs only while the mod is enabled. Safe to re-run on cl_reloadlua.
 
 Quartermaster = {}
 Quartermaster.Path = ...
 -- LuaCs passes the mod's folder and a table describing the mod; its Package (ContentPackage) finds the mod's
--- settings (Config/Settings.xml) for the tablet's hotkey.
+-- settings (Config/Settings.xml) for every feature's switches.
 local mod_info = select(2, ...)
 Quartermaster.Package = type(mod_info) == "table" and mod_info.Package or nil
 Quartermaster.VERSION = "0.2.0"
@@ -26,7 +27,7 @@ end
 SBQ.core = dofile(SBQ.Path .. "/Lua/core.lua")
 SBQ.shared = dofile(SBQ.Path .. "/Lua/shared.lua")
 
--- Each feature loads on its own: an error in one leaves the other working.
+-- Each feature loads on its own: an error in one leaves the others working.
 local function load_feature(name)
     local ok, feature = pcall(dofile, SBQ.Path .. "/Lua/" .. name .. ".lua")
     if not ok then
@@ -68,11 +69,28 @@ if SBQ.tablet ~= nil then
     tablet_ok = ok_call and ok == true
 end
 
--- One load line: plain with both features, naming the one that loaded otherwise (the other logged why not).
-if store_ok and tablet_ok then
+-- Organize feature (storage cabinets' Organize and sort-order buttons) ---------------------------------
+
+SBQ.organize = load_feature("organize")
+local organize_ok = false
+if SBQ.organize ~= nil then
+    local ok_call, ok = pcall(SBQ.organize.install)
+    if not ok_call then
+        SBQ.log("organize disabled: " .. tostring(ok))
+    end
+    organize_ok = ok_call and ok == true
+end
+
+-- One load line: plain with every feature, else naming the ones that loaded and the ones disabled (each logged why).
+local loaded, disabled = {}, {}
+for _, f in ipairs({ { "store", store_ok, }, { "tablet", tablet_ok, }, { "organize", organize_ok, }, }) do
+    if f[2] then loaded[#loaded + 1] = f[1] else disabled[#disabled + 1] = f[1] end
+end
+if #disabled == 0 then
     SBQ.log("loaded (v" .. SBQ.VERSION .. ").")
-elseif store_ok then
-    SBQ.log("loaded (v" .. SBQ.VERSION .. "), store only.")
-elseif tablet_ok then
-    SBQ.log("loaded (v" .. SBQ.VERSION .. "), tablet only.")
+elseif #loaded == 0 then
+    SBQ.log("nothing loaded (v" .. SBQ.VERSION .. "); disabled: " .. table.concat(disabled, ", ") .. ".")
+else
+    SBQ.log("loaded (v" .. SBQ.VERSION .. "): " .. table.concat(loaded, ", ") .. "; disabled: "
+        .. table.concat(disabled, ", ") .. ".")
 end

@@ -1,6 +1,7 @@
--- Quartermaster shared glue, used by both features (the store's quality lines and the tablet's manifest):
--- iteration over CLR collections, the rules for which items are the crew's loose stock rather than fittings,
--- and the game's quality names. Loaded by Lua/Autorun/init.lua via dofile before either feature.
+-- Quartermaster shared glue, used by every feature (the store's quality lines, the tablet's window and Organize):
+-- iteration over CLR collections, the rules for which items are the crew's loose stock rather than fittings, the
+-- game's quality names, texts, the clock and the controlled character. Loaded by Lua/Autorun/init.lua via dofile
+-- before any feature.
 
 local M = {}
 
@@ -21,6 +22,13 @@ function M.iter_clr(coll)
         end
     end
     return coll
+end
+
+-- The character the player controls, or nil when none, removed or dead.
+function M.controlled_character()
+    local ctl = Character ~= nil and Character.Controlled or nil
+    if ctl == nil or ctl.Removed == true or ctl.IsDead == true then return nil end
+    return ctl
 end
 
 function M.make_raw_lstring(s)

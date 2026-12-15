@@ -10,6 +10,8 @@ local M = {}
 M.HOLDER_CREW = "crew"
 M.HOLDER_CONTAINER = "container"
 M.HOLDER_LOOSE = "loose"
+-- The Quartermaster Tablet's identifier (Items/quartermastertablet.xml): its finder is noted as a tablet's.
+M.TABLET_ID = "quartermastertablet"
 
 local KIND_ORDER = { crew = 1, container = 2, loose = 3, }
 
@@ -97,6 +99,7 @@ local function group_record(g, rec)
             lower_name = lower(name),
             pid_key = tostring(pid),
             icon = rec.icon,
+            prefab = rec.prefab,
             categories = rec.categories or {},
             total = 0,
             by_variant = {},
@@ -331,12 +334,13 @@ function M.finish_step(job, budget)
     return used, job.done
 end
 
--- Groups records { id, pid, name, icon, categories, variant, variant_label, has_quality, condition, holder = { key,
--- kind, name, room } } (variant: shared.item_variant's key; a record without one uses its quality number;
--- categories: M.category_set's set, none when absent; condition: M.condition_state's, nil when full) into one row
--- per item type: { pid, name, icon, categories, total, by_variant = { [variant] = n }, by_condition = { [variant] =
--- { [state] = n } }, variant_labels = { [variant] = label }, has_split, holders = { line, ... } }, where each holder
--- line is { key, kind, name, room, total, by_variant, by_condition }. by_variant counts every copy.
+-- Groups records { id, pid, name, icon, prefab, categories, variant, variant_label, has_quality, condition, holder =
+-- { key, kind, name, room } } (prefab: the ItemPrefab; variant: shared.item_variant's key; a record without one uses
+-- its quality number; categories: M.category_set's set, none when absent; condition: M.condition_state's, nil when
+-- full) into one row per item type: { pid, name, icon, prefab, categories, total, by_variant = { [variant] = n },
+-- by_condition = { [variant] = { [state] = n } }, variant_labels = { [variant] = label }, has_split, holders = {
+-- line, ... } }, where each holder line is { key, kind, name, room, total, by_variant, by_condition }. by_variant
+-- counts every copy.
 -- has_split: the row shows its split (the item has quality, or is genetic material). Rows are sorted by
 -- name; holders put crew first, then containers, then loose items, each by name. A row's total is the sum
 -- of its holder lines. All in one call: the tablet runs the same work a budget at a time (M.new_finish).
@@ -587,15 +591,17 @@ local PICKABLE_CLASS = "Barotrauma.Items.Components.Pickable"
 local QUALITY_CLASS = "Barotrauma.Items.Components.Quality"
 -- A door, hatch or duct block: part of the sub, though Door derives from Pickable (a crowbar forces it).
 local DOOR_CLASS = "Barotrauma.Items.Components.Door"
+-- A status monitor or an item finder: a device the window's Locate buttons can search on (locate.lua).
+local MINIMAP_CLASS = "Barotrauma.Items.Components.MiniMap"
 
 local iter_clr = shared.iter_clr
 
 -- LuaUserData.IsTargetType resolves the type by name on every call (LuaUserDataService.GetType, no cache), so
 -- the component types are looked up once per prefab, on its first item, and reused: every item of a prefab has
 -- the same components in the same order. pid -> { pickable, door, has_quality, kinds, fittable, gene_slot,
--- categories } (door: a Door component, so part of the sub; kinds: shared.is_fitting; fittable: some component can
--- make the item a fitting; gene_slot: shared.gene_slot; categories: M.category_set's, read by make_record on the
--- type's first listed item).
+-- categories, finder_slot } (door: a Door component, so part of the sub; kinds: shared.is_fitting; fittable: some
+-- component can make the item a fitting; gene_slot: shared.gene_slot; categories: M.category_set's, read by
+-- make_record on the type's first listed item; finder_slot: the position of its MiniMap component, nil when none).
 local prefab_cache = {}
 
 local function prefab_flags(item, pid)
@@ -615,6 +621,9 @@ local function prefab_flags(item, pid)
             end
             if LuaUserData.IsTargetType(comp, QUALITY_CLASS) then
                 info.has_quality = true
+            end
+            if info.finder_slot == nil and LuaUserData.IsTargetType(comp, MINIMAP_CLASS) then
+                info.finder_slot = i
             end
             info.kinds[i] = shared.fitting_kind(comp)
             if info.kinds[i] ~= nil then
@@ -666,15 +675,33 @@ local function is_nested_gene(item, info)
     return prefab_flags(container, container_pid).gene_slot ~= false
 end
 
+-- Notes a finder device (an item with a MiniMap component, listed or not: a status monitor is a fixture) in
+-- pass.finders, once per item: { item, comp (its MiniMap), id, tablet (a Quartermaster Tablet's finder) }. The
+-- component is found by its position, with no type check.
+local function note_finder(pass, item, slot, pid)
+    local id = item.ID
+    if id ~= nil and pass.finder_ids[id] then return end
+    local i = 0
+    for comp in iter_clr(item.Components) do
+        i = i + 1
+        if i == slot then
+            if id ~= nil then pass.finder_ids[id] = true end
+            pass.finders[#pass.finders + 1] = { item = item, comp = comp, id = id, tablet = pid == M.TABLET_ID, }
+            return
+        end
+    end
+end
+
 -- Returns the item's prefab info (see prefab_cache) and prefab identifier when it is listed, else nil. Listed =
 -- loose stock the crew can use: not removed, can be picked up, not an attached or wired fitting, not a gene
 -- combined into another, interactable for the player team with every container, in no container the crew
--- cannot see or open, and not hidden.
-function M.check_item(item)
+-- cannot see or open, and not hidden. pass (optional): a finder device among the items is noted in it.
+function M.check_item(item, pass)
     if item == nil or item.Removed == true then return nil end
     local pid = prefab_id(item)
     if pid == nil then return nil end
     local info = prefab_flags(item, pid)
+    if info.finder_slot ~= nil and pass ~= nil then note_finder(pass, item, info.finder_slot, pid) end
     if not info.pickable or info.door then return nil end
     -- Only a Holdable or a Wire makes an item a fitting, so an item type with neither skips the component walk.
     if info.fittable and shared.is_fitting(item, info.kinds) then return nil end
@@ -703,7 +730,7 @@ local function prefab_display(pass, item, pid)
     local prefab = item.Prefab
     local name = shared.localized_value(prefab.Name)
     if name == "" then name = pid end
-    shown = { name = name, icon = prefab.InventoryIcon or prefab.Sprite, }
+    shown = { name = name, icon = prefab.InventoryIcon or prefab.Sprite, prefab = prefab, }
     pass.prefabs[pid] = shown
     return shown
 end
@@ -744,6 +771,7 @@ local function make_record(pass, item, id, pid, info, holder)
         pid = pid,
         name = shown.name,
         icon = shown.icon,
+        prefab = shown.prefab,
         categories = info.categories,
         variant = variant,
         variant_label = shared.gene_variant_label(gene, pass.gene_words),
@@ -833,6 +861,8 @@ function M.new_pass(try, gene_words)
         skipped = 0, -- items that threw and were left out, each counted once
         skipped_ids = {}, -- item ID -> true for each of them
         finish = nil, -- the caller's M.new_finish job once every list is read
+        finders = {}, -- finder devices among the items read (note_finder)
+        finder_ids = {},
         stage = "crew",
         done = false,
         complete = false,
@@ -860,7 +890,7 @@ local function add_item(pass, item, holder_fn)
         pass.records[counted.index] = {}
         pass.seen[id] = nil
     end
-    local info, pid = M.check_item(item)
+    local info, pid = M.check_item(item, pass)
     if info == nil then return end
     local holder = holder_fn(pass, item, id)
     if holder == nil then return end
