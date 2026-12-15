@@ -11827,6 +11827,8 @@ run_test("OG53 the sort-order button takes the game's Sort place and style, Sort
     local both = bar({})
     eq("OG53 Sort and Merge: the order in Sort's place", og_row(W, both), OG_SWAPPED)
     eq("OG53 Sort and Merge: the label sized for the three that show", label_w(both), 560 - 3 * 40)
+    eq("OG53 the swap writes no flag: ShowSortButton and ShowMergeButton still on",
+        tostring(both.ShowSortButton) .. "/" .. tostring(both.ShowMergeButton), "true/true")
     local sort_only = bar({ merge = false, })
     eq("OG53 Sort only", og_row(W, sort_only), "Order[SortItemsButton],SortItemsButton(hidden,ignored),"
         .. "Organize[GUIButtonRefresh]")
@@ -11879,9 +11881,12 @@ run_test("OG53 the sort-order button takes the game's Sort place and style, Sort
         "OtherModButton,MergeStacksButton,Organize[GUIButtonRefresh],Order[GUIButtonVerticalArrow]")
     eq("OG53 the first button carries another mod's UserData: nothing hidden", og_row(W, tagged),
         "SortItemsButton,MergeStacksButton,Organize[GUIButtonRefresh],Order[GUIButtonVerticalArrow]")
-    eq("OG53 a style it cannot read: Sort told by its place and the flags", og_row(W, unreadable),
-        "Order[SortItemsButton],nostyle(hidden,ignored),MergeStacksButton,Organize[GUIButtonRefresh]")
-    eq("OG53 nothing logged but the load line", #env.logs, 1)
+    -- The game's Sort always has its style, so one that cannot be read is not for certain Sort: nothing hidden, said
+    -- once.
+    eq("OG53 a style it cannot read: nothing hidden, the mod's two as before", og_row(W, unreadable),
+        "nostyle,MergeStacksButton,Organize[GUIButtonRefresh],Order[GUIButtonVerticalArrow]")
+    eq("OG53 the unreadable style said once", og_logs(env, "Sort button's style could not be read"), 1)
+    eq("OG53 nothing else logged but the load line", #env.logs, 2)
 end)
 
 run_test("OG54 the swap undone whenever the buttons go (Organize off, the stop hook, a reload), done again on a rebuilt "
@@ -11892,11 +11897,15 @@ run_test("OG54 the swap undone whenever the buttons go (Organize off, the stop h
     W.open(cab)
     W.tick()
     local function label_w() return W.bars[cab].label.RectTransform.MaxSize.X end
+    -- The flags are only read: ShowSortButton and ShowMergeButton stay on through every step.
+    local function flags() return tostring(cab.ShowSortButton) .. "/" .. tostring(cab.ShowMergeButton) end
     local game_sort = W.buttons(cab)[2]
     eq("OG54 swapped", og_row(W, cab), OG_SWAPPED)
+    eq("OG54 swapped: the flags still on", flags(), "true/true")
     env.settings.OrganizeEnabled.Value = false
     W.tick()
     eq("OG54 Organize off: Sort back in its place", og_row(W, cab), OG_GAME_ROW)
+    eq("OG54 Organize off: the flags still on", flags(), "true/true")
     eq("OG54 Organize off: Sort in the row's layout again", game_sort.IgnoreLayoutGroups, false)
     eq("OG54 Organize off: the label as the game left it", label_w(), 560 - 2 * 40)
     env.settings.OrganizeEnabled.Value = true
@@ -11907,6 +11916,7 @@ run_test("OG54 the swap undone whenever the buttons go (Organize off, the stop h
     env.hooks.stop["Quartermaster.organize.stop"]()
     eq("OG54 stop: Sort back", og_row(W, cab), OG_GAME_ROW)
     eq("OG54 stop: the label as the game left it", label_w(), 560 - 2 * 40)
+    eq("OG54 stop: the flags still on", flags(), "true/true")
     -- A reload without the stop hook: the new load finds the Sort the old one hid; one swap, the label sized once.
     env.load_mod()
     W.tick()
@@ -11915,6 +11925,7 @@ run_test("OG54 the swap undone whenever the buttons go (Organize off, the stop h
     W.tick()
     eq("OG54 reloaded without stop: one swap", og_row(W, cab), OG_SWAPPED)
     eq("OG54 reloaded without stop: label still for three", label_w(), 560 - 3 * 40)
+    eq("OG54 reloaded: the flags still on", flags(), "true/true")
     env.hooks.stop["Quartermaster.organize.stop"]()
     eq("OG54 then stop: Sort back", og_row(W, cab), OG_GAME_ROW)
     eq("OG54 then stop: label as the game left it", label_w(), 560 - 2 * 40)
@@ -12303,8 +12314,9 @@ run_test("OG73 free slots never cost an item: a container with room for one stac
         local label = "OG73 room for " .. room .. ": "
         eq(label .. "nothing outside", out, 0)
         if room == 1 then
-            -- Six types: 3 free would send three down, 2 free two (the revolver and the harpoon gun, one copy each,
-            -- which the box does not take); 1 free sends the revolver (the last by name of the two) to the free slot.
+            -- Six types; the box does not take the harpoon gun, which is never sent down. 3 free would send the
+            -- revolver, the tanks and the FPGAs down, 2 free the revolver and the tanks (one a slot), but the box has
+            -- room for one stack: 1 free sends the revolver to the free slot.
             eq(label .. "main", W.layout_text(cab, 1, 6), "bandagex8,fpgax5,harpoongunx1,oxygentankx2,wirex8,")
             eq(label .. "the revolver in the last slot below", W.slot_text(boxes[1], 12), "revolverx1")
             eq(label .. "said", og_logs(env, ", 1 of 3 slots left free"), 1)
@@ -12383,10 +12395,11 @@ run_test("OG75 free slots 1, 3, 5 and 10 on the owner's cabinet, packing on and 
             -- The safe plan is the last resort only: this cabinet has a full plan at every count asked.
             eq(label .. ": the full plan", plan.mode, "full")
             local empty = true
-            for s = 36 - plan.free, 35 do
+            for s = 36 - plan.reserved, 35 do
                 if plan.layout[1][s] ~= nil and #plan.layout[1][s] > 0 then empty = false end
             end
-            eq(label .. ": the last " .. plan.free .. " main slots empty", empty, true)
+            eq(label .. ": the last " .. plan.reserved .. " main slots empty", empty, true)
+            eq(label .. ": nothing pinned here, so all of them free", plan.free, plan.reserved)
             local after = og_after(st, plan)
             local again = M.plan(after, opts)
             eq(label .. ": a second click moves nothing", (og_moves(M, after, again)), 0)
@@ -12443,7 +12456,7 @@ end)
 run_test("OG76 free slots on OG41's random cabinets (every ninth seed, 666; 1, 3, 5 or 10 free in turn, each with packing on "
     .. "and off): nothing lost, the plan's rules hold, the free slots empty, settled, a second click moves nothing", function()
     local _, _, M = og_load()
-    local problems, walked, unsettled, short = 0, 0, 0, 0
+    local problems, walked, unsettled, short, pinned_in = 0, 0, 0, 0, 0
     local function fail(seed, what)
         problems = problems + 1
         if problems <= 5 then check("OG76 seed " .. seed, false, what) end
@@ -12491,11 +12504,20 @@ run_test("OG76 free slots on OG41's random cabinets (every ninth seed, 666; 1, 3
         if problem ~= nil then fail(seed, problem) end
         local main_n = st.containers[1].slots
         if plan.free < math.min(n, main_n) then short = short + 1 end
-        for s = main_n - plan.free + 1, main_n do
-            for _, u in ipairs(plan.layout[1][s] or {}) do
+        -- The last reserved main slots hold nothing but units pinned in their own slot, and the free slots the plan
+        -- counts are exactly the empty ones among them.
+        local empty = 0
+        for s = main_n - plan.reserved + 1, main_n do
+            local list = plan.layout[1][s] or {}
+            if #list == 0 then empty = empty + 1 end
+            for _, u in ipairs(list) do
                 if u.c ~= 1 or u.s ~= s then fail(seed, "free slot " .. s .. " takes " .. u.pid) end
             end
         end
+        if empty ~= plan.free then
+            fail(seed, plan.free .. " counted free, " .. empty .. " of the last " .. plan.reserved .. " empty")
+        end
+        if plan.free < plan.reserved then pinned_in = pinned_in + 1 end
         if plan.settled then
             local after = og_after(st, plan)
             local again = M.plan(after, opts)
@@ -12515,8 +12537,8 @@ run_test("OG76 free slots on OG41's random cabinets (every ninth seed, 666; 1, 3
     end
     check("OG76 each count walked with packing on and off", fewest >= 80, table.concat(each, " "))
     real_print("OG76: " .. walked .. " random cabinets walked with free slots (free and packing: " .. table.concat(each, " ")
-        .. "); " .. short .. " left fewer free than asked (no room below); no repeat within " .. M.MAX_PLANS .. ": "
-        .. unsettled)
+        .. "); " .. short .. " left fewer free than asked (no room below, or a pinned item in one), " .. pinned_in
+        .. " with a pinned item in a slot left out; no repeat within " .. M.MAX_PLANS .. ": " .. unsettled)
 end)
 
 run_test("OG77 Organize on close uses the free slots", function()
@@ -12527,11 +12549,11 @@ run_test("OG77 Organize on close uses the free slots", function()
     W.fill(cab, 6, W.P.harpoongun, 1)
     og_close(W)
     eq("OG77 organized on close", og_logs(env, "organize on close: 25 items"), 1)
-    -- As OG73's room for 1: the box does not take the harpoon gun, so 3 and 2 free cannot send it down; 1 free sends
-    -- the revolver.
-    eq("OG77 the last main slot free", W.layout_text(cab, 1, 6), "bandagex8,fpgax5,harpoongunx1,oxygentankx2,wirex8,")
-    eq("OG77 below", W.layout_text(boxes[1], 1, 2), "revolverx1,")
-    eq("OG77 said", og_logs(env, ", 1 of 3 slots left free"), 1)
+    -- The box does not take the harpoon gun, so it is never sent down: the three types with the fewest copies the box
+    -- takes go (the revolver's 1, the tanks' 2, the FPGAs' 5) and all 3 are free.
+    eq("OG77 the last three main slots free", W.layout_text(cab, 1, 6), "bandagex8,harpoongunx1,wirex8,,,")
+    eq("OG77 below", W.layout_text(boxes[1], 1, 5), "fpgax5,oxygentankx1,oxygentankx1,revolverx1,")
+    eq("OG77 all free: no word of fewer", og_logs(env, "left free"), 0)
 end)
 
 run_test("OG78 free slots: the sort-order button's sort (main_only) plans as with none, on a crowded cabinet and on "
@@ -12547,6 +12569,271 @@ run_test("OG78 free slots: the sort-order button's sort (main_only) plans as wit
         eq(label .. ": the sort with 3 free", three.mode, "main")
         eq(label .. ": the same main slots", og_plan_text(st, three, 1), og_plan_text(st, none, 1))
     end
+end)
+
+-- The third review panel's fixes ----------------------------------------------------------------------------------
+
+run_test("OG79 a copy taken off the first place of a stack and put back (the game puts it back by condition, so last of "
+    .. "the full ones) is no change: the same signature, and closing plans nothing; an item moved to another slot still "
+    .. "changes it", function()
+    local env, W, M, cab, _, plans = og_close_world()
+    W.open(cab)
+    W.tick()
+    local base = M.contents_signature(cab)
+    local first = cab.Inventory._slots[1][1]
+    first.Drop(nil, false, false, false)
+    cab.Inventory._place(first, 1)
+    eq("OG79 the stack's order changed", cab.Inventory._slots[1][#cab.Inventory._slots[1]], first)
+    eq("OG79 the same signature", M.contents_signature(cab), base)
+    og_close(W)
+    eq("OG79 closing: no plan", plans.n, 0)
+    eq("OG79 closing: no line", og_logs(env, "on close"), 0)
+    -- The same copy moved to another slot: a change.
+    first.Drop(nil, false, false, false)
+    cab.Inventory._place(first, 4)
+    check("OG79 moved to another slot: another signature", M.contents_signature(cab) ~= base)
+    -- Two copies of another stack in each other's places (as the server may list them): no change either.
+    local moved_sig = M.contents_signature(cab)
+    local list = cab.Inventory._slots[5]
+    list[1], list[2] = list[2], list[1]
+    eq("OG79 two copies of a stack in another order: the same signature", M.contents_signature(cab), moved_sig)
+    -- The last copy of one slot moved to the next slot, where every ID is higher: the IDs read in the same order from
+    -- slot to slot, so only the slot each is in tells the two apart.
+    local slots, at = cab.Inventory._slots, nil
+    for s = 1, cab.Inventory.Capacity - 1 do
+        if at == nil and #(slots[s] or {}) == 0 and #(slots[s + 1] or {}) == 0 then at = s end
+    end
+    check("OG79 the fixture: two empty slots side by side", at ~= nil)
+    W.fill(cab, at, W.P.wire, 3)
+    W.fill(cab, at + 1, W.P.wire, 3)
+    local last, lowest = slots[at][1], slots[at + 1][1].ID
+    for _, it in ipairs(slots[at]) do
+        if it.ID > last.ID then last = it end
+    end
+    for _, it in ipairs(slots[at + 1]) do lowest = math.min(lowest, it.ID) end
+    check("OG79 the fixture: the next slot's IDs all above", last.ID < lowest)
+    local before_step = M.contents_signature(cab)
+    last.Drop(nil, false, false, false)
+    cab.Inventory._place(last, at + 1)
+    check("OG79 the last copy moved to the next slot: another signature", M.contents_signature(cab) ~= before_step)
+end)
+
+run_test("OG80 free slots never pick a type no container below takes: a lone medium item stays up and a small type "
+    .. "goes down in its place, so the slot is freed; with every type taken below, the pick is as before", function()
+    local env, W, M, cab, boxes = og_free_world({ free = 1, fill = { { 1, "wire", 8, }, { 2, "harpoongun", 1, },
+        { 3, "oxygentank", 2, }, { 4, "fpga", 5, }, { 5, "bandage", 8, }, }, })
+    W.fill(cab, 6, W.prefab("steel", { max = 32, char = 8, cat = 0x100, }), 10)
+    -- Six types in five slots: the harpoon gun (1 copy, mediumitem; the box takes smallitem only) is not picked, the
+    -- tanks (2) are.
+    local plan = M.plan(M.read_state(cab), { keep = 1, order = "Name", pack_small = true, free = 1, })
+    eq("OG80 the planner: 1 free", plan.free .. "/" .. plan.reserved, "1/1")
+    W.mine(cab).organize.OnClicked()
+    eq("OG80 the harpoon gun still up, the last slot free", W.layout_text(cab, 1, 6),
+        "bandagex8,fpgax5,harpoongunx1,steelx10,wirex8,")
+    eq("OG80 the tanks below", W.layout_text(boxes[1], 1, 3), "oxygentankx1,oxygentankx1,")
+    eq("OG80 no word of fewer free", og_logs(env, "left free"), 0)
+    W.mine(cab).organize.OnClicked()
+    eq("OG80 a second click moves nothing", og_logs(env, "34 items, 0 moved"), 1)
+    -- Only medium types, which the box does not take: none can be sent down, so none is freed, as before.
+    local env2, W2, _, cab2 = og_free_world({ free = 1, fill = { { 1, "harpoongun", 1, }, }, })
+    W2.P.medium2 = W2.prefab("medium2", { tags = { "mediumitem", }, })
+    for s = 2, 6 do W2.fill(cab2, s, W2.P.medium2, 1) end
+    W2.mine(cab2).organize.OnClicked()
+    eq("OG80 only medium types: none free, said", og_logs(env2, ", 0 of 1 slots left free"), 1)
+end)
+
+run_test("OG81 a slot counted as free is empty: a pinned item in one of the last slots is not counted, and the console "
+    .. "line says so", function()
+    local _, _, M = og_load()
+    -- Six main slots; odd is taken by no slot (a rule changed), so it is pinned in slot 6.
+    local st = og_state({ { slots = 6, lim = { wire = 32, odd = 0, }, }, { slots = 12, lim = { wire = 8, odd = 0, }, }, },
+        { { pid = "wire", c = 1, s = 1, n = 8, }, { pid = "wire", c = 1, s = 2, n = 8, }, { pid = "odd", c = 1, s = 6, }, })
+    local plan = M.plan(st, { keep = 1, order = "Name", pack_small = true, free = 3, })
+    eq("OG81 the pinned item stays", og_plan_text(st, plan, 1), "wirex16,,,,,oddx1")
+    eq("OG81 3 left out, 2 of them free", plan.reserved .. "/" .. plan.free, "3/2")
+    -- In the game: an item the cabinet's slots do not take, in its last slot.
+    local env, W, _, cab = og_free_world({ free = 3, fill = { { 1, "wire", 8, }, { 2, "wire", 8, }, }, })
+    local odd = W.item(W.prefab("odd", { tags = { "odd", }, }))
+    local list = cab.Inventory._slots[6]
+    list[#list + 1] = odd
+    odd.ParentInventory = cab.Inventory
+    W.mine(cab).organize.OnClicked()
+    eq("OG81 click: the layout", W.layout_text(cab, 1, 6), "wirex16,,,,,oddx1")
+    eq("OG81 click: said", og_logs(env, ", 2 of 3 slots left free"), 1)
+end)
+
+run_test("OG82 the game's Sort is hidden only when its style says Sort: a style that throws (or a flag that throws) "
+    .. "on a bar already swapped shows Sort again, one console line, the two buttons added and the label sized as a "
+    .. "first add would", function()
+    local function case(label, breaks)
+        local env, W = og_load()
+        local cab = W.cabinet()
+        W.create_gui(cab, "Steel Cabinet")
+        W.open(cab)
+        W.tick()
+        eq(label .. ": swapped first", og_row(W, cab), OG_SWAPPED)
+        local game_sort = W.buttons(cab)[2]
+        local logs = #env.logs
+        og_close(W)
+        breaks(cab, game_sort)
+        W.open(cab)
+        W.tick()
+        eq(label .. ": one console line", #env.logs - logs, 1)
+        eq(label .. ": Sort shown and in the row's layout", tostring(game_sort.Visible) .. "/"
+            .. tostring(game_sort.IgnoreLayoutGroups), "true/false")
+        eq(label .. ": the two buttons", W.mine(cab).n, 2)
+        eq(label .. ": the label for the two game buttons and the two", W.bars[cab].label.RectTransform.MaxSize.X,
+            560 - 4 * 40)
+        game_sort.Style = { Name = "SortItemsButton", }
+        eq(label .. ": the row", og_row(W, cab), "SortItemsButton,MergeStacksButton,Organize[GUIButtonRefresh],"
+            .. "Order[GUIButtonVerticalArrow]")
+        return env
+    end
+    local env = case("OG82 the style throws", function(_, game_sort)
+        game_sort.Style = setmetatable({}, { __index = function() error("simulated style failure") end, })
+    end)
+    eq("OG82 the style throws: said as unreadable", og_logs(env, "Sort button's style could not be read"), 1)
+    env = case("OG82 ShowSortButton throws", function(cab)
+        cab.ShowSortButton = nil
+        setmetatable(cab, { __index = function(_, k)
+            if k == "ShowSortButton" then error("simulated flag failure") end
+            return nil
+        end, })
+    end)
+    eq("OG82 ShowSortButton throws: logged with its error", og_logs(env, "simulated flag failure"), 1)
+end)
+
+run_test("OG83 a bar swapped, then another mod's button added, then the cabinet selected again: Sort shown, the order "
+    .. "an arrow, the name sized for the game's buttons plus two, as a first add on that bar", function()
+    local function other_button(layout)
+        return GUI.Button(GUI.RectTransform(Vector2(1, 1), layout.RectTransform), nil, nil, "OtherModButton")
+    end
+    -- The twin: the other button there before the first add.
+    local env0 = new_env()
+    local W0 = og_world(env0)
+    local twin = W0.cabinet()
+    W0.create_gui(twin, "Steel Cabinet")
+    other_button(W0.bars[twin].layout)
+    Item = { ItemList = { twin.Item, }, }
+    env0.load_mod()
+    Item = nil
+    local twin_w = W0.bars[twin].label.RectTransform.MaxSize.X
+    eq("OG83 the twin: a first add sizes the label for five", twin_w, 560 - 5 * 40)
+    local _, W = og_load()
+    local cab = W.cabinet()
+    W.create_gui(cab, "Steel Cabinet")
+    W.open(cab)
+    W.tick()
+    eq("OG83 swapped", og_row(W, cab), OG_SWAPPED)
+    og_close(W)
+    other_button(W.bars[cab].layout)
+    W.open(cab)
+    W.tick()
+    eq("OG83 Sort shown, the order an arrow", og_row(W, cab),
+        "SortItemsButton,MergeStacksButton,OtherModButton,Organize[GUIButtonRefresh],Order[GUIButtonVerticalArrow]")
+    eq("OG83 the label as the twin's", W.bars[cab].label.RectTransform.MaxSize.X, twin_w)
+end)
+
+run_test("OG84 Organize on close: an eligible cabinet whose bar was not found (no buttons) is never organized on close",
+    function()
+    local env, W, _, _, _, plans = og_close_world()
+    local cab = W.cabinet()
+    W.with_boxes(cab, 1)
+    W.fill(cab, 1, W.P.wire, 8)
+    -- A window with no button row (another mod rebuilt it): the bar is not found.
+    cab.GuiFrame = env.new_frame()
+    W.open(cab)
+    W.tick()
+    eq("OG84 no buttons", Quartermaster.organize.get_entries()[cab.Item.ID], nil)
+    W.fill(cab, 4, W.P.bandage, 3)
+    og_close(W)
+    eq("OG84 no plan", plans.n, 0)
+    eq("OG84 no line", og_logs(env, "on close"), 0)
+    -- A cabinet that had its buttons, whose window is then rebuilt with no button row: its old entry is for another
+    -- frame, so it is not noted either.
+    local cab2 = W.cabinet()
+    W.with_boxes(cab2, 1)
+    W.fill(cab2, 1, W.P.wire, 8)
+    W.create_gui(cab2)
+    W.open(cab2)
+    W.tick()
+    eq("OG84 the second cabinet's buttons", W.mine(cab2).n, 2)
+    og_close(W)
+    cab2.GuiFrame = env.new_frame()
+    W.open(cab2)
+    W.tick()
+    W.fill(cab2, 4, W.P.bandage, 3)
+    og_close(W)
+    eq("OG84 rebuilt without a bar: no plan", plans.n, 0)
+    eq("OG84 rebuilt without a bar: no line", og_logs(env, "on close"), 0)
+end)
+
+run_test("OG85 Organize on close: a click that fails keeps the note made before, so closing still organizes what "
+    .. "changed", function()
+    local env, W, M, cab, _, plans = og_close_world()
+    W.open(cab)
+    W.tick()
+    W.fill(cab, 4, W.P.bandage, 3)
+    local counted = M.plan
+    local fail_once = true
+    M.plan = function(...)
+        if fail_once then
+            fail_once = false
+            error("simulated plan failure")
+        end
+        return counted(...)
+    end
+    W.mine(cab).organize.OnClicked()
+    eq("OG85 the click failed, logged", og_logs(env, "simulated plan failure"), 1)
+    eq("OG85 no plan made by it", plans.n, 0)
+    og_close(W)
+    eq("OG85 organized on close", og_logs(env, "organize on close: 79 items, "), 1)
+    eq("OG85 one plan", plans.n, 1)
+end)
+
+run_test("OG86 Organize on close: a change of controlled character with the same cabinet selected ends the old one's "
+    .. "session without organizing and notes the cabinet for the new one, which organizes it on close", function()
+    local env, W, _, cab, _, plans = og_close_world()
+    local other = { ID = 2, Removed = false, IsDead = false, SelectedItem = nil,
+        CanAccessInventory = function(inv) return inv._denied ~= true end, }
+    W.open(cab)
+    W.tick()
+    -- The old character changes it, then the new one takes over with the cabinet selected.
+    W.fill(cab, 4, W.P.bandage, 3)
+    other.SelectedItem = cab.Item
+    Character.Controlled = other
+    W.tick()
+    eq("OG86 the switch: nothing for the old one", plans.n, 0)
+    W.fill(cab, 8, W.P.bandage, 2)
+    other.SelectedItem = nil
+    W.tick()
+    eq("OG86 the new one closes it: organized on close", og_logs(env, "organize on close: 81 items, "), 1)
+    eq("OG86 one plan", plans.n, 1)
+    -- Back to the old character, which still has it selected: noted again for it, nothing kept from before.
+    Character.Controlled = W.ctl
+    W.tick()
+    og_close(W)
+    eq("OG86 back to the old one, unchanged: no plan", plans.n, 1)
+    eq("OG86 one line on close in all", og_logs(env, "on close"), 1)
+end)
+
+run_test("OG87 Organize on close reads the contents when the cabinet opens and never per frame: 50 frames with it open "
+    .. "read nothing", function()
+    local _, W, _, cab, boxes = og_close_world()
+    local reads = 0
+    for _, comp in ipairs({ cab, boxes[1], boxes[2], }) do
+        local real = comp.Inventory.GetItemsAt
+        comp.Inventory.GetItemsAt = function(...)
+            reads = reads + 1
+            return real(...)
+        end
+    end
+    W.open(cab)
+    W.tick()
+    check("OG87 the opening read", reads > 0, reads)
+    reads = 0
+    for _ = 1, 50 do W.tick() end
+    eq("OG87 50 frames: no read", reads, 0)
 end)
 
 -- Sell tab ----------------------------------------------------------------------------------------
@@ -13193,6 +13480,8 @@ run_test("SL57 the Sell switch off, or selling turned off by an error, stops a p
     eq("SL57 switch off, no frame: nothing sold", case(switch_off, false), "0/0/0/0|false")
     eq("SL57 selling turned off by an error, a frame: the box closed, nothing sold",
         case(function() Quartermaster.tablet.sell.disable() end, true), "0/0/0/0|true")
+    eq("SL57 selling turned off by an error, no frame: nothing sold",
+        case(function() Quartermaster.tablet.sell.disable() end, false), "0/0/0/0|false")
     eq("SL57 no window shown, switch off, a frame: the box closed, nothing sold", case(switch_off, true, true),
         "0/0/0/0|true")
     eq("SL57 no window shown, selling turned off, a frame: the box closed",

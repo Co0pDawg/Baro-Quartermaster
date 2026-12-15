@@ -122,7 +122,7 @@
   <quartermaster.sortby.condition>condition</quartermaster.sortby.condition>
   <Quartermaster.OrganizeEnabled.DisplayName>Organize buttons on cabinets</Quartermaster.OrganizeEnabled.DisplayName>
   <Quartermaster.OrganizeEnabled.Description>Adds Organize and sort-order buttons to storage cabinets.</Quartermaster.OrganizeEnabled.Description>
-  <Quartermaster.OrganizeEnabled.Tooltip>When on, storage cabinets with bottom slots for containers get two buttons beside Merge: Organize, and the sort order, which takes the place of the game's Sort button (hidden while these are on). Turning it off removes them at once and brings Sort back.</Quartermaster.OrganizeEnabled.Tooltip>
+  <Quartermaster.OrganizeEnabled.Tooltip>When on, storage cabinets with bottom slots for containers get two buttons: Organize, after the game's Merge (and, on your own sub, the container-tags button), and the sort order, which takes the place of the game's Sort button (hidden while these are on). Turning it off removes them at once and brings Sort back.</Quartermaster.OrganizeEnabled.Tooltip>
   <Quartermaster.OrganizeEnabled.DisplayCategory>Quartermaster</Quartermaster.OrganizeEnabled.DisplayCategory>
   <Quartermaster.OrganizeKeepStacks.DisplayName>Stacks kept in the cabinet</Quartermaster.OrganizeKeepStacks.DisplayName>
   <Quartermaster.OrganizeKeepStacks.Description>How many stacks of each item Organize keeps in the cabinet's main slots.</Quartermaster.OrganizeKeepStacks.Description>

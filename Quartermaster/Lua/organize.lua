@@ -1,8 +1,9 @@
 -- Quartermaster Organize: two buttons in the top bar of a storage cabinet's window (any container whose sub slots
--- take mobile containers, such as the steel cabinet's five bottom slots), beside the game's Merge button; the
--- sort-order button takes the place and style of the game's Sort button, which is hidden there while the mod's buttons
--- are on. Organize combines stacks, keeps the best stack of each item type in the cabinet's main slots, moves the
--- extras into the containers sitting in its bottom slots, and lays everything out in the chosen sort order, leaving the
+-- take mobile containers, such as the steel cabinet's five bottom slots): Organize after the game's Merge and, on the
+-- player's own sub, the container-tags button, at the left end of the game's buttons; the sort-order button takes the
+-- place and style of the game's Sort button, which is hidden there while the mod's buttons are on. Organize combines
+-- stacks, keeps the best stack of each item type in the cabinet's main slots, moves the extras into the containers
+-- sitting in its bottom slots, and lays everything out in the chosen sort order, leaving the
 -- last OrganizeFreeSlots main slots empty when the containers have room; the sort-order button picks the next order
 -- and sorts the main slots again at once. With OrganizeOnClose on, closing a cabinet whose contents changed while it
 -- was open organizes it. Client-side only. Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster
@@ -49,6 +50,9 @@ M.MAX_FREE = 10
 -- The game's Sort button's style (ItemContainer.cs:489): the sort-order button takes it, and its place, on a cabinet
 -- whose Sort it hides.
 M.GAME_SORT_STYLE = "SortItemsButton"
+-- Said once per load when a bar's first button passed every check for the game's Sort but its style could not be read.
+M.NO_STYLE_LINE = "organize: the game's Sort button's style could not be read, so Sort is left as it is and the two "
+    .. "buttons are added beside it."
 -- The tag a sub slot's Containable must list for its items to count as the cabinet's inner containers
 -- (Content/Items/Containers/containers.xml: <SubContainer> <Containable items="mobilecontainer" />).
 M.MOBILE_TAG = "mobilecontainer"
@@ -72,9 +76,12 @@ local get_time = shared.get_time
 --               pct (condition percent), c, s (where it is now) } },
 -- }
 -- opts = { keep = stacks kept per type, order = one of M.ORDERS, main_only = sort the main slots only, pack_small =
---   small stacks into the containers when that frees slots (pack_small, the full plan only) }
--- Returns { layout = { [c] = { [s] = { units } } }, mode = "full" | "safe" | "main" | "none", packed = swaps made
--- (nil for the sort) }: every unit in
+--   small stacks into the containers when that frees slots (pack_small, the full plan only), free = the cabinet's
+--   last main slots to leave empty (the full plan only; 0 or nil: none) }
+-- Returns { layout = { [c] = { [s] = { units } } }, mode = "full" | "safe" | "main" | "none", packed = swaps made,
+-- reserved = how many of the last main slots the plan left out (fewer than opts.free when the containers below
+-- cannot take what that needs), free = how many of those are empty in the layout (a pinned unit can sit in one)
+-- (packed, reserved and free nil for the sort) }: every unit in
 -- exactly one stack, no stack over its slot's limit, one kind of unit per stack (the game stacks only the same type
 -- and quality, all at full condition or all empty; a partly used one stands alone).
 
@@ -295,10 +302,22 @@ local function spread(bins, types, rest_of)
     return left
 end
 
+-- Whether an inner container (bins[2..]) has a slot that takes the type: one place would fill (not blocked, limit > 0).
+local function taken_below(bins, pid)
+    for c = 2, #bins do
+        local bin = bins[c]
+        for s = 1, bin.n do
+            if lim(bin, pid, s) > 0 and not (bin.blocked ~= nil and bin.blocked[s]) then return true end
+        end
+    end
+    return false
+end
+
 -- The types sent down whole (send_down: free slots asked, opts.free): when more item types are in the main slots than
--- the main slots left, the fewest copies first (ties: the last in the sort order; types is in sort order), as many as
--- it takes for the rest to fit. Returns { [type] = true }.
-local function types_down(types, slots)
+-- the main slots left, the fewest copies (in the cabinet and the containers below) first (ties: the last in the sort
+-- order; types is in sort order), as many as it takes for the rest to fit. A type no inner container takes is never
+-- picked; when too few others are left, fewer are picked (the plan then fails at this count). Returns { [type] = true }.
+local function types_down(types, slots, bins)
     local held = {}
     for i, t in ipairs(types) do
         if t.in_main then held[#held + 1] = { t = t, i = i, } end
@@ -309,7 +328,14 @@ local function types_down(types, slots)
         if #a.t.units ~= #b.t.units then return #a.t.units < #b.t.units end
         return a.i > b.i
     end)
-    for j = 1, #held - slots do down[held[j].t] = true end
+    local need = #held - slots
+    for _, h in ipairs(held) do
+        if need <= 0 then break end
+        if taken_below(bins, h.t.pid) then
+            down[h.t] = true
+            need = need - 1
+        end
+    end
     return down
 end
 
@@ -323,7 +349,7 @@ local function attempt_full(state, opts, types, send_down)
     local keep = opts.keep
     -- The kept marks are this plan's alone (pack_small reads them).
     for _, u in ipairs(state.units) do u.kept = nil end
-    local down = send_down and types_down(types, main.n) or {}
+    local down = send_down and types_down(types, main.n, bins) or {}
     local priority = {}
     for _, t in ipairs(types) do
         if t.in_main and not down[t] then priority[#priority + 1] = t end
@@ -804,7 +830,8 @@ end
 -- not exist, sending whole types down when the slots left cannot hold one stack of each type there (attempt_full),
 -- into the containers once packing has made its room (place_down); when the containers below cannot take them, one
 -- slot fewer is left free, the last slot last, down to none. The safe plan stays the last resort, with none free.
--- Returns free: how many were left free.
+-- Returns reserved: how many of the last main slots the plan left out (k), and free: how many of those are empty in
+-- the layout (a pinned unit, split_pinned, stays in its own slot even there).
 local function plan_once(state, opts)
     local copies = {}
     for _, u in ipairs(state.units) do copies[u.pid] = (copies[u.pid] or 0) + 1 end
@@ -826,26 +853,33 @@ local function plan_once(state, opts)
     end
     local types = group_types(work.units)
     table.sort(types, function(a, b) return before(a.best, b.best) end)
-    for k = math.min(opts.free or 0, state.containers[1].slots), 0, -1 do
+    local main_n = state.containers[1].slots
+    for k = math.min(opts.free or 0, main_n), 0, -1 do
         local at = k > 0 and without_last(work, k) or work
         local bins, down = attempt_full(at, opts, types, k > 0)
         if bins ~= nil then
             local packed = opts.pack_small and pack_small(bins, types) or 0
             if place_down(bins, types, down) then
-                return { layout = with_pinned(layout_of(at, bins, before), pinned), mode = "full", packed = packed,
-                    free = k, }
+                local layout = with_pinned(layout_of(at, bins, before), pinned)
+                local main, free = layout[1], 0
+                for s = main_n - k + 1, main_n do
+                    if main[s] == nil or #main[s] == 0 then free = free + 1 end
+                end
+                return { layout = layout, mode = "full", packed = packed, free = free, reserved = k, }
             end
         end
     end
     local bins = attempt_safe(work, opts, types)
-    if bins == nil then return { layout = identity(state), mode = "none", packed = 0, free = 0, } end
-    return { layout = with_pinned(layout_of(work, bins, before), pinned), mode = "safe", packed = 0, free = 0, }
+    if bins == nil then return { layout = identity(state), mode = "none", packed = 0, free = 0, reserved = 0, } end
+    return { layout = with_pinned(layout_of(work, bins, before), pinned), mode = "safe", packed = 0, free = 0,
+        reserved = 0, }
 end
 M.plan_once = plan_once
 
--- The most plans one click makes while looking for a layout that repeats (see M.plan): of 6,000 random cabinets
--- (tests, OG41), packing on and off, every one repeats within 7 plans, most within 2. The walk stops at the first
--- repeat, so only the rare cabinets make more plans.
+-- The most plans one click makes while looking for a layout that repeats (see M.plan): measured once, with a cap of 20
+-- over OG41's 6,000 random cabinets, packing on and off, the most any needed was 7 (recorded in OG41's comment); the
+-- test itself walks 2,000 of them and allows 0.5% to reach no repeat. Most repeat within 2. The walk stops at the
+-- first repeat, so only the rare cabinets make more plans.
 M.MAX_PLANS = 8
 
 -- A layout's signature: how many of each kind (unit_key of the unit as the cabinet holds it) each slot holds, slot by
@@ -959,7 +993,7 @@ function M.plan(state, opts)
         layout[c] = out
     end
     return { layout = settle(state, layout), mode = chosen.mode, packed = chosen.packed, free = chosen.free,
-        settled = settled, plans = n, cycle = cycle, }
+        reserved = chosen.reserved, settled = settled, plans = n, cycle = cycle, }
 end
 
 -- Module state (reset on install / cl_reloadlua) -------------------------------------------------------------
@@ -972,6 +1006,7 @@ local entries = {}
 local eligible = {} -- prefab identifier -> whether its window gets the buttons (decided at CreateGUI)
 local shown = nil -- whether the buttons are shown (the enabled setting as last seen)
 local last_selected = nil -- ID of the controlled character's selected item, as last seen
+local last_ctl = nil -- ID of the controlled character, as last seen
 -- The open cabinet while OrganizeOnClose is on: { id, comp, ctl (the character's ID), sig (contents_signature) }.
 local open_cab = nil
 local last_order = nil
@@ -1484,7 +1519,9 @@ end
 
 -- What the cabinet holds where, as text (OrganizeOnClose): the item IDs in each slot of the cabinet, then of the
 -- inventory of each item in its sub slots, slot by slot, so an item added, removed or moved to another slot changes it.
--- Taken when the cabinet opens, after a click on it and when it closes; never per frame.
+-- Within a slot the IDs are sorted: the game reorders a stack when a copy taken off is put back (ItemSlot.Add inserts
+-- by condition, Inventory.cs:406-413), and that is no change. Taken when the cabinet opens, after a click on it and
+-- when it closes; never per frame.
 local function contents_signature(comp)
     local parts, n = {}, 0
     local function add(inv)
@@ -1493,11 +1530,17 @@ local function contents_signature(comp)
         for s = 0, inv.Capacity - 1 do
             n = n + 1
             parts[n] = ";"
+            local ids, k = {}, 0
             for it in iter_clr(inv.GetItemsAt(s)) do
                 if it ~= nil then
-                    n = n + 1
-                    parts[n] = it.ID .. ","
+                    k = k + 1
+                    ids[k] = it.ID
                 end
+            end
+            if k > 1 then table.sort(ids) end
+            for i = 1, k do
+                n = n + 1
+                parts[n] = ids[i] .. ","
             end
         end
     end
@@ -1776,9 +1819,10 @@ local function click(comp, main_only, on_close)
         log_error_once(main_only and "sort" or "organize", err)
         if rescue(st) then pcall(schedule_checks, st) end
     end
-    -- The open cabinet's contents as this click left them: closing it now organizes nothing more.
+    -- The open cabinet's contents as this click left them: closing it now organizes nothing more. After a click that
+    -- failed the note made before stays, so closing still organizes what changed.
     local cab = open_cab
-    if cab ~= nil and cab.id == comp.Item.ID then
+    if ok and cab ~= nil and cab.id == comp.Item.ID then
         local signed, sig = pcall(contents_signature, comp)
         if signed then
             cab.sig = sig
@@ -2013,8 +2057,10 @@ end
 -- ShowSortButton is on and the inventory has more than one slot, then Merge when ShowMergeButton is on, then the
 -- container-tags button at most when ShowContainerType is on (ItemContainer.cs:484-525). So the bar's first button not
 -- this mod's is Sort when the game's buttons are as many as those flags give, it is a GUIButton with no UserData (the
--- game sets none), and its style, when readable, is the game's sort style. ShowSortButton and ShowMergeButton are only
--- read: they are saved with the sub.
+-- game sets none), and its style is the game's sort style (the game's Sort always has it). A style that cannot be read
+-- is not for certain Sort: nil, and true second when every other check passed (the caller says so once). The flags
+-- are only read: they come from the item's prefab and CreateGUI reads them on every rebuild, so writing them would
+-- change the game's own bar for that item.
 local function find_game_sort(comp, layout)
     if comp.ShowSortButton ~= true or comp.Inventory.Capacity <= 1 then return nil end
     local first, n = nil, 0
@@ -2029,7 +2075,8 @@ local function find_game_sort(comp, layout)
     if first == nil or n < least or n > most then return nil end
     if not LuaUserData.IsTargetType(first, "Barotrauma.GUIButton") or first.UserData ~= nil then return nil end
     local name = style_name(first)
-    if name ~= nil and string.lower(name) ~= string.lower(M.GAME_SORT_STYLE) then return nil end
+    if name == nil then return nil, true end
+    if string.lower(name) ~= string.lower(M.GAME_SORT_STYLE) then return nil end
     return first
 end
 
@@ -2050,12 +2097,17 @@ local function add_buttons(comp)
     local old = entries[id]
     local removed, vanilla = remove_mine(bar.layout)
     local same = removed > 0 and old ~= nil
-    local found, game_sort = pcall(find_game_sort, comp, bar.layout)
+    local found, game_sort, no_style = pcall(find_game_sort, comp, bar.layout)
     if not found then
         log_error_once("finding the game's Sort button", game_sort)
         game_sort = nil
+    elseif no_style and not logged_errors[M.NO_STYLE_LINE] then
+        logged_errors[M.NO_STYLE_LINE] = true
+        SBQ.log(M.NO_STYLE_LINE)
     end
     if same and old.game_sort ~= game_sort then show_game_sort(old) end
+    -- Sort found on one add and not on the other: the label is sized again, as a first add on this bar would.
+    local flipped = same and (old.game_sort ~= nil) ~= (game_sort ~= nil)
     local entry = { comp = comp, frame = bar.frame, content = bar.content, layout = bar.layout, label = bar.label,
         custom = bar.custom, vanilla = vanilla, pushed = same and old.pushed or false,
         saved = same and old.saved or nil, type_block = same and old.type_block or nil, game_sort = game_sort, }
@@ -2069,8 +2121,16 @@ local function add_buttons(comp)
         game_sort.Visible = false
         game_sort.IgnoreLayoutGroups = true
     end
-    -- A bar that had them already has its label sized for them: the game's buttons that show and the two.
-    if removed == 0 then fit_label(entry, vanilla + (game_sort ~= nil and 1 or 2)) end
+    -- A bar that had them already has its label sized for them: the game's buttons that show and the two. When Sort
+    -- flipped, the label goes back as the game left it (unfit_label undoes a move below, with what saved holds) and is
+    -- sized for the buttons that now show.
+    local shown_n = vanilla + (game_sort ~= nil and 1 or 2)
+    if removed == 0 then
+        fit_label(entry, shown_n)
+    elseif flipped then
+        unfit_label(entry, vanilla)
+        fit_label(entry, shown_n)
+    end
     bar.layout.Recalculate()
     set_tooltips(entry, order_of(comp))
 end
@@ -2103,13 +2163,15 @@ local function on_create_gui(comp)
 end
 
 -- The controlled character's open container: the window it shows gets the buttons (bars built before the mod
--- loaded, or a rebuild the patch missed).
+-- loaded, or a rebuild the patch missed). Returns its ID, its ItemContainer and the character's ID.
 local function selected_container()
     local ctl = controlled()
-    local sel = ctl ~= nil and ctl.SelectedItem or nil
-    if sel == nil then return nil, nil end
+    if ctl == nil then return nil, nil, nil end
+    local ctl_id = ctl.ID
+    local sel = ctl.SelectedItem
+    if sel == nil then return nil, nil, ctl_id end
     local own = sel.OwnInventory
-    return sel.ID, own ~= nil and own.Container or nil
+    return sel.ID, own ~= nil and own.Container or nil, ctl_id
 end
 
 -- OrganizeOnClose: the cabinet that was open is no longer the selected item. Organize runs on it as its button would,
@@ -2125,9 +2187,15 @@ local function close_cabinet(cab)
     click(comp, false, true)
 end
 
--- OrganizeOnClose: an Organize cabinet became the selected item; its contents are noted.
+-- OrganizeOnClose: an Organize cabinet became the selected item; its contents are noted. Only a cabinet that has this
+-- mod's buttons now (its entry, for this component and its window as it is now, with its Organize button): one whose
+-- bar was not found, on this window, is never organized on close.
 local function open_cabinet(id, comp)
-    if not is_eligible(comp) or not is_on_close() then return end
+    local entry = entries[id]
+    if entry == nil or entry.comp ~= comp or entry.frame ~= comp.GuiFrame or entry.organize == nil
+        or not is_on_close() then
+        return
+    end
     local ctl = controlled()
     if ctl == nil then return end
     open_cab = { id = id, comp = comp, ctl = ctl.ID, sig = contents_signature(comp), }
@@ -2135,14 +2203,16 @@ end
 
 -- Per frame ("think"): the enabled setting turned off removes every button at once (on: the next open window gets
 -- them); a pending multiplayer check runs when due; the open container's window gets the buttons when it changes;
--- the tooltips follow the sort setting. Cheap: a few reads unless something changed. When the selected item changes,
--- the cabinet closed is organized and the one opened noted (OrganizeOnClose).
+-- the tooltips follow the sort setting. Cheap: a few reads unless something changed. When the selected item or the
+-- controlled character changes, the cabinet closed is organized and the one opened noted (OrganizeOnClose; a session
+-- noted for another character ends without organizing, close_cabinet).
 local function tick()
     if not active then return end
     local enabled = is_enabled()
     if enabled ~= shown then
         shown = enabled
         last_selected = nil
+        last_ctl = nil
         open_cab = nil
         if not enabled then remove_all() end
     end
@@ -2162,9 +2232,10 @@ local function tick()
     end
     if not enabled then return end
     if current_order() ~= last_order then refresh_tooltips() end
-    local id, comp = selected_container()
-    if id ~= last_selected then
+    local id, comp, ctl_id = selected_container()
+    if id ~= last_selected or ctl_id ~= last_ctl then
         last_selected = id
+        last_ctl = ctl_id
         local closed = open_cab
         open_cab = nil
         if closed ~= nil then try("organize on close", function() close_cabinet(closed) end) end
@@ -2233,6 +2304,7 @@ function M.install()
     device_cache = {}
     busy = false
     last_selected = nil
+    last_ctl = nil
     open_cab = nil
     last_order = nil
     session_orders = {}
