@@ -24,6 +24,8 @@ return {
     { name = "tablet", },
     -- The window's Sell tab.
     { name = "sell_tab", parent = "tablet", },
+    -- The window's Buy tab (off until BuyingEnabled is turned on).
+    { name = "buy_tab", parent = "tablet", },
     -- Organize buttons on storage cabinets.
     { name = "organize", },
 }

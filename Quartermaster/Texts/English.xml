@@ -73,6 +73,57 @@
   <quartermaster.sellsuggesttip>Used in [count] recipes; suggested keep [keep].</quartermaster.sellsuggesttip>
   <quartermaster.sellsuggesttipone>Used in 1 recipe; suggested keep [keep].</quartermaster.sellsuggesttipone>
   <quartermaster.sellsuggesttipaboard>[count] aboard.</quartermaster.sellsuggesttipaboard>
+  <quartermaster.tabbuy>Buy</quartermaster.tabbuy>
+  <quartermaster.buytab>Buy from this outpost's stores; the goods go where the settings say.</quartermaster.buytab>
+  <quartermaster.buyunavailable>Buying from the window is not available. See the console (F3).</quartermaster.buyunavailable>
+  <quartermaster.buycampaign>Buying works only in a campaign.</quartermaster.buycampaign>
+  <quartermaster.buyoutpost>Buying works only while the sub is docked at a friendly outpost with a store.</quartermaster.buyoutpost>
+  <quartermaster.buymerchant>Stand next to a merchant to buy.</quartermaster.buymerchant>
+  <quartermaster.buyreading>Reading what the stores sell...</quartermaster.buyreading>
+  <quartermaster.buyreadfailed>Could not read what the stores sell. See the console (F3).</quartermaster.buyreadfailed>
+  <quartermaster.buyempty>The stores here have nothing for sale.</quartermaster.buyempty>
+  <quartermaster.buystores>[count] stores</quartermaster.buystores>
+  <quartermaster.buyreputation>Needs [count] reputation with [faction].</quartermaster.buyreputation>
+  <quartermaster.buyreputationunknown>Your reputation is too low here.</quartermaster.buyreputationunknown>
+  <quartermaster.buyall>All</quartermaster.buyall>
+  <quartermaster.buynone>None</quartermaster.buynone>
+  <quartermaster.buyclear>Clear</quartermaster.buyclear>
+  <quartermaster.buyconfirm>Buy</quartermaster.buyconfirm>
+  <quartermaster.buycart>Cart: [count] items, [money]. You have [balance].</quartermaster.buycart>
+  <quartermaster.buycartshort>Cart: [count] items, [money]. [short] short.</quartermaster.buycartshort>
+  <quartermaster.buyboxheader>Buy from the outpost</quartermaster.buyboxheader>
+  <quartermaster.buyboxtext>Buy [count] items for [money]?</quartermaster.buyboxtext>
+  <quartermaster.buywherecargo>They go to the sub's cargo room now.</quartermaster.buywherecargo>
+  <quartermaster.buywheredeparture>They are put in the sub's cargo room when the next round starts.</quartermaster.buywheredeparture>
+  <quartermaster.buywhereme>They go to your inventory now.</quartermaster.buywhereme>
+  <quartermaster.buywhyserver>This server does not allow delivery at once, so they come with the next round.</quartermaster.buywhyserver>
+  <quartermaster.buywhymultiplayer>In multiplayer only the server can make items, so they come with the next round.</quartermaster.buywhymultiplayer>
+  <quartermaster.buywhyredirect>The cargo room delivery could not be set up (see the console, F3), so they come with the next round.</quartermaster.buywhyredirect>
+  <quartermaster.buydone>Bought [count] items for [money].</quartermaster.buydone>
+  <quartermaster.buysent>Purchase sent: [count] items for [money]. The server confirms it.</quartermaster.buysent>
+  <quartermaster.buywentcargo>They are in the sub's cargo room.</quartermaster.buywentcargo>
+  <quartermaster.buywentdeparture>They arrive in the cargo room when the next round starts.</quartermaster.buywentdeparture>
+  <quartermaster.buywentme>They are in your inventory.</quartermaster.buywentme>
+  <quartermaster.buywentmixed>Some are in the cargo room and the rest in your inventory. See the console (F3).</quartermaster.buywentmixed>
+  <quartermaster.buywentpartial>The cargo room delivery stopped part way, so some may be missing or in your inventory. See the console (F3).</quartermaster.buywentpartial>
+  <quartermaster.buynothing>Nothing was bought.</quartermaster.buynothing>
+  <quartermaster.buyfailed>The purchase stopped. See the console (F3).</quartermaster.buyfailed>
+  <quartermaster.buypartial>Bought [count] items for [money], then the purchase stopped. See the console (F3).</quartermaster.buypartial>
+  <quartermaster.buynotsent>Bought [count] items for [money] here, but the purchase could not be sent to the server. See the console (F3).</quartermaster.buynotsent>
+  <quartermaster.buychanged>The cart changed, so nothing was bought. Click Buy again.</quartermaster.buychanged>
+  <quartermaster.buyoffer>The offer changed, so nothing was bought. Click Buy again.</quartermaster.buyoffer>
+  <Quartermaster.BuyingEnabled.DisplayName>Buy tab in the window</Quartermaster.BuyingEnabled.DisplayName>
+  <Quartermaster.BuyingEnabled.Description>Adds a Buy tab that buys from every store at the docked outpost without opening the store.</Quartermaster.BuyingEnabled.Description>
+  <Quartermaster.BuyingEnabled.Tooltip>When on, the window has a Buy tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what every store there sells, cheapest store first, with how many are left and the price; pick how many and click Buy once. The game's own purchase is used, so prices, stock and reputation are the store's. When off, the tab is gone and a purchase waiting for Yes or No is cancelled. Off by default.</Quartermaster.BuyingEnabled.Tooltip>
+  <Quartermaster.BuyingEnabled.DisplayCategory>Features</Quartermaster.BuyingEnabled.DisplayCategory>
+  <Quartermaster.BuyNeedsMerchant.DisplayName>Buying needs a merchant</Quartermaster.BuyNeedsMerchant.DisplayName>
+  <Quartermaster.BuyNeedsMerchant.Description>The Buy tab works only next to a merchant, and buys only from that merchant's store.</Quartermaster.BuyNeedsMerchant.Description>
+  <Quartermaster.BuyNeedsMerchant.Tooltip>When on, the Buy tab works only while you can talk to a merchant, and buys only from that merchant's store. In multiplayer this applies anyway unless the server allows campaign interactions from anywhere.</Quartermaster.BuyNeedsMerchant.Tooltip>
+  <Quartermaster.BuyNeedsMerchant.DisplayCategory>Quartermaster</Quartermaster.BuyNeedsMerchant.DisplayCategory>
+  <Quartermaster.BuyDelivery.DisplayName>Bought goods go to</Quartermaster.BuyDelivery.DisplayName>
+  <Quartermaster.BuyDelivery.Description>Where the Buy tab's purchases are delivered: the cargo room now, the cargo room at the next round, or your inventory.</Quartermaster.BuyDelivery.Description>
+  <Quartermaster.BuyDelivery.Tooltip>Cargo puts the goods in the sub's cargo room at once in single player; in multiplayer only the server can make items, so they come with the next round. Departure puts them in the cargo room when the next round starts, as the store's own delivery does. Me puts them in your inventory at once, when the server allows it; otherwise they come with the next round. The yes/no box says where they will go.</Quartermaster.BuyDelivery.Tooltip>
+  <Quartermaster.BuyDelivery.DisplayCategory>Quartermaster</Quartermaster.BuyDelivery.DisplayCategory>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>
   <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window during a round, for whichever crew member you control, without holding the tablet. With "Hotkey needs a tablet aboard" on, a Quartermaster Tablet must be aboard. A held tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>
