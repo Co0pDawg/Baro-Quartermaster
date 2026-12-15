@@ -10,7 +10,7 @@
 -- SellingEnabled off turns all of selling off (this tab, quick selling, Suggest; store.lua drops its quality lines);
 -- SellFromWindow off only this tab. Loaded by Lua/Autorun/init.lua from the module list (modules.lua) once the window
 -- has loaded; its install adds the tab to the window. Client-side only.
--- luacheck: read globals Quartermaster GUI Vector2 ConfigService SettingBase SettingList
+-- luacheck: read globals Quartermaster GUI Vector2 LuaUserData ConfigService SettingBase SettingList
 
 local SBQ = Quartermaster
 local core = SBQ.core
@@ -31,6 +31,12 @@ M.SELL_FRAME_BUDGET = 0.003
 -- button's width while it is shown.
 M.SELL_CART_WIDTH = 0.56
 M.SELL_SUGGEST_WIDTH = 0.16
+-- The columns of a line and of an item type's row, as shares of the row (with the picker's 0.29 and the total's 0.1
+-- each set adds up to 0.93, or to 1.0 with the quick buttons: the row stretches to the list). The quick buttons are as
+-- wide as their labels need (about 56 and 70 pixels of the list's 836 at 1920x1080); the other columns make the room.
+M.COLUMNS = { indent = 0.03, label = 0.16, avail = 0.06, price = 0.1, store = 0.19, name = 0.38, count = 0.16, }
+M.QUICK_COLUMNS = { indent = 0.02, label = 0.15, avail = 0.05, price = 0.09, store = 0.12, name = 0.29, count = 0.14,
+    one = 0.08, every = 0.1, }
 -- The switches (Config/Settings.xml), each read while the game runs; one not found counts as on, except those in
 -- SWITCH_DEFAULTS (quick selling sells with no question asked, so it is never on unless the player turned it on).
 -- SellingEnabled is selling's master switch: off, nothing here runs and the store has no quality lines (store.lua).
@@ -696,6 +702,11 @@ local function build_sell_panel(view)
     suggest_button.Visible = false
     suggest_button.IgnoreLayoutGroups = true
     suggest_button.Enabled = false
+    -- Its label changes (Show all): GUIButtonSmall's style puts a label changed after the button is built in capitals
+    -- (style.xml's forceuppercase; GUITextBlock.Text, GUITextBlock.cs:136-150), unlike Clear's and Sell's beside it.
+    win.try("sell.Suggest label", function()
+        suggest_button.ForceUpperCase = LuaUserData.CreateEnumTable("Barotrauma.ForceUpperCase").No
+    end)
     local clear = ui.footer_button(footer, 0.2, texts.sell_clear, "qm_sell_clear", "sell.Clear", function()
         if next(cart) ~= nil then
             cart = {}
@@ -722,11 +733,12 @@ end
 local function add_sell_head(sv, pid, icon, texts)
     local layout = ui.row(sv.list, sv.width, ui.row_height(), "qm_sell_head:" .. pid)
     local entry = { comp = layout, }
+    local cols = sv.quick and M.QUICK_COLUMNS or M.COLUMNS
     local icon_size = win.ROW_ICON_SIZE
     if not ui.icon(layout, icon, icon_size, "qm_sell_icon") then ui.block(layout, icon_size[1], "qm_sell_no_icon") end
-    entry.name = ui.block(layout, (sv.quick and 0.31 or 0.38) - icon_size[1], "qm_sell_name", GUI.Alignment.CenterLeft,
+    entry.name = ui.block(layout, cols.name - icon_size[1], "qm_sell_name", GUI.Alignment.CenterLeft,
         GUI.Style.Font)
-    entry.count = ui.block(layout, 0.16, "qm_sell_count", GUI.Alignment.CenterRight)
+    entry.count = ui.block(layout, cols.count, "qm_sell_count", GUI.Alignment.CenterRight)
     local function row_now()
         local group = sell_result ~= nil and sell_result.by_pid[pid] or nil
         return group ~= nil and row_qty(group) or 0, group
@@ -743,7 +755,7 @@ local function add_sell_head(sv, pid, icon, texts)
     entry.less, entry.qty, entry.more, entry.all, entry.none = picker.less, picker.qty, picker.more, picker.all, picker.none
     entry.total = ui.block(layout, 0.1, "qm_sell_row_total", GUI.Alignment.CenterRight)
     -- Under the lines' quick buttons: empty, so the columns line up.
-    if sv.quick then ui.block(layout, 0.14, nil) end
+    if sv.quick then ui.block(layout, cols.one + cols.every, nil) end
     layout.Recalculate()
     entry.name_fit = ui.fit_of(entry.name)
     return entry
@@ -754,11 +766,12 @@ local function add_sell_line(sv, line, texts)
     local key = line.key
     local layout = ui.row(sv.list, sv.width, ui.line_height(), "qm_sell_line:" .. key)
     local entry = { comp = layout, }
-    ui.block(layout, 0.03, nil)
-    entry.label = ui.block(layout, 0.16, "qm_sell_label")
-    entry.avail = ui.block(layout, 0.06, "qm_sell_avail", GUI.Alignment.CenterRight)
-    entry.price = ui.block(layout, 0.1, "qm_sell_price", GUI.Alignment.CenterRight)
-    entry.store = ui.block(layout, sv.quick and 0.12 or 0.19, "qm_sell_store")
+    local cols = sv.quick and M.QUICK_COLUMNS or M.COLUMNS
+    ui.block(layout, cols.indent, nil)
+    entry.label = ui.block(layout, cols.label, "qm_sell_label")
+    entry.avail = ui.block(layout, cols.avail, "qm_sell_avail", GUI.Alignment.CenterRight)
+    entry.price = ui.block(layout, cols.price, "qm_sell_price", GUI.Alignment.CenterRight)
+    entry.store = ui.block(layout, cols.store, "qm_sell_store")
     local picker = ui.picker(layout, "qm_sell_", texts.sell_all, texts.sell_none, {
         less = function() set_cart(key, (cart[key] or 0) - 1) end,
         more = function() set_cart(key, (cart[key] or 0) + 1) end,
@@ -771,9 +784,9 @@ local function add_sell_line(sv, line, texts)
     entry.less, entry.qty, entry.more, entry.all, entry.none = picker.less, picker.qty, picker.more, picker.all, picker.none
     entry.total = ui.block(layout, 0.1, "qm_sell_total", GUI.Alignment.CenterRight)
     if sv.quick then
-        entry.one = ui.button(layout, 0.07, texts.sell_one, "qm_sell_one", function() quick_sell(key, 1) end, win.try)
-        entry.every = ui.button(layout, 0.07, texts.sell_everything, "qm_sell_every", function() quick_sell(key, nil) end,
-            win.try)
+        entry.one = ui.button(layout, cols.one, texts.sell_one, "qm_sell_one", function() quick_sell(key, 1) end, win.try)
+        entry.every = ui.button(layout, cols.every, texts.sell_everything, "qm_sell_every",
+            function() quick_sell(key, nil) end, win.try)
     end
     layout.Recalculate()
     entry.label_fit = ui.fit_of(entry.label)

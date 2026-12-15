@@ -632,6 +632,7 @@ local function new_env(opts)
             if type_name == "Barotrauma.SoldItem+SellOrigin" then return SellOrigin end
             if type_name == "Barotrauma.CampaignMode+InteractionType" then return InteractionType end
             if type_name == "Barotrauma.Networking.ClientPermissions" then return env.ClientPermissions end
+            if type_name == "Barotrauma.ForceUpperCase" then return { Inherit = 0, No = 1, Yes = 2, } end
             error("unknown enum " .. tostring(type_name))
         end,
         -- LuaUserDataService.CreateStatic (UserData.CreateStatic of the type): the Sell tab's statics, from env.statics;
@@ -18550,6 +18551,46 @@ run_test("SV1g a quick sale in the narrowed view keeps it", function()
     end
     check("SV1g sold", #W.sales > 0)
     eq("SV1g still narrowed", tostring(sv_narrowed(view)) .. "|" .. sv_heads(view), "true|" .. SV_VIEW)
+end)
+
+run_test("SL40 the quick buttons are as wide as their labels need at 1920x1080, side by side; an item type's row lines up "
+    .. "with its lines with and without them; the Suggest button keeps its label's case when it changes", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sl_world(env)
+    for _ = 1, 3 do W.sellable(W.P.knife, 0) end
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    -- A component's left edge and width as shares of its row (the row stretches its children to fill it).
+    local function place(row, tag)
+        local x, at, w = 0, nil, nil
+        for _, c in ipairs(row._children) do
+            if c.UserData == tag then at, w = x, c.RectTransform.RelativeSize.X end
+            x = x + c.RectTransform.RelativeSize.X
+        end
+        return at / x, w / x
+    end
+    local function lined_up(label)
+        local head, line = sl_head(view, "divingknife"), sl_line(view, "divingknife", 0)
+        for _, t in ipairs({ { "qm_sell_row_less", "qm_sell_less", }, { "qm_sell_row_all", "qm_sell_all", },
+            { "qm_sell_row_total", "qm_sell_total", }, }) do
+            check(label .. ": " .. t[2] .. " under the row's", math.abs((place(head, t[1])) - (place(line, t[2]))) < 0.001)
+        end
+        return line
+    end
+    lined_up("SL40 no quick buttons")
+    env.settings.QuickSell.Value = true
+    sl_settle(env, view)
+    local line = lined_up("SL40 quick buttons")
+    -- The labels as the game draws them there, measured on a screenshot (pixels), in a list 836 pixels wide.
+    local one_x, one_w = place(line, "qm_sell_one")
+    local all_x, all_w = place(line, "qm_sell_every")
+    check("SL40 Sell 1 fits", one_w * 836 >= 56 + 8, tostring(one_w * 836))
+    check("SL40 Sell all fits", all_w * 836 >= 70 + 8, tostring(all_w * 836))
+    check("SL40 side by side", one_x + one_w <= all_x + 0.001 and all_x + all_w <= 1.001)
+    eq("SL40 Suggest's label keeps its case", view.sell.suggest.ForceUpperCase, 1)
+    eq("SL40 nothing logged", #qm_tablet_logs(env), 0)
 end)
 
 -- Buy tab -----------------------------------------------------------------------------------------------------------
