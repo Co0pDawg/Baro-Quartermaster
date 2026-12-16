@@ -81,7 +81,10 @@
   <qmtrade.stoppedundocked>Trading stopped: the submarine left the outpost. Arranged [made] of [asked] shipments.</qmtrade.stoppedundocked>
   <qmtrade.stoppedreloaded>Trading stopped: the mod was reloaded. Arranged [made] of [asked] shipments.</qmtrade.stoppedreloaded>
   <qmtrade.stoppedmultiplayer>Trading stopped: single player only. Arranged [made] of [asked] shipments.</qmtrade.stoppedmultiplayer>
+  <qmtrade.stoppedoff>Trading stopped: the Trade tab was turned off. Arranged [made] of [asked] shipments.</qmtrade.stoppedoff>
   <qmtrade.stoppedfailed>Trading stopped: an error, see the console (F3). Arranged [made] of [asked] shipments.</qmtrade.stoppedfailed>
+  <qmtrade.stoppedunknown>Trading stopped: an error (F3). Arranged [made] of [asked] shipments, maybe one more: check the map before trying again.</qmtrade.stoppedunknown>
+  <qmtrade.linename>[dir] [good]</qmtrade.linename>
   <qmtrade.cut>[good]: [why].</qmtrade.cut>
   <qmtrade.noseller>no outpost nearby could sell more</qmtrade.noseller>
   <qmtrade.nobuyer>no outpost nearby could buy more</qmtrade.nobuyer>

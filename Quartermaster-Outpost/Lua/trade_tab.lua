@@ -10,11 +10,13 @@
 -- The game's trades are read from an event instance of the tab's own, built the first time the tab is shown in a
 -- round (and after a reload); a build that fails greys the tab until round end, said once. The stock (the Wealth and
 -- each good) is read while the tab is shown, at most every STOCK_INTERVAL seconds, and synced with the outpost's items
--- first when the tab is shown, a window opens or a job has ended; a stock that cannot be read shows "?" and leaves only
--- the per-line cap (the game's own check still refuses what cannot be paid), said once. Nothing of the DLC is touched
--- until the tab is shown. Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
+-- first when the tab is shown, a window opens or a job has ended (a sync whose read fails is tried again at the next
+-- read); a stock that cannot be read shows "?" and leaves only the per-line cap (the game's own check still refuses what
+-- cannot be paid), said once. Nothing of the DLC is touched until the tab is shown. A job in progress stops, said, at
+-- round end, on leaving the outpost, with the setting turned off, in multiplayer, when the tab breaks and when the Lua
+-- state stops (cl_reloadlua: the "stop" hook). Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
 -- luacheck: read globals Quartermaster QuartermasterOutpost GUI Vector2 LuaUserData ConfigService SettingBase Game
--- luacheck: read globals RichString TextManager
+-- luacheck: read globals RichString TextManager Hook
 
 local M = {}
 
@@ -23,6 +25,11 @@ M.name = "Trade"
 M.SETTING = "OutpostTrade"
 -- Seconds between two reads of the stock while the tab is shown.
 M.STOCK_INTERVAL = 2
+-- Seconds within which the same message again gets a count (" (2)"): GUI.AddMessage drops a text already on screen, and a
+-- message stays at most 10 s (GUI.cs:2649).
+M.REPEAT_SECONDS = 10
+-- The "stop" hook's name (LuaCs calls it as the Lua state stops, cl_reloadlua included, before the packages stop).
+M.STOP_HOOK_NAME = "QuartermasterOutpost.trade.stop"
 -- Message colours, as the Transfer tab's.
 M.MESSAGE_COLOR = { 117, 211, 86, 255, }
 M.WARN_COLOR = { 255, 102, 102, 255, }
@@ -40,14 +47,15 @@ local frame_ok = false
 -- The game's trades (trade.build), or why they could not be read (latched until round end).
 local trades, trades_failed = nil, nil
 -- The stock: the outpost data static (nil until first read; false once its types were found missing), the last read
--- ({ wealth, have = { [key] = n }, names = { [key] = name } }, nil: unknown) and its version, when it was read and
--- whether the next read syncs first.
+-- ({ wealth, have = { [key] = n }, names = { [key] = name } }, nil: unknown) and its version, when it was read (nil:
+-- read at the next frame) and whether the next read syncs first (cleared once a synced read succeeded).
 local stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
 local stock_said = false
 local said_left_out = {}
 local cart, cart_version = {}, 0
 local box = nil -- the open yes/no box ({ box, close })
 local job = nil -- the job running ({ job (trade.new_job) }); round end stops it (M.round_end)
+local last_said = nil -- the last message said ({ text, at, n })
 
 -- Helpers -----------------------------------------------------------------------------------------------------------
 
@@ -63,14 +71,29 @@ local function fill(template, values)
     end))
 end
 
+-- A message; the same text again within REPEAT_SECONDS gets a count at its end (" (2)"), else the game drops it.
 local function say(message, color)
-    ui.say(message, color or M.MESSAGE_COLOR)
+    local now = shared.get_time()
+    if last_said ~= nil and last_said.text == message and now - last_said.at < M.REPEAT_SECONDS then
+        last_said.n = last_said.n + 1
+    else
+        last_said = { text = message, n = 1, }
+    end
+    last_said.at = now
+    ui.say(last_said.n > 1 and (message .. " (" .. last_said.n .. ")") or message, color or M.MESSAGE_COLOR)
 end
 
--- A number as the tab shows it: rounded down, "?" when unknown.
+-- An amount as the tab shows it: rounded down, "?" when unknown.
 local function shown_number(n)
     if n == nil then return "?" end
     return tostring(math.floor(n + 1e-9))
+end
+
+-- A cost as the tab shows it: as it is (4.5 as 4.5, a whole number without decimals), to two decimals.
+local function shown_cost(n)
+    local r = math.floor(n * 100 + 0.5) / 100
+    if r == math.floor(r) then return tostring(math.floor(r)) end
+    return tostring(r)
 end
 
 local function get_texts()
@@ -110,8 +133,13 @@ local function get_texts()
                 "Trading stopped: the mod was reloaded. Arranged [made] of [asked] shipments."),
             stopped_multiplayer = text("qmtrade.stoppedmultiplayer",
                 "Trading stopped: single player only. Arranged [made] of [asked] shipments."),
+            stopped_off = text("qmtrade.stoppedoff",
+                "Trading stopped: the Trade tab was turned off. Arranged [made] of [asked] shipments."),
             stopped_failed = text("qmtrade.stoppedfailed",
                 "Trading stopped: an error, see the console (F3). Arranged [made] of [asked] shipments."),
+            stopped_unknown = text("qmtrade.stoppedunknown",
+                "Trading stopped: an error (F3). Arranged [made] of [asked] shipments, maybe one more: check the map before trying again."),
+            line_name = text("qmtrade.linename", "[dir] [good]"),
             cut = text("qmtrade.cut", "[good]: [why]."),
             why = {
                 noseller = text("qmtrade.noseller", "no outpost nearby could sell more"),
@@ -179,7 +207,7 @@ local function clamp_cart()
 end
 
 -- Reads the stock (synced first when sync): the Wealth (the Buy checks' resource) and each line's good. A read that
--- fails leaves "?" and is said once; missing types are not looked for again until a reload.
+-- fails leaves "?" and is said once; missing types are not looked for again until a reload. Returns whether it read.
 local function read_stock(sync)
     if trades == nil then return end
     local ok, err = pcall(function()
@@ -222,18 +250,31 @@ local function read_stock(sync)
     end
     stock_version = stock_version + 1
     clamp_cart()
+    return ok
 end
 
--- A line's good, as the end message names it: the game's name of its resource, else its option text without tags.
+-- A line's option text as the game has it, without tags; "" when the game has none.
+local function plain_text(t)
+    local plain = ""
+    pcall(function() plain = shared.localized_value(TextManager.Get(t.text)) end)
+    if plain == t.text then return "" end
+    return (qm.core.strip_rich_tags(plain):gsub("%s+", " "):match("^%s*(.-)%s*$"))
+end
+
+-- A readable name for a line whose game text is empty ("Buy food").
+local function fallback_name(t)
+    local texts = get_texts()
+    return fill(texts.line_name, { dir = texts[t.dir], good = t.good, })
+end
+
+-- A line's good, as the end message names it: the game's name of its resource, else its option text without tags, else
+-- the readable name.
 local function good_name(t)
     local name = stock ~= nil and stock.names[t.key] or nil
     if type(name) == "string" and name ~= "" then return name end
-    local plain = t.text
-    pcall(function() plain = shared.localized_value(TextManager.Get(t.text)) end)
-    if type(qm.core) == "table" and type(qm.core.strip_rich_tags) == "function" then
-        plain = qm.core.strip_rich_tags(plain)
-    end
-    return (tostring(plain):gsub("%s+", " "):match("^%s*(.-)%s*$"))
+    local plain = plain_text(t)
+    if plain ~= "" then return plain end
+    return fallback_name(t)
 end
 
 -- The cart -----------------------------------------------------------------------------------------------------------
@@ -258,8 +299,9 @@ end
 
 -- The job ------------------------------------------------------------------------------------------------------------
 
--- The job's end: one message (how many were arranged, each cut-short line's good and why), the cart emptied and the
--- stock read again (synced) the next time the tab reads.
+-- The job's end, when one runs (why: nil when done, else "round", "undocked", "reloaded", "multiplayer", "off", "failed"
+-- or "unknown"): one message (how many were arranged, each cut-short line's good and why), the cart emptied and the
+-- stock read again (synced) at the next frame the tab reads.
 local function finish(why)
     local j = job
     job = nil
@@ -276,31 +318,29 @@ local function finish(why)
     end
     say(message, (why ~= nil or cut) and M.WARN_COLOR or M.MESSAGE_COLOR)
     clear_cart()
-    sync_due = true
+    sync_due, stock_at = true, nil
 end
 
--- Stops the job (why: "round", "undocked", "reloaded", "multiplayer" or "failed") with its message.
-local function stop(why)
-    if job ~= nil then finish(why) end
-end
-
--- One frame of the job: the checks (the same Lua state, single player, at the own outpost; round end stops the job
--- itself, M.round_end), then one shipment.
+-- One frame of the job: the checks (the same Lua state, single player, the setting on, at the own outpost; round end
+-- stops the job itself, M.round_end), then one shipment.
 local function step_job()
-    if Quartermaster ~= qm or QuartermasterOutpost ~= QO or qm.tablet ~= win then return stop("reloaded") end
-    if Game ~= nil and Game.IsMultiplayer == true then return stop("multiplayer") end
-    if not site.where() then return stop("undocked") end
+    if Quartermaster ~= qm or QuartermasterOutpost ~= QO or qm.tablet ~= win then return finish("reloaded") end
+    if Game ~= nil and Game.IsMultiplayer == true then return finish("multiplayer") end
+    if not trade_on() then return finish("off") end
+    if not site.where() then return finish("undocked") end
     if rules.step(job.job) then
         if job.job.failed ~= nil then
             win.log_error_once("Trade.shipment", job.job.failed)
-            return stop("failed")
+            return finish(job.job.unknown and "unknown" or "failed")
         end
         finish(nil)
     end
 end
 
+-- Yes: a job from the cart, while the tab is usable (this frame's state: the setting on, at the own outpost with a
+-- terminal there, the trades read) in single player.
 local function start_job()
-    if trades == nil or job ~= nil then return end
+    if trades == nil or job ~= nil or not frame_ok or not trade_on() then return end
     if Game ~= nil and Game.IsMultiplayer == true then return end
     local j = rules.new_job(trades.list, cart)
     if j.asked <= 0 then return end
@@ -324,7 +364,7 @@ local function confirm()
     local texts = get_texts()
     local at_version = cart_version
     local b = GUI.MessageBox(shared.make_rich_string(texts.box_header, false),
-        shared.make_rich_string(fill(texts.box_text, { buy = buy, wealth = shown_number(cost), sell = sell, }), false),
+        shared.make_rich_string(fill(texts.box_text, { buy = buy, wealth = shown_cost(cost), sell = sell, }), false),
         { shared.make_raw_lstring(texts.yes), shared.make_raw_lstring(texts.no), })
     local pending = { box = b, }
     box = pending
@@ -334,7 +374,10 @@ local function confirm()
     end
     pending.close = close
     ui.box_button(b, 1).OnClicked = function()
+        -- A box already closed (its window closed, the tab left, the tab broken) does nothing.
+        local live = box == pending
         close()
+        if not live then return true end
         if Quartermaster ~= qm or QuartermasterOutpost ~= QO or qm.tablet ~= win then
             say(texts.reloaded, M.WARN_COLOR)
             return true
@@ -392,13 +435,15 @@ local function build_heading(sv, label, dir, width)
     return layout
 end
 
--- A line: the game's option text as rich text (set once), "Have", the picker.
+-- A line: the game's option text as rich text (set once; the readable name when the game's is empty), "Have", the
+-- picker.
 local function build_line(sv, t, width, texts)
     local layout = ui.row(sv.list, width, ui.row_height(), "qm_trade_row:" .. t.key)
     local entry = { layout = layout, trade = t, }
     entry.name = ui.block(layout, M.COLUMNS.name, "qm_trade_name")
-    local ok = pcall(function() entry.name.Text = RichString.Rich(TextManager.Get(t.text)) end)
-    if not ok then entry.name.Text = shared.make_rich_string(t.text, false) end
+    local plain = plain_text(t)
+    local ok = plain ~= "" and pcall(function() entry.name.Text = RichString.Rich(TextManager.Get(t.text)) end)
+    if not ok then entry.name.Text = shared.make_rich_string(plain ~= "" and plain or fallback_name(t), false) end
     entry.have = ui.block(layout, M.COLUMNS.have, "qm_trade_have", GUI.Alignment.Center)
     local function on_qty(fn)
         return function() set_qty(t, fn(cart[t.key] or 0)) end
@@ -456,8 +501,8 @@ local function render(view, sv)
     local cost, buy, sell = 0, 0, 0
     if trades ~= nil then cost, buy, sell = rules.totals(trades.list, cart) end
     ui.set_text(sv, "wealth_text", sv.wealth_block, fill(texts.wealth, { wealth = shown_number(wealth_now()),
-        cost = shown_number(cost), }))
-    ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.cart, { buy = buy, wealth = shown_number(cost), sell = sell, }))
+        cost = shown_cost(cost), }))
+    ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.cart, { buy = buy, wealth = shown_cost(cost), sell = sell, }))
     ui.set_enabled(sv, "clear_on", sv.clear, not running and buy + sell > 0)
     ui.set_enabled(sv, "arrange_on", sv.arrange, not multiplayer and not running and buy + sell > 0)
     local tip = multiplayer and texts.single_player or ""
@@ -509,19 +554,19 @@ function M.state(now)
     return "ok", texts.tab_tip
 end
 
--- Shown: the trades built (once a round), then the stock read when due (synced first when the tab was just shown, a
--- window opened or a job ended). Not shown: the next show syncs.
+-- Shown: the trades built (once a round), then the stock read when due (at once, synced first, when the tab was just
+-- shown, a window opened or a job ended; a synced read that fails syncs again at the next read). Not shown (the tab
+-- left or no longer usable): its yes/no box closed, and the next show syncs.
 function M.read(now, shown)
     if not shown then
-        sync_due = true
+        close_box_now()
+        sync_due, stock_at = true, nil
         return
     end
     if ensure_trades() == nil then return end
-    if sync_due or stock_at == nil or now - stock_at >= M.STOCK_INTERVAL then
-        local sync = sync_due
-        sync_due = false
+    if stock_at == nil or now - stock_at >= M.STOCK_INTERVAL then
         stock_at = now
-        read_stock(sync)
+        if read_stock(sync_due) then sync_due = false end
     end
 end
 
@@ -543,12 +588,17 @@ end
 
 function M.on_open()
     texts_cache = nil
-    sync_due = true
+    sync_due, stock_at = true, nil
+end
+
+-- A window showing the tab put away or closed: its yes/no box closes as No.
+function M.on_close()
+    close_box_now()
 end
 
 -- Round end: a job in progress stops (said); the round's trades, stock and cart are forgotten.
 function M.round_end()
-    stop("round")
+    finish("round")
     close_box_now()
     trades, trades_failed = nil, nil
     stock, stock_at, sync_due = nil, nil, true
@@ -556,7 +606,9 @@ function M.round_end()
     cart, cart_version = {}, cart_version + 1
 end
 
+-- Escape, or the tab broken (window.is_tab_broken): a job in progress then ends first, with the error message.
 function M.close_box()
+    if job ~= nil and win.is_tab_broken(M.id) then pcall(finish, "failed") end
     if box ~= nil and ui.box_open(box.box) then
         box.close()
         return true
@@ -584,7 +636,21 @@ function M.install(quartermaster, addon)
     stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
     stock_said, said_left_out = false, {}
     cart, cart_version = {}, 0
-    box, job = nil, nil
+    box, job, last_said = nil, nil, nil
+    -- cl_reloadlua: the old Lua state's think hook is gone with it, so the job in progress is stopped, said, from the
+    -- "stop" hook while that state still runs (GUI.AddMessage keeps the message in the game's own list).
+    local hooked, why = pcall(function()
+        Hook.Add("stop", M.STOP_HOOK_NAME, function()
+            local ok, err = pcall(function()
+                finish("reloaded")
+                close_box_now()
+            end)
+            if not ok then QO.log("the Trade tab could not stop: " .. tostring(err)) end
+        end)
+    end)
+    if not hooked then
+        QO.log("the Trade tab's stop hook could not be added (" .. tostring(why) .. "); a reload mid-job stops it unsaid.")
+    end
     return true
 end
 

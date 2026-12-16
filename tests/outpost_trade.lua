@@ -31,7 +31,7 @@ return function(h)
         { good = "food", res = "food", buy = 4, sell = 15, name = "Food", icon = "drumstick", },
         { good = "weapons", res = "goods_military", buy = 10, sell = 15, name = "Military Supplies", icon = "gun", },
         { good = "essentials", res = "goods_essentials", buy = 10, sell = 15, name = "Essentials", icon = "supply", },
-        { good = "ore", res = "goods_mining", buy = 5, sell = 10, name = "Ore and Minerals", icon = "mineral", },
+        { good = "ore", res = "goods_mining", buy = 5, sell = 10, name = "Ores and Minerals", icon = "mineral", },
     }
     local ORDER = { "buyfood", "buyweapons", "buyessentials", "buyore", "sellfood", "sellweapons", "sellessentials",
         "sellore", }
@@ -127,14 +127,21 @@ return function(h)
             end
             rawset(ck, "_s", (W.amounts[res] or 0) >= thr)
         end
+        -- o.shape: a trade of another shape (nocheck, notrade, noresource, unreadable, nonotify).
+        if o.shape == "notrade" then ck.Success = { Actions = {}, } end
+        if o.shape == "noresource" then ck.Resource = identifier("") end
+        if o.shape == "unreadable" then rawset(ck, "_clr_type", "HomeAndHarbor.CheckOther") end
+        if o.shape == "nonotify" then
+            rawset(trade, "CreateUnlockNotification", nil)
+            getmetatable(trade).__newindex = function(_, field) error("Cannot set field " .. tostring(field), 0) end
+        end
         W.checks[key], W.trades[key] = ck, trade
-        local opt = option("outpostmanagermenu.trade." .. key, { ck, })
-        return opt
+        return option("outpostmanagermenu.trade." .. key, o.shape == "nocheck" and {} or { ck, })
     end
 
-    -- The event instance: the manager's conversation (collect, an expedition check, then Trade: Buy and Sell, each
-    -- with its four options and a never-mind), as the DLC's XML nests them. o.condition = { [key] = condition },
-    -- o.drop = { [key] = true } (option missing), o.twice = { [key] = true }.
+    -- The event instance: the manager's conversation (collect, then Trade: Buy and Sell, each with its four options and
+    -- a never-mind, then an expedition check), as the DLC's XML nests them. o.condition = { [key] = condition },
+    -- o.drop = { [key] = true } (option missing), o.twice = { [key] = true }, o.shape = { [key] = make_trade's shape }.
     local function make_event(W, o)
         o = o or {}
         local function dir_options(dir)
@@ -142,7 +149,8 @@ return function(h)
             for _, g in ipairs(GOODS) do
                 local key = dir .. g.good
                 if not (o.drop or {})[key] then
-                    out[#out + 1] = make_trade(W, dir, g, { condition = (o.condition or {})[key], })
+                    out[#out + 1] = make_trade(W, dir, g, { condition = (o.condition or {})[key],
+                        shape = (o.shape or {})[key], })
                     if (o.twice or {})[key] then out[#out + 1] = option("outpostmanagermenu.trade." .. key, {}) end
                 end
             end
@@ -233,7 +241,7 @@ return function(h)
         W.checks, W.trades = {}, {}
         W.amounts = { wealth = 50, food = 40, goods_military = 20, goods_essentials = 0, goods_mining = 35, }
         W.names = { wealth = "Wealth", food = "Food", goods_military = "Military Supplies",
-            goods_essentials = "Essentials", goods_mining = "Ore and Minerals", }
+            goods_essentials = "Essentials", goods_mining = "Ores and Minerals", }
         W.partners = {}
         for _, key in ipairs(ORDER) do W.partners[key] = 10 end
         W.event = make_event(W, opts.event)
@@ -271,13 +279,19 @@ return function(h)
             end,
         }
         W.manager = {
-            SyncResourcesWithLoadedOutpostItems = function() W.syncs = W.syncs + 1 end,
-            GetResource = function(id)
-                assert(type(id) == "table" and id._clr_type == "Barotrauma.Identifier", "GetResource: an Identifier")
-                if W.stock_raise then error("simulated GetResource failure", 0) end
+            SyncResourcesWithLoadedOutpostItems = function()
+                W.sync_tries = (W.sync_tries or 0) + 1
+                if W.sync_raise then error("simulated sync failure", 0) end
+                W.syncs = W.syncs + 1
+            end,
+            -- TryGetResource(Identifier, out Resource): MoonSharp returns the flag, then the out value (true and the
+            -- resource; false and nil when missing), as probed on the installed MoonSharp with HomeAndHarborClient.dll.
+            TryGetResource = function(id)
+                assert(type(id) == "table" and id._clr_type == "Barotrauma.Identifier", "TryGetResource: an Identifier")
+                if W.stock_raise then error("simulated TryGetResource failure", 0) end
                 local n = W.amounts[id.Value]
-                if n == nil then return nil end
-                return { Amount = n, DisplayName = RawLString(W.names[id.Value]), }
+                if n == nil then return false, nil end
+                return true, { Amount = n, DisplayName = RawLString(W.names[id.Value]), }
             end,
         }
         env.statics["HomeAndHarbor.PersistentOutpostData"] = {
@@ -562,7 +576,7 @@ return function(h)
             .. "sellfood=reset(false),check,trade sellore=reset(false),check,trade sellore=reset(false),check,trade")
         eq("TR4 no conversation reached", W.conversations, 0)
         eq("TR4 the message", last_message(W), "Arranged 6 of 8 shipments. Food: no outpost nearby could sell more. "
-            .. "Ore and Minerals: not enough Wealth.")
+            .. "Ores and Minerals: not enough Wealth.")
         eq("TR4 in the warning colour", warned(W), true)
         eq("TR4 the Wealth spent", W.amounts.wealth, 3)
         eq("TR4 the goods sent", W.amounts.food .. "/" .. W.amounts.goods_mining, "10/15")
@@ -590,7 +604,7 @@ return function(h)
         W.amounts.goods_mining = 15
         arrange(W, sv)
         eq("TR4 the sell side's reasons", last_message(W), "Arranged 1 of 3 shipments. Food: no outpost nearby could buy "
-            .. "more. Ore and Minerals: not enough in stock.")
+            .. "more. Ores and Minerals: not enough in stock.")
         eq("TR4 nothing logged", #h.qm_tablet_logs(W.env), 0)
     end)
 
@@ -652,6 +666,11 @@ return function(h)
         click(sv, "buyfood", "all")
         frames(W)
         eq("TR5 missing: the per-line cap only", tab().get_state().cart.buyfood, 20)
+        click(sv, "sellfood", "all")
+        frames(W)
+        eq("TR5 missing: a Sell line capped at 20 too", tab().get_state().cart.sellfood, 20)
+        click(sv, "sellfood", "none")
+        frames(W)
         W.env.advance(W.env.now + 5)
         frames(W, 3)
         eq("TR5 missing: said once", #logs_with(W.env, ADDON_LOG .. "the outpost's stock could not be read"), 1)
@@ -660,13 +679,13 @@ return function(h)
         arrange(W, sv)
         eq("TR5 missing: the game's check refuses the rest", last_message(W), "Arranged 1 of 20 shipments. "
             .. "Food (15 for 4 Wealth): not enough Wealth.")
-        -- GetResource raising: the same.
+        -- TryGetResource raising: the same.
         W = tr_world()
         W.stock_raise = true
         sv = select(2, tr_open(W))
         eq("TR5 raising: ?", sv.wealth_text, "Outpost Wealth: ?. The cart costs 0.")
         eq("TR5 raising: said", #logs_with(W.env, ADDON_LOG .. "the outpost's stock could not be read (simulated "
-            .. "GetResource failure)"), 1)
+            .. "TryGetResource failure)"), 1)
         W.stock_raise = false
         W.env.advance(W.env.now + 3)
         frames(W, 2)
@@ -678,6 +697,34 @@ return function(h)
         eq("TR5 a read failing after a good one: ?", sv.wealth_text, "Outpost Wealth: ?. The cart costs 0.")
         eq("TR5 a read failing after a good one: Have ?", entry_of(sv, "sellfood").have_text, "Have: ?")
         eq("TR5 nothing logged", #h.qm_tablet_logs(W.env), 0)
+
+        -- A resource the outpost lacks: TryGetResource (GetResource would write a console error every read), ?.
+        W = tr_world()
+        W.amounts.goods_essentials = nil
+        sv = select(2, tr_open(W))
+        eq("TR5 a resource missing: ?", sv.wealth_text, "Outpost Wealth: ?. The cart costs 0.")
+        eq("TR5 a resource missing: said", #logs_with(W.env, ADDON_LOG .. "the outpost's stock could not be read (the "
+            .. "resource goods_essentials was not found)"), 1)
+
+        -- A sync that fails: ?, and synced again at the next read (2 s on), not every frame; once synced, the reads
+        -- every 2 s do not sync.
+        W = tr_world()
+        W.sync_raise = true
+        sv = select(2, tr_open(W))
+        eq("TR5 the sync failing: ?", sv.wealth_text, "Outpost Wealth: ?. The cart costs 0.")
+        frames(W, 5)
+        eq("TR5 the sync failing: not tried every frame", W.sync_tries, 1)
+        W.sync_raise = false
+        W.env.advance(W.env.now + 1)
+        frames(W, 2)
+        eq("TR5 the sync failing: ? until the next read", sv.wealth_text, "Outpost Wealth: ?. The cart costs 0.")
+        W.env.advance(W.env.now + 1.1)
+        frames(W, 2)
+        eq("TR5 the next read syncs again", tostring(W.sync_tries) .. "/" .. tostring(W.syncs), "2/1")
+        eq("TR5 and reads", sv.wealth_text, "Outpost Wealth: 50. The cart costs 0.")
+        W.env.advance(W.env.now + 2.1)
+        frames(W, 2)
+        eq("TR5 then the reads every 2 s do not sync", W.sync_tries, 2)
     end)
 
     run_test("TR6 a job stops at round end, undocking and a reload, saying how many were arranged; an error ends it, "
@@ -727,13 +774,58 @@ return function(h)
         eq("TR6 error: logged once", #logs_with(W.env, "Trade.shipment"), 1)
         eq("TR6 error: the job ended", tab().get_state().running, false)
 
-        -- The trade itself gives no answer: an error too, not "no partner".
+        -- A check that raises: the plain error.
+        W = tr_world()
+        started(W)
+        rawset(W.checks.buyfood, "Update", function() error("simulated check failure", 0) end)
+        qm_frame(W.env)
+        eq("TR6 the check raising: the plain error", last_message(W),
+            "Trading stopped: an error, see the console (F3). Arranged 1 of 3 shipments.")
+        eq("TR6 the check raising: logged", #logs_with(W.env, "simulated check failure"), 1)
+
+        -- The trade itself gives no answer, or raises: not "no partner" and not a plain error, but unknown (the last
+        -- shipment may have been arranged), the count the confirmed one.
+        local UNKNOWN = "Trading stopped: an error (F3). Arranged 1 of 3 shipments, maybe one more: check the map before "
+            .. "trying again."
         W = tr_world()
         started(W)
         rawset(W.trades.buyfood, "Update", function() W.calls[#W.calls + 1] = "trade:buyfood" end)
         qm_frame(W.env)
-        eq("TR6 the trade without an answer: an error", last_message(W),
+        eq("TR6 the trade without an answer: unknown", last_message(W), UNKNOWN)
+        W = tr_world()
+        started(W)
+        rawset(W.trades.buyfood, "Update", function() error("simulated trade failure", 0) end)
+        qm_frame(W.env)
+        eq("TR6 the trade raising: unknown", last_message(W), UNKNOWN)
+        eq("TR6 the trade raising: logged", #logs_with(W.env, "simulated trade failure"), 1)
+        eq("TR6 the trade raising: ended", tab().get_state().running, false)
+
+        -- The setting turned off mid-job: stopped, with its own text.
+        W = tr_world()
+        started(W)
+        W.addon_settings.OutpostTrade.Value = false
+        qm_frame(W.env)
+        eq("TR6 setting off mid-job: the message", last_message(W),
+            "Trading stopped: the Trade tab was turned off. Arranged 1 of 3 shipments.")
+        eq("TR6 setting off mid-job: no more", W.amounts.wealth, 46)
+
+        -- cl_reloadlua: LuaCs calls the "stop" hook while the old state still runs; its think hook is then gone.
+        W = tr_world()
+        started(W)
+        W.env.hooks.stop["QuartermasterOutpost.trade.stop"]()
+        eq("TR6 the stop hook: the message", last_message(W),
+            "Trading stopped: the mod was reloaded. Arranged 1 of 3 shipments.")
+        eq("TR6 the stop hook: stopped", tab().get_state().running, false)
+
+        -- The tab breaks mid-job (here its tick throws, so the window turns it off): the job ends with the error first.
+        W = tr_world()
+        started(W)
+        tab().tick = function() error("simulated tick failure", 0) end
+        qm_frame(W.env)
+        eq("TR6 the tab broken mid-job: the message", last_message(W),
             "Trading stopped: an error, see the console (F3). Arranged 1 of 3 shipments.")
+        eq("TR6 the tab broken mid-job: ended", tab().get_state().running, false)
+        eq("TR6 the tab broken mid-job: no more", W.amounts.wealth, 46)
 
         -- Multiplayer mid-job: stopped before the next shipment.
         W = tr_world()
@@ -813,12 +905,39 @@ return function(h)
         eq("TR7 the tab ok", (tab().state(W.env.now)), "ok")
         eq("TR7 the lines", sv.layout:gsub("^[^\n]*\n", ""), "\2buy\nbuyfood\nbuyessentials\nbuyore\n\2sell\nsellfood\n"
             .. "sellweapons")
+        eq("TR7 Buy ore's Have with Sell ore left out: ?", entry_of(sv, "buyore").have_text, "Have: ?")
+        eq("TR7 the others' Have read", entry_of(sv, "buyfood").have_text, "Have: 40")
         Quartermaster.tablet.round_end()
         frames(W, 2)
         qm_find(h.qm_tablet_view(W).root, "qm_tab:trade").OnClicked()
         frames(W, 2)
         eq("TR7 left out: said once a load", #logs_with(W.env, ADDON_LOG .. "the game's trade buyweapons was left out"), 1)
         eq("TR7 nothing logged", #h.qm_tablet_logs(W.env), 0)
+
+        -- The other shapes, each left out with why.
+        W = tr_world({ event = { shape = { buyfood = "nocheck", buyweapons = "notrade", buyessentials = "noresource",
+            sellfood = "unreadable", sellweapons = "nonotify", }, }, })
+        tr_open(W)
+        keys = {}
+        for _, t in ipairs(tab().get_state().trades.list) do keys[#keys + 1] = t.key end
+        eq("TR7 shapes: the others kept", table.concat(keys, ","), "buyore,sellessentials,sellore")
+        for key, why in pairs({ buyfood = "no check", buyweapons = "no trade in the check's Success",
+            buyessentials = "no resource", sellfood = "its result cannot be read",
+            sellweapons = "its notification cannot be turned off", }) do
+            eq("TR7 shapes: " .. key, #logs_with(W.env, ADDON_LOG .. "the game's trade " .. key .. " was left out: " .. why
+                .. "."), 1)
+        end
+
+        -- All left out: the one line names each and why.
+        local all = {}
+        for _, key in ipairs(ORDER) do all[key] = true end
+        W = tr_world({ event = { drop = all, }, })
+        tr_open(W)
+        eq("TR7 all left out: greyed", (tab().state(W.env.now)), "greyed")
+        eq("TR7 all left out: one line with each", #logs_with(W.env, ADDON_LOG .. "the game's trades could not be read: "
+            .. "no trade was found in the event outpostmanagerconversation (buyfood: not found; buyweapons: not found; "
+            .. "buyessentials: not found; buyore: not found; sellfood: not found; sellweapons: not found; "
+            .. "sellessentials: not found; sellore: not found)"), 1)
     end)
 
     run_test("TR8 install: a Trade tab that fails to install is said once and left out, the rest of the add-on stays; "
@@ -881,5 +1000,171 @@ return function(h)
             .. 'Value="true" />', 1, true) ~= nil)
         eq("TR9 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.2.0")
         eq("TR9 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.2.0")
+    end)
+
+    run_test("TR10 the yes/no box's life: one box however often Arrange is clicked; Escape, leaving the tab, closing the "
+        .. "window, round end, the setting off, the terminal gone and the tab broken each close it as No, and a Yes on "
+        .. "a closed box does nothing; Yes refuses with the setting off or the tab no longer usable; Yes after a reload "
+        .. "says so", function()
+        local W, sv
+        local function boxed()
+            W = tr_world()
+            sv = select(2, tr_open(W))
+            click(sv, "buyfood", "more")
+            frames(W)
+            sv.arrange.OnClicked()
+            return W.env.message_boxes[#W.env.message_boxes]
+        end
+        -- Yes on b: nothing started, nothing run, nothing said.
+        local function yes_does_nothing(label, b)
+            local said = #W.env.messages
+            b.Buttons[1].OnClicked()
+            frames(W, 2)
+            eq("TR10 " .. label .. ": Yes does nothing", tostring(tab().get_state().running) .. "/" .. #W.calls .. "/"
+                .. (#W.env.messages - said), "false/0/0")
+        end
+
+        local box = boxed()
+        local boxes = #W.env.message_boxes
+        sv.arrange.OnClicked()
+        sv.arrange.OnClicked()
+        eq("TR10 Arrange again: still the one box", #W.env.message_boxes, boxes)
+        W.env.press_escape()
+        eq("TR10 Escape: closed", box.Closed, true)
+        yes_does_nothing("Escape", box)
+
+        box = boxed()
+        qm_find(h.qm_tablet_view(W).root, "qm_tab:manifest").OnClicked()
+        frames(W, 2)
+        eq("TR10 the tab left: closed", box.Closed, true)
+        yes_does_nothing("the tab left", box)
+
+        box = boxed()
+        qm_find(h.qm_tablet_view(W).root, "qm_close").OnClicked()
+        frames(W, 2)
+        eq("TR10 the window closed: closed", box.Closed, true)
+        yes_does_nothing("the window closed", box)
+
+        box = boxed()
+        Quartermaster.tablet.round_end()
+        eq("TR10 round end: closed", box.Closed, true)
+        yes_does_nothing("round end", box)
+
+        box = boxed()
+        W.addon_settings.OutpostTrade.Value = false
+        frames(W, 2)
+        eq("TR10 the setting off: closed", box.Closed, true)
+        yes_does_nothing("the setting off", box)
+
+        -- The setting turned off between the frame's state and the click: Yes refuses.
+        box = boxed()
+        W.addon_settings.OutpostTrade.Value = false
+        yes_does_nothing("the setting off before the next frame", box)
+
+        -- The terminal gone: this frame's state greys the tab; a Yes before the box is closed refuses.
+        box = boxed()
+        W.outpost_items = {}
+        for _ = 1, 5 do
+            W.env.advance(W.env.now + 1.1)
+            tab().state(W.env.now)
+            QuartermasterOutpost.site.place.state(W.env.now)
+        end
+        eq("TR10 the terminal gone: greyed", (tab().state(W.env.now)), "greyed")
+        eq("TR10 the terminal gone: the box still up until the tick", box.Closed, false)
+        yes_does_nothing("the terminal gone", box)
+        box = boxed()
+        W.outpost_items = {}
+        for _ = 1, 5 do
+            W.env.advance(W.env.now + 1.1)
+            frames(W)
+        end
+        eq("TR10 the terminal gone: closed", box.Closed, true)
+
+        box = boxed()
+        tab().tick = function() error("simulated tick failure", 0) end
+        frames(W)
+        eq("TR10 the tab broken: closed", box.Closed, true)
+        yes_does_nothing("the tab broken", box)
+
+        -- The stop hook (cl_reloadlua): the box closed.
+        box = boxed()
+        W.env.hooks.stop["QuartermasterOutpost.trade.stop"]()
+        eq("TR10 the stop hook: closed", box.Closed, true)
+        yes_does_nothing("the stop hook", box)
+
+        -- Yes after a reload in the same state: said, nothing arranged.
+        box = boxed()
+        local real_tablet = Quartermaster.tablet
+        Quartermaster.tablet = setmetatable({}, { __index = real_tablet, })
+        box.Buttons[1].OnClicked()
+        Quartermaster.tablet = real_tablet
+        eq("TR10 Yes after a reload: said", last_message(W), "The mod was reloaded, so nothing was arranged.")
+        eq("TR10 Yes after a reload: nothing run", tostring(tab().get_state().running) .. "/" .. #W.calls, "false/0")
+        eq("TR10 nothing logged", #h.qm_tablet_logs(W.env), 0)
+    end)
+
+    run_test("TR11 costs shown as they are (stock rounded down); the same message again within 10 s gets a count; an "
+        .. "empty or missing game text falls back to a readable name in the line and the message", function()
+        local W = tr_world({ event = { condition = { buyfood = "gte 4.5", }, }, })
+        W.amounts.wealth, W.amounts.food = 50.7, 40.9
+        local _, sv = tr_open(W)
+        eq("TR11 the Wealth rounded down", sv.wealth_text, "Outpost Wealth: 50. The cart costs 0.")
+        eq("TR11 Have rounded down", entry_of(sv, "sellfood").have_text, "Have: 40")
+        click(sv, "buyfood", "more", 3)
+        click(sv, "buyore", "more")
+        frames(W)
+        eq("TR11 a cost with a half", sv.wealth_text, "Outpost Wealth: 50. The cart costs 18.5.")
+        eq("TR11 the footer", sv.cart_text, "Buy 4 shipments for 18.5 Wealth, sell 0")
+        sv.arrange.OnClicked()
+        local box = W.env.message_boxes[#W.env.message_boxes]
+        eq("TR11 the box", box.text.SanitizedValue, "Arrange 4 buy shipments for 18.5 Wealth and 0 sell shipments?")
+        box.Buttons[2].OnClicked()
+        click(sv, "buyfood", "none")
+        frames(W)
+        eq("TR11 a whole cost: no decimals", sv.wealth_text, "Outpost Wealth: 50. The cart costs 5.")
+
+        -- The same end message twice within 10 s: counted; later: plain again.
+        sv.clear.OnClicked()
+        frames(W)
+        click(sv, "sellfood", "more")
+        frames(W)
+        arrange(W, sv)
+        eq("TR11 the first", last_message(W), "Arranged 1 of 1 shipments.")
+        W.env.advance(W.env.now + 3)
+        frames(W, 2)
+        click(sv, "sellore", "more")
+        frames(W)
+        arrange(W, sv)
+        eq("TR11 the same again within 10 s: (2)", last_message(W), "Arranged 1 of 1 shipments. (2)")
+        W.env.advance(W.env.now + 3)
+        frames(W, 2)
+        click(sv, "sellore", "more")
+        frames(W)
+        arrange(W, sv)
+        eq("TR11 and again: (3)", last_message(W), "Arranged 1 of 1 shipments. (3)")
+        W.env.advance(W.env.now + 11)
+        frames(W, 2)
+        click(sv, "sellore", "more")
+        frames(W)
+        arrange(W, sv)
+        eq("TR11 after 10 s: plain", last_message(W), "Arranged 1 of 1 shipments.")
+
+        -- The game's text empty (Buy food) or missing (Sell ore), the good's name empty too: the readable name.
+        W = tr_world()
+        W.env.localized_table["outpostmanagermenu.trade.buyfood"] = ""
+        W.env.localized_table["outpostmanagermenu.trade.sellore"] = nil
+        W.names.food, W.names.goods_mining = "", ""
+        sv = select(2, tr_open(W))
+        eq("TR11 empty: the line", entry_of(sv, "buyfood").name.Text.SanitizedValue, "Buy food")
+        eq("TR11 missing: the line", entry_of(sv, "sellore").name.Text.SanitizedValue, "Sell ore")
+        check("TR11 a game text kept", entry_of(sv, "buyore").name.Text.SanitizedValue:find("Ores and Minerals (10 for 5",
+            1, true) ~= nil, entry_of(sv, "buyore").name.Text.SanitizedValue)
+        W.partners.buyfood, W.partners.sellore = 0, 0
+        click(sv, "buyfood", "more")
+        click(sv, "sellore", "more")
+        frames(W)
+        arrange(W, sv)
+        eq("TR11 the message", last_message(W), "Arranged 0 of 2 shipments. Buy food: no outpost nearby could sell more. "
+            .. "Sell ore: no outpost nearby could buy more.")
     end)
 end

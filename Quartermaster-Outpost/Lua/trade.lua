@@ -15,6 +15,7 @@ local M = {}
 M.EVENT_ID = "outpostmanagerconversation"
 M.OPTION_PREFIX = "outpostmanagermenu.trade."
 M.DIRS = { "buy", "sell", }
+-- The goods, as the option ids name them (the game names the ore "Ores and Minerals").
 M.GOODS = { "food", "weapons", "essentials", "ore", }
 -- The most shipments one line of the cart may hold.
 M.MAX_SHIPMENTS = 20
@@ -30,7 +31,8 @@ M.RESULT_TYPES = { "Barotrauma.BinaryOptionAction", "HomeAndHarbor.CheckResource
     "HomeAndHarbor.TryTriggerResourceMissionAction", }
 M.CONVERSATION_CLASS = "Barotrauma.ConversationAction"
 M.BINARY_CLASS = "Barotrauma.BinaryOptionAction"
--- The outpost's stock (PersistentOutpostData.GetPersistentOutpostData(location).ResourceManager, GetResource(id).Amount).
+-- The outpost's stock (PersistentOutpostData.GetPersistentOutpostData(location).ResourceManager, TryGetResource(id)'s
+-- Amount: MoonSharp returns the found flag, then the out parameter's value).
 M.STOCK_TYPES = { "HomeAndHarbor.PersistentOutpostData", "HomeAndHarbor.ResourceManager", "HomeAndHarbor.Resource", }
 M.OUTPOST_DATA_CLASS = "HomeAndHarbor.PersistentOutpostData"
 
@@ -172,7 +174,11 @@ function M.build()
             end
         end
     end
-    if #out.list == 0 then error("no trade was found in the event " .. M.EVENT_ID, 0) end
+    if #out.list == 0 then
+        local whys = {}
+        for _, left in ipairs(out.left_out) do whys[#whys + 1] = left.key .. ": " .. tostring(left.why) end
+        error("no trade was found in the event " .. M.EVENT_ID .. " (" .. table.concat(whys, "; ") .. ")", 0)
+    end
     return out
 end
 
@@ -189,7 +195,8 @@ end
 
 -- Runs one shipment of trade t: the check reset (its whole group, conversations included, without closing any
 -- dialog) and updated once, its answer read; when it passed, the trade updated once, its answer read. Returns "made",
--- "short" (not enough Wealth or goods) or "nopartner"; "error" and why when an answer is missing.
+-- "short" (not enough Wealth or goods) or "nopartner"; "error" and why when the check gave no answer; "unknown" and why
+-- when the trade raised or gave no answer (the shipment may have been arranged). A raise in the check raises.
 function M.ship(t)
     local check, trade = t.check, t.trade
     check.Reset(false)
@@ -197,9 +204,12 @@ function M.ship(t)
     local passed = check.succeeded
     if passed == nil then return "error", "the check gave no answer" end
     if passed ~= true then return "short" end
-    trade.Update(0)
-    local made = trade.succeeded
-    if made == nil then return "error", "the trade gave no answer" end
+    local ok, made = pcall(function()
+        trade.Update(0)
+        return trade.succeeded
+    end)
+    if not ok then return "unknown", tostring(made) end
+    if made == nil then return "unknown", "the trade gave no answer" end
     if made == true then return "made" end
     return "nopartner"
 end
@@ -223,10 +233,11 @@ function M.manager(data)
     return manager
 end
 
--- A resource's amount and its name (the game's, translated); raises when it is missing.
+-- A resource's amount and its name (the game's, translated); raises when it is missing (TryGetResource: no console
+-- line for a missing one, as GetResource writes).
 function M.amount(manager, resource)
-    local r = manager.GetResource(resource)
-    if r == nil then error("the resource " .. M.id_text(resource) .. " was not found", 0) end
+    local found, r = manager.TryGetResource(resource)
+    if found ~= true or r == nil then error("the resource " .. M.id_text(resource) .. " was not found", 0) end
     local amount = tonumber(r.Amount)
     if amount == nil then error("the resource " .. M.id_text(resource) .. " has no amount", 0) end
     local name = nil
@@ -238,8 +249,9 @@ end
 -- lines: the trades in shown order; cart: { [key] = shipments }; wealth: the outpost's Wealth (nil: unknown); have:
 -- { [key] = the good's amount for a Sell line } (nil: unknown).
 
-local function cap(n)
-    return math.max(0, math.min(M.MAX_SHIPMENTS, n))
+-- How many shipments of threshold amount pays for, at most MAX_SHIPMENTS.
+local function fits(amount, threshold)
+    return math.max(0, math.min(M.MAX_SHIPMENTS, math.floor(amount / threshold + 1e-9)))
 end
 
 -- What the Buy lines in the cart cost in Wealth, and how many shipments each side holds.
@@ -267,11 +279,11 @@ function M.most(lines, cart, wealth, have, t)
         for _, o in ipairs(lines) do
             if o.dir == "buy" and o.key ~= t.key then others = others + (cart[o.key] or 0) * o.threshold end
         end
-        return cap(math.floor((wealth - others) / t.threshold + 1e-9))
+        return fits(wealth - others, t.threshold)
     end
     local amount = have ~= nil and have[t.key] or nil
     if amount == nil then return M.MAX_SHIPMENTS end
-    return cap(math.floor(amount / t.threshold + 1e-9))
+    return fits(amount, t.threshold)
 end
 
 -- Cuts the cart to the limits, the Buy lines kept in shown order (a later one cut first). Returns whether it changed.
@@ -283,7 +295,7 @@ function M.clamp(lines, cart, wealth, have)
         if n ~= nil then
             local most
             if t.dir == "buy" then
-                most = left == nil and M.MAX_SHIPMENTS or cap(math.floor(left / t.threshold + 1e-9))
+                most = left == nil and M.MAX_SHIPMENTS or fits(left, t.threshold)
             else
                 most = M.most(lines, cart, wealth, have, t)
             end
@@ -323,13 +335,15 @@ local function next_line(job)
 end
 
 -- One shipment of the job. "Short" or "no partner" ends that line (cut: "wealth", "stock", "noseller" or "nobuyer"),
--- the others go on; an answer missing, or a raise, ends the job (job.failed: why). Returns whether the job has ended.
+-- the others go on; an answer missing, or a raise, ends the job (job.failed: why; job.unknown when it was the trade's,
+-- so its shipment may have been arranged, not counted). Returns whether the job has ended.
 function M.step(job)
     local line = next_line(job)
     if line == nil then return true end
     local ok, result, why = pcall(M.ship, line.trade)
-    if not ok or result == "error" then
+    if not ok or result == "error" or result == "unknown" then
         job.failed = ok and why or tostring(result)
+        job.unknown = ok and result == "unknown"
         return true
     end
     local buy = line.trade.dir == "buy"
