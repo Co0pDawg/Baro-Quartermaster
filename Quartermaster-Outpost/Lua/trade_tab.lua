@@ -37,7 +37,6 @@ local qm, QO, win, ui, shared, site, rules = nil, nil, nil, nil, nil, nil, nil
 local own_switch, switch_looked = nil, false -- OutpostTrade, looked up at the first state (nil: missing)
 local texts_cache = nil
 local frame_ok = false
-local round_no = 0
 -- The game's trades (trade.build), or why they could not be read (latched until round end).
 local trades, trades_failed = nil, nil
 -- The stock: the outpost data static (nil until first read; false once its types were found missing), the last read
@@ -48,7 +47,7 @@ local stock_said = false
 local said_left_out = {}
 local cart, cart_version = {}, 0
 local box = nil -- the open yes/no box ({ box, close })
-local job = nil -- the job running ({ job (trade.new_job), round })
+local job = nil -- the job running ({ job (trade.new_job) }); round end stops it (M.round_end)
 
 -- Helpers -----------------------------------------------------------------------------------------------------------
 
@@ -285,12 +284,11 @@ local function stop(why)
     if job ~= nil then finish(why) end
 end
 
--- One frame of the job: the checks (the same Lua state, single player, the same round, at the own outpost), then
--- one shipment.
+-- One frame of the job: the checks (the same Lua state, single player, at the own outpost; round end stops the job
+-- itself, M.round_end), then one shipment.
 local function step_job()
     if Quartermaster ~= qm or QuartermasterOutpost ~= QO or qm.tablet ~= win then return stop("reloaded") end
     if Game ~= nil and Game.IsMultiplayer == true then return stop("multiplayer") end
-    if job.round ~= round_no then return stop("round") end
     if not site.where() then return stop("undocked") end
     if rules.step(job.job) then
         if job.job.failed ~= nil then
@@ -306,7 +304,7 @@ local function start_job()
     if Game ~= nil and Game.IsMultiplayer == true then return end
     local j = rules.new_job(trades.list, cart)
     if j.asked <= 0 then return end
-    job = { job = j, round = round_no, }
+    job = { job = j, }
 end
 
 -- The yes/no box ------------------------------------------------------------------------------------------------------
@@ -552,7 +550,6 @@ end
 function M.round_end()
     stop("round")
     close_box_now()
-    round_no = round_no + 1
     trades, trades_failed = nil, nil
     stock, stock_at, sync_due = nil, nil, true
     stock_version = stock_version + 1
@@ -582,7 +579,7 @@ function M.install(quartermaster, addon)
     site, rules = QO.site, QO.trade
     own_switch, switch_looked = nil, false
     texts_cache = nil
-    frame_ok, round_no = false, 0
+    frame_ok = false
     trades, trades_failed = nil, nil
     stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
     stock_said, said_left_out = false, {}

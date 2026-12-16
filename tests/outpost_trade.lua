@@ -621,6 +621,24 @@ return function(h)
         qm_find(view.root, "qm_tab:trade").OnClicked()
         frames(W, 2)
         eq("TR5 shown again: synced", W.syncs, 2)
+        -- Two Buy lines, then the Wealth falls: the later line is cut to what is left after the first.
+        sv.clear.OnClicked()
+        W.amounts.wealth = 50
+        W.env.advance(W.env.now + 3)
+        frames(W, 2)
+        click(sv, "buyfood", "more", 5)
+        click(sv, "buyore", "more", 4)
+        frames(W)
+        W.amounts.wealth = 30
+        W.env.advance(W.env.now + 3)
+        frames(W, 2)
+        eq("TR5 Wealth falls: the first Buy line kept, the second cut", tostring(tab().get_state().cart.buyfood) .. "/"
+            .. tostring(tab().get_state().cart.buyore), "5/2")
+        -- A window opens (on_open): the next read syncs, at once.
+        local syncs = W.syncs
+        tab().on_open()
+        frames(W)
+        eq("TR5 a window opened: synced at the next read", W.syncs, syncs + 1)
 
         -- The outpost data type missing: ?, the cap, said once, the check refusing.
         W = tr_world()
@@ -653,6 +671,12 @@ return function(h)
         W.env.advance(W.env.now + 3)
         frames(W, 2)
         eq("TR5 raising, then read: back", sv.wealth_text, "Outpost Wealth: 50. The cart costs 0.")
+        -- A read failing after a good one: ? again, not the last amounts.
+        W.stock_raise = true
+        W.env.advance(W.env.now + 3)
+        frames(W, 2)
+        eq("TR5 a read failing after a good one: ?", sv.wealth_text, "Outpost Wealth: ?. The cart costs 0.")
+        eq("TR5 a read failing after a good one: Have ?", entry_of(sv, "sellfood").have_text, "Have: ?")
         eq("TR5 nothing logged", #h.qm_tablet_logs(W.env), 0)
     end)
 
@@ -701,7 +725,38 @@ return function(h)
         eq("TR6 error: the message", last_message(W),
             "Trading stopped: an error, see the console (F3). Arranged 1 of 3 shipments.")
         eq("TR6 error: logged once", #logs_with(W.env, "Trade.shipment"), 1)
-        eq("TR6 error: the tab still on", tab().get_state().running, false)
+        eq("TR6 error: the job ended", tab().get_state().running, false)
+
+        -- The trade itself gives no answer: an error too, not "no partner".
+        W = tr_world()
+        started(W)
+        rawset(W.trades.buyfood, "Update", function() W.calls[#W.calls + 1] = "trade:buyfood" end)
+        qm_frame(W.env)
+        eq("TR6 the trade without an answer: an error", last_message(W),
+            "Trading stopped: an error, see the console (F3). Arranged 1 of 3 shipments.")
+
+        -- Multiplayer mid-job: stopped before the next shipment.
+        W = tr_world()
+        started(W)
+        Game.IsMultiplayer = true
+        qm_frame(W.env)
+        eq("TR6 multiplayer mid-job: the message", last_message(W),
+            "Trading stopped: single player only. Arranged 1 of 3 shipments.")
+        eq("TR6 multiplayer mid-job: no more", W.amounts.wealth, 46)
+
+        -- Multiplayer by Yes: nothing starts, nothing said.
+        W = tr_world()
+        local _, sv0 = tr_open(W)
+        click(sv0, "buyfood", "more")
+        frames(W)
+        sv0.arrange.OnClicked()
+        local box0 = W.env.message_boxes[#W.env.message_boxes]
+        local said = #W.env.messages
+        Game.IsMultiplayer = true
+        box0.Buttons[1].OnClicked()
+        frames(W, 2)
+        eq("TR6 multiplayer at Yes: not started", tostring(tab().get_state().running) .. "/" .. #W.calls .. "/"
+            .. (#W.env.messages - said), "false/0/0")
 
         -- The cart changed while the box was open: nothing arranged.
         W = tr_world()
