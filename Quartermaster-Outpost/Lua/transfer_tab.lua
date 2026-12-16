@@ -793,7 +793,8 @@ local function render(view, sv)
     if width <= 0 then width = math.floor(view.frame.Rect.Width * 0.8) end
     if sv.width ~= width or sv.locate_on ~= locate_on then
         sv.width, sv.locate_on = width, locate_on
-        sv.entries, sv.placeholders, sv.layout, sv.walk, sv.shown_key = {}, {}, nil, nil, nil
+        sv.entries, sv.placeholders, sv.note = {}, {}, nil
+        sv.layout, sv.walk, sv.shown_key = nil, nil, nil
     end
     -- Suggest's narrowed view ends with narrow_epoch (Clear, a transfer) or a frame this panel was not shown.
     if sv.narrow ~= nil and (sv.narrow.epoch ~= narrow_epoch or sv.shown_frame ~= frame_no - 1) then sv.narrow = nil end

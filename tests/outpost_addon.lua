@@ -1761,6 +1761,11 @@ return function(h)
             "1 items could not be read, so totals may be short.")
         eq("OA16 skipped: above the lines", sv.list.Content._children[1], note)
         eq("OA16 skipped: no empty line", qm_find(sv.list.Content, "qm_xfer_empty"), nil)
+        -- Locate switched off: the lines are made again (as at a new width), the note with them.
+        W.env.settings.LocateButton.Value = false
+        for _ = 1, 3 do qm_frame(W.env) end
+        local again = qm_find(sv.list.Content, "qm_partial")
+        check("OA16 skipped: the note made again with the lines", again ~= nil and again ~= note)
     end)
 
     run_test("OA17 the transfer's messages: items changed or gone named at the end and when stopped; a transfer still "
