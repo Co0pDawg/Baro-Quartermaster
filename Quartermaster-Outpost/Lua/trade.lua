@@ -53,11 +53,14 @@ local function member(obj, name)
     if ok then return value end
     return nil
 end
+M.member = member
 
+-- Whether obj is of class (or derives from it); false when that cannot be told.
 local function is_a(obj, class)
     local ok, yes = pcall(function() return LuaUserData.IsTargetType(obj, class) end)
     return ok and yes == true
 end
+M.is_a = is_a
 
 -- An Identifier's text, lower case ("" when none).
 function M.id_text(id)
@@ -78,40 +81,59 @@ end
 
 -- Building the trades --------------------------------------------------------------------------------------------------
 
--- Registers the types the walk reads and makes succeeded readable. Raises when a DLC type cannot be registered or its
--- field made accessible.
-local function register_types()
+-- Registers the types the walk reads and makes succeeded readable on each of result_types (the trades' when nil).
+-- Raises when one of result_types cannot be registered or its field made accessible. The Manager tab passes its own.
+local function register_types(result_types)
     for _, name in ipairs(M.EVENT_TYPES) do
         pcall(function() LuaUserData.RegisterType(name) end)
     end
-    for _, name in ipairs(M.RESULT_TYPES) do
+    for _, name in ipairs(result_types or M.RESULT_TYPES) do
         local desc = LuaUserData.RegisterType(name)
         LuaUserData.MakeFieldAccessible(desc, "succeeded")
     end
 end
+M.register_types = register_types
 
--- The event's options whose text is a trade's ({ [text] = { option, ... } }), walked once from actions.
-local function walk(actions, depth, out)
+-- Walks the event's action tree once from actions: visit(option, text, parents) for each conversation option, parents
+-- the binary actions it is under, outermost first ({ { action, branch = "success" or "failure" } }, a new table per
+-- level). The Manager tab walks with its own visit.
+local function walk_tree(actions, depth, visit, parents)
     if depth > M.MAX_DEPTH then return end
     for action in iter_clr(actions) do
         if action ~= nil then
             if is_a(action, M.CONVERSATION_CLASS) then
                 for option in iter_clr(member(action, "Options")) do
-                    local text = member(option, "Text")
-                    if type(text) == "string" and text:lower():sub(1, #M.OPTION_PREFIX) == M.OPTION_PREFIX then
-                        local key = text:lower():sub(#M.OPTION_PREFIX + 1)
-                        out[key] = out[key] or {}
-                        out[key][#out[key] + 1] = option
-                    end
-                    walk(member(option, "Actions"), depth + 1, out)
+                    visit(option, member(option, "Text"), parents)
+                    walk_tree(member(option, "Actions"), depth + 1, visit, parents)
                 end
             elseif is_a(action, M.BINARY_CLASS) then
                 local success, failure = member(action, "Success"), member(action, "Failure")
-                if success ~= nil then walk(member(success, "Actions"), depth + 1, out) end
-                if failure ~= nil then walk(member(failure, "Actions"), depth + 1, out) end
+                local function under(branch)
+                    local out = {}
+                    for i, p in ipairs(parents) do out[i] = p end
+                    out[#out + 1] = { action = action, branch = branch, }
+                    return out
+                end
+                if success ~= nil then walk_tree(member(success, "Actions"), depth + 1, visit, under("success")) end
+                if failure ~= nil then walk_tree(member(failure, "Actions"), depth + 1, visit, under("failure")) end
             end
         end
     end
+end
+
+function M.walk_options(actions, visit)
+    walk_tree(actions, 1, visit, {})
+end
+
+-- The event's options whose text is a trade's ({ [text] = { option, ... } }), walked once from actions.
+local function walk(actions, out)
+    M.walk_options(actions, function(option, text)
+        if type(text) == "string" and text:lower():sub(1, #M.OPTION_PREFIX) == M.OPTION_PREFIX then
+            local key = text:lower():sub(#M.OPTION_PREFIX + 1)
+            out[key] = out[key] or {}
+            out[key][#out[key] + 1] = option
+        end
+    end)
 end
 
 -- The first action in actions with a Success group.
@@ -144,10 +166,9 @@ local function trade_of(key, dir, good, options)
         trade = trade, threshold = threshold, resource = resource, resource_id = resource_id, }
 end
 
--- Builds the game's trades from an instance of the event of its own. Returns { list (in shown order), by_key,
--- event, left_out = { { key, why } } }; raises when the event cannot be built or holds no trade.
-function M.build()
-    register_types()
+-- A new instance of the manager's event (EventPrefab.CreateInstance, as the triggerevent console command does; never
+-- activated). Raises when it cannot be made. The Manager tab makes its own.
+function M.new_event()
     local EventSet = LuaUserData.CreateStatic("Barotrauma.EventSet")
     if EventSet == nil then error("the EventSet type was not found", 0) end
     local prefab = EventSet.GetEventPrefab(qm.sell_tab.sell.identifier(M.EVENT_ID))
@@ -159,8 +180,16 @@ function M.build()
     end)
     local event = prefab.CreateInstance(seed)
     if event == nil then error("the event " .. M.EVENT_ID .. " could not be made", 0) end
+    return event
+end
+
+-- Builds the game's trades from an instance of the event of its own. Returns { list (in shown order), by_key,
+-- event, left_out = { { key, why } } }; raises when the event cannot be built or holds no trade.
+function M.build()
+    register_types()
+    local event = M.new_event()
     local options = {}
-    walk(member(event, "Actions"), 1, options)
+    walk(member(event, "Actions"), options)
     local out = { list = {}, by_key = {}, event = event, left_out = {}, }
     for _, dir in ipairs(M.DIRS) do
         for _, good in ipairs(M.GOODS) do

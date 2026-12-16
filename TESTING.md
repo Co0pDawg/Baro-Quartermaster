@@ -204,8 +204,26 @@ Setup: your own outpost with a Quartermaster Terminal attached there, the sub do
 6. **The conversation still works:** talk to the outpost manager and arrange one trade through the conversation: it works as before, and the Trade tab's numbers follow at its next read.
 7. **Undock with the box open:** pick a few shipments, click **Arrange**, and undock while the yes/no box is open: the box closes, and nothing is arranged (should it still be up, **Yes** arranges nothing); the Wealth and the map are unchanged. A stop mid-job cannot be done by hand (20 shipments take a third of a second): undocking, round end, the setting turned off, multiplayer, an error and a reload mid-job are covered by the offline tests.
 8. **Multiplayer:** the tab shows its lines; **Arrange** is greyed with `Trades can be arranged here in single player only.`
-9. **Setting and tabs:** **Outpost Trade tab** off hides the tab; with the Buy tab on too (six tabs), every tab label in both rows is readable at 1280x720.
+9. **Setting and tabs:** **Outpost Trade tab** off hides the tab; with the Buy tab and the Manager tab on too (seven tabs), every tab label in both rows is readable at 1280x720.
 10. **Console:** no `[LUA ERROR]` and no `tablet error` line during the above.
+
+### Manager tab
+
+Setup: single player, your own outpost with a Quartermaster Terminal attached there, the sub docked, at least 15 Wealth and some taxes due. Note the outpost's Wealth, taxes and the crew's money (the outpost management screen and the crew's account) before each step.
+
+1. **The look:** open the terminal's window and click **Manager** (the tab right of **Trade**): a near-black panel with green monospaced text, `OUTPOST MANAGEMENT TERMINAL`, a dashed rule, `POPULATION`, `WEALTH` and `TAXES DUE` on the first status line and the other resources below (the same names and amounts as the management screen), the six numbered commands, then the prompt `> _` whose cursor blinks about once a second. A command that cannot run now is darker, with its reason at its right. At 1280x720, 1920x1080 and 2560x1440 the columns line up, no text overlaps another, and at least four log lines fit above the prompt.
+2. **Collect taxes:** press **1**: the log reads `Taxes collected: <amount> added to the crew's account.`, the crew's account went up and the outpost's taxes went down by that amount, and no conversation opened. With nothing due the line reads `[1] COLLECT TAXES  nothing due`, darker, and pressing **1** prints `COLLECT TAXES: nothing due.`
+3. **Send an expedition, No:** press **2**: the prompt becomes `SEND AN EXPEDITION FOR 15 WEALTH? [Y] YES  [N] NO`; press **1** meanwhile: nothing happens and the hotbar does not change; press **N**: `Expedition not sent.` and the Wealth is unchanged. Do it again and answer with Escape, then by clicking **[N] NO**: each says `Expedition not sent.`
+4. **Send an expedition, Yes:** press **2**, then **Y** (or click **[Y] YES**): the log reads `Expedition sent: 15 Wealth paid.`, the Wealth went down by 15 once, the map shows the new expedition as the conversation's does, and no mission popup or conversation opened. With less than 15 Wealth the line is darker with `not enough Wealth`.
+5. **Arrange trades:** press **3**: the same window shows the Trade tab and the log says `Trade tab opened.`; with **Outpost Trade tab** off, the line is darker with `the Trade tab is off`.
+6. **Manage outpost:** press **4**: the window closes and the game's own outpost management screen opens. Where that screen does not exist yet, the line is darker with `not available now`.
+7. **Catalogs:** press **5**: the log reads `Issued a device catalog to <name> (at their feet if the inventory is full).` and a device catalog is in your inventory (or at your feet when it is full). Press **5** again: `<name> already carries a device catalog: none issued.` and no second catalog. Before the dweller facilities research, **[6]** is darker with `needs <its name>`; after it, **6** gives a decoration catalog the same way.
+8. **Both refusals:** pick a darker command by click and by key: the log prints `<COMMAND>: <reason>.` and nothing else happens (no money, Wealth or item changes).
+9. **The question's other Nos:** with the question up, each of these ends it with `Expedition not sent.` and no Wealth spent: clicking another tab, closing the window, undocking, turning **Outpost Manager tab** off.
+10. **Keys against the hotbar:** with the Manager tab shown and an item in hotbar slot 5, press **5** (number row, then numpad): the catalog command runs and the hotbar item is not selected. Click the Manifest tab and press **5**: the hotbar item is selected and no command runs. Close the window and press **5**: the hotbar works as usual.
+11. **Typing in the search box:** with the Manager tab shown, click the search box and type `15`: the text goes into the box, no command runs and the hotbar does not change; the tab's lines stay as they were (search and the categories do not filter this tab).
+12. **Multiplayer:** the status shows; commands 1, 2, 4, 5 and 6 are darker with `single player only`; **3** opens the Trade tab.
+13. **Console:** no `[LUA ERROR]` and no `tablet error` line during the above; at most one `[Quartermaster H&H - Outpost]` line per value that could not be read.
 
 ## Organize (storage cabinets)
 

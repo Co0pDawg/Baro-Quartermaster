@@ -1,0 +1,983 @@
+-- Quartermaster H&H - Outpost: the window's Manager tab (the tab contract at the top of Quartermaster/Lua/tablet.lua), a
+-- terminal-style screen that runs Home & Harbor's outpost manager's services. At the crew's own outpost, with a
+-- Quartermaster Terminal attached there (site.lua), a near-black panel in green monospaced text (GUI.Style.
+-- MonospacedFont, as the game's own Terminal) shows the outpost's status (population, uncollected taxes and each resource
+-- that is not hidden, as the manager's status report lists them), six numbered commands (collect taxes, send an
+-- expedition, arrange trades, manage the outpost, the device and the decoration catalog), the log of their results and
+-- a prompt with a blinking cursor. A command that cannot run now is dimmed with its reason at its right; picking it says
+-- that reason and does nothing. Commands 1, 2, 4, 5 and 6 are the manager's own steps (manager.lua); 3 shows the Trade
+-- tab in the same window. Single player only, but for 3. Search and the category buttons do not filter this tab.
+--
+-- Picking: a click on a command line, or its number (number row or numpad, 1 to 6) while a window shows this tab and
+-- nothing else wants the keys (no text box typing, no menu that blocks input, no command menu, no conversation, no other
+-- message box covering the screen). Order inside one game tick: PlayerInput, the hotbar (CharacterInventory.
+-- UpdateSlotInput), then the think hook. So the window's think publishes for ARM_SECONDS that the keys are this tab's;
+-- the next tick a Before patch on UpdateSlotInput skips the hotbar (PreventExecution) only when one of those number keys
+-- is hit, and the tab's tick acts on that press only when it was published the tick before: one press never does both
+-- and is never lost. What the patch acts on expires by itself once the tab stops refreshing it (closed, put away,
+-- broken, round over, think not running). The expedition asks first, in place of the prompt (Y or N, or a click; Escape,
+-- leaving the tab, closing the window, undocking, round end and the setting going off are No); Yes checks everything
+-- again.
+--
+-- The commands are read from an event instance of the tab's own, built the first time the tab is shown in a round
+-- (manager.build); one of another shape is dimmed "not available", said once. The status is read while the tab is shown,
+-- at most every STATUS_INTERVAL seconds and right after a command, the resources synced with the outpost's items first
+-- the first time (as the Trade tab does); a value that cannot be read shows "?", said once. The log is shared by every
+-- window and kept until round end. Nothing of the DLC is touched until the tab is shown. Every button checks it is still
+-- live (the same Lua state, the tab not broken). Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
+-- luacheck: read globals Quartermaster QuartermasterOutpost GUI Vector2 Point Color LuaUserData ConfigService
+-- luacheck: read globals SettingBase Game Hook PlayerInput Keys
+
+local M = {}
+
+M.id = "manager"
+M.name = "Manager"
+M.SETTING = "OutpostManager"
+-- Seconds between two reads of the status while the tab is shown.
+M.STATUS_INTERVAL = 2
+-- Seconds the keys stay this tab's after the last frame that found them free (what the hotbar patch acts on).
+M.ARM_SECONDS = 0.25
+-- Seconds the cursor is shown, then hidden.
+M.BLINK_SECONDS = 0.5
+-- Log lines shown at least (the status rows give way first), and kept.
+M.MIN_LOG = 4
+M.LOG_KEEP = 50
+-- The panel's inner area (share of the panel), the status columns, and a command line's two columns.
+M.INSET = 0.94
+M.STATUS_COLUMNS = 4
+-- The currency's resource, shown on the first status row between the population and the taxes.
+M.WEALTH = "wealth"
+M.COLUMNS = { command = 0.52, note = 0.48, }
+M.PROMPT_COLUMNS = { text = 0.6, yes = 0.2, no = 0.2, }
+-- The commands, in shown order; a number key picks the same place.
+M.COMMANDS = { "collect", "expedition", "trade", "manage", "device", "decoration", }
+-- The hotbar patch's identifier (Hook.Patch replaces one of the same identifier on the same method).
+M.HOTBAR_PATCH_ID = "QuartermasterOutpost.manager.hotbar"
+-- The colours: the panel, the text, a dimmed command, a failure, a hovered line.
+M.BACKGROUND = { 6, 14, 8, 245, }
+M.GREEN = { 90, 230, 110, 255, }
+M.DIM = { 45, 110, 55, 255, }
+M.WARN = { 235, 190, 80, 255, }
+M.HOVER = { 30, 80, 40, 200, }
+M.CLEAR = { 0, 0, 0, 0, }
+
+-- Module state (reset on install) ------------------------------------------------------------------------------------
+
+local qm, QO, win, ui, shared, site, rules, trade = nil, nil, nil, nil, nil, nil, nil, nil
+local own_switch, switch_looked = nil, false
+local texts_cache = nil
+local frame_ok = false
+-- The commands (manager.build), or why they could not be read (latched until round end).
+local built, build_failed = nil, nil
+local said_left_out = {}
+-- The status: the outpost data static (nil until first read; false once its types were found missing), the last read
+-- (manager.read_status's, with researched, tech_name and can_manage), when it was read (nil: at the next read), and
+-- whether the next read syncs first.
+local api, status, status_at, sync_due = nil, nil, nil, true
+local said_unread = {}
+local tech_name = nil
+-- The log ({ { text, warn } }, oldest first).
+local log = {}
+-- The open question ({ view }), nil when none.
+local question = nil
+-- The keys: until when they are this tab's (nil: not), the view that took them, the frame they were last checked in
+-- (keys_at) and its answer; the keys themselves (looked up once), and whether the hotbar patch is in.
+local armed_until, armed_view = nil, nil
+-- Whether the hotbar patch kept a number key from the hotbar this tick (the tab's tick then takes it, whatever the time).
+local hotbar_took = false
+local keys_at, keys_free_now = nil, false
+local keys = nil
+local patched = false
+local statics = nil
+local colors = nil
+
+-- Helpers -----------------------------------------------------------------------------------------------------------
+
+local function text(tag, fallback)
+    return shared.text(win.try, tag, fallback)
+end
+
+local function fill(template, values)
+    return (template:gsub("%[(%w+)%]", function(name)
+        local v = values[name]
+        if v == nil then return nil end
+        return tostring(v)
+    end))
+end
+
+local function get_texts()
+    if texts_cache == nil then
+        texts_cache = {
+            tab = text("qmmanager.tab", "Manager"),
+            tab_tip = text("qmmanager.tabtip", "Run the outpost manager's services from a terminal."),
+            unavailable = text("qmmanager.unavailable",
+                "The Manager tab is off until the next load after an error. See the console (F3)."),
+            missing_outpost = text("qmoutpost.missingoutpost",
+                "Attach a Quartermaster Terminal at the outpost to use this tab."),
+            title = text("qmmanager.title", "OUTPOST MANAGEMENT TERMINAL"),
+            population = text("qmmanager.population", "POPULATION [value]"),
+            taxes = text("qmmanager.taxes", "TAXES DUE [value]"),
+            resource = text("qmmanager.resource", "[name] [value]"),
+            resources_unknown = text("qmmanager.resourcesunknown", "RESOURCES ?"),
+            unknown = text("qmmanager.unknown", "?"),
+            commands = {
+                collect = text("qmmanager.collect", "COLLECT TAXES"),
+                expedition = text("qmmanager.expedition", "SEND EXPEDITION"),
+                trade = text("qmmanager.trade", "ARRANGE TRADES"),
+                manage = text("qmmanager.manage", "MANAGE OUTPOST"),
+                device = text("qmmanager.device", "GET DEVICE CATALOG"),
+                decoration = text("qmmanager.decoration", "GET DECORATION CATALOG"),
+            },
+            numbered = text("qmmanager.numbered", "[[n]] [command]"),
+            taxes_ready = text("qmmanager.taxesready", "[money] ready"),
+            price = text("qmmanager.price", "[price] [resource]"),
+            opens_trade = text("qmmanager.openstrade", "opens the Trade tab"),
+            opens_manage = text("qmmanager.opensmanage", "opens the game's own screen"),
+            single_player = text("qmmanager.singleplayer", "single player only"),
+            not_available = text("qmmanager.notavailable", "not available"),
+            reading = text("qmmanager.reading", "reading..."),
+            nothing_due = text("qmmanager.nothingdue", "nothing due"),
+            not_enough = text("qmmanager.notenough", "not enough [resource]"),
+            unreadable = text("qmmanager.unreadable", "cannot be read"),
+            needs_research = text("qmmanager.needsresearch", "needs research"),
+            needs_tech = text("qmmanager.needstech", "needs [tech]"),
+            not_now = text("qmmanager.notnow", "not available now"),
+            trade_off = text("qmmanager.tradeoff", "the Trade tab is off"),
+            trade_broken = text("qmmanager.tradebroken", "the Trade tab is off after an error"),
+            trade_missing = text("qmmanager.trademissing", "the Trade tab did not load"),
+            trade_greyed = text("qmmanager.tradegreyed", "the Trade tab cannot be used now"),
+            dimmed = text("qmmanager.dimmed", "[command]: [reason]."),
+            collected = text("qmmanager.collected", "Taxes collected: [money] added to the crew's account."),
+            collect_none = text("qmmanager.collectnone", "No taxes are due: nothing collected."),
+            collect_notowned = text("qmmanager.collectnotowned", "The outpost is not the crew's: nothing collected."),
+            collect_failed = text("qmmanager.collectfailed",
+                "Collecting the taxes failed (F3). Some may have been moved: check the crew's account."),
+            question = text("qmmanager.question", "SEND AN EXPEDITION FOR [price] [resource]?"),
+            yes = text("qmmanager.yes", "[Y] YES"),
+            no = text("qmmanager.no", "[N] NO"),
+            not_sent = text("qmmanager.notsent", "Expedition not sent."),
+            sent = text("qmmanager.sent", "Expedition sent: [price] [resource] paid."),
+            short = text("qmmanager.short", "Not enough [resource]: no expedition sent."),
+            no_destination = text("qmmanager.nodestination",
+                "No destination in reach: no expedition sent, nothing paid."),
+            maybe = text("qmmanager.maybe",
+                "The expedition may have left (F3). Nothing was paid: check the map before sending another."),
+            unpaid = text("qmmanager.unpaid", "The expedition left, but may not have been paid for (F3)."),
+            check_error = text("qmmanager.checkerror", "The expedition's check gave no answer (F3): no expedition sent."),
+            expedition_failed = text("qmmanager.expeditionfailed",
+                "Sending the expedition failed (F3): no expedition sent."),
+            trade_shown = text("qmmanager.tradeshown", "Trade tab opened."),
+            trade_not_shown = text("qmmanager.tradenotshown", "The Trade tab could not be shown."),
+            managed = text("qmmanager.managed", "Outpost management opened."),
+            manage_failed = text("qmmanager.managefailed", "Opening outpost management failed (F3)."),
+            items = {
+                device = text("qmmanager.deviceitem", "a device catalog"),
+                decoration = text("qmmanager.decorationitem", "a decoration catalog"),
+            },
+            given = text("qmmanager.given",
+                "Issued [item] to [name] (at their feet if the inventory is full)."),
+            carrying = text("qmmanager.carrying", "[name] already carries [item]: none issued."),
+            give_failed = text("qmmanager.givefailed",
+                "Issuing [item] failed (F3). It may have been issued: check the inventory and the floor."),
+            no_character = text("qmmanager.nocharacter", "No character to issue it to."),
+            read_failed = text("qmmanager.readfailed", "The outpost manager's services could not be read (F3)."),
+            value_unread = text("qmmanager.valueunread", "A value could not be read (F3): it shows ?."),
+            keys_off = text("qmmanager.keysoff", "The number keys may not work (F3): click the commands instead."),
+        }
+    end
+    return texts_cache
+end
+
+local function get_time()
+    return shared.get_time()
+end
+
+-- A number as the terminal shows it: to two decimals, a whole one without (15 as 15, 4.5 as 4.5).
+local function number_text(n)
+    local r = math.floor(n * 100 + 0.5) / 100
+    if r == math.floor(r) then return tostring(math.floor(r)) end
+    return tostring(r)
+end
+
+local function is_multiplayer()
+    return Game ~= nil and Game.IsMultiplayer == true
+end
+
+-- The same Lua state and the tab not turned off: a button or key left from before does nothing otherwise.
+local function is_live()
+    return Quartermaster == qm and QuartermasterOutpost == QO and qm.tablet == win and not win.is_tab_broken(M.id)
+end
+
+-- A log line (warn: a failure), newest last.
+local function add_log(line, warn)
+    log[#log + 1] = { text = line, warn = warn == true, }
+    while #log > M.LOG_KEEP do table.remove(log, 1) end
+end
+
+-- A failure's log line beside its console line, once per what (as the console's is, log_error_once).
+local warned = {}
+local function warn_once(what, line)
+    if warned[what] then return end
+    warned[what] = true
+    add_log(line, true)
+end
+
+-- Settings ----------------------------------------------------------------------------------------------------------
+
+-- OutpostManager, looked up once at the first state (the add-on's own package), read live: on when missing or
+-- unreadable.
+local function manager_on()
+    if not switch_looked then
+        switch_looked = true
+        if ConfigService ~= nil and QO.Package ~= nil and SettingBase ~= nil then
+            local ok, has, setting = pcall(function()
+                return ConfigService.TryGetConfig(SettingBase.Boolean, QO.Package, M.SETTING)
+            end)
+            if ok and has == true and setting ~= nil then own_switch = setting end
+        end
+        if own_switch == nil then QO.log("setting " .. M.SETTING .. " not found; its default is used.") end
+    end
+    if own_switch == nil then return true end
+    local ok, value = pcall(function() return own_switch.Value end)
+    return not ok or value ~= false
+end
+
+-- The commands and the status ---------------------------------------------------------------------------------------
+
+-- The commands, built once a round (guarded): a failure is said once; each command left out is said once.
+local function ensure_built()
+    if built ~= nil or build_failed ~= nil then return built end
+    local ok, result = pcall(rules.build)
+    if not ok then
+        build_failed = tostring(result)
+        QO.log("the outpost manager's services could not be read: " .. build_failed)
+        add_log(get_texts().read_failed, true)
+        return nil
+    end
+    built = result
+    for _, left in ipairs(result.left_out) do
+        if not said_left_out[left.key] then
+            said_left_out[left.key] = true
+            QO.log("the manager's " .. left.key .. " command is not available: " .. tostring(left.why) .. ".")
+        end
+    end
+    return built
+end
+
+local function command(key)
+    return built ~= nil and built.commands[key] or nil
+end
+
+local function say_unread(field, why)
+    if said_unread[field] then return end
+    said_unread[field] = true
+    QO.log("the outpost's " .. field .. " could not be read (" .. tostring(why) .. "); it shows ?.")
+    add_log(get_texts().value_unread, true)
+end
+
+-- Reads the status (synced first when due): manager.read_status's, then whether the decoration catalog's research
+-- passes and whether the game's management screen exists. A failure leaves "?", each said once; a sync that did not
+-- happen is tried again at the next read.
+local function read_status()
+    local ok, err = pcall(function()
+        if api == false then error("its types were not found", 0) end
+        if api == nil then
+            local ok_open, opened = pcall(rules.open_status)
+            if not ok_open then
+                api = false
+                error(opened, 0)
+            end
+            api = opened
+        end
+        local st = rules.read_status(api, sync_due, command("expedition"))
+        if sync_due and st.synced == true then sync_due = false end
+        local deco = command("decoration")
+        if deco ~= nil then
+            local ok_r, passed = pcall(rules.researched, deco)
+            if ok_r and passed ~= nil then
+                st.researched = passed
+            else
+                st.unread.research = ok_r and "the check gave no answer" or tostring(passed)
+            end
+            if tech_name == nil then
+                local ok_n, name = pcall(rules.tech_name, deco)
+                tech_name = ok_n and name or false
+            end
+        end
+        local ok_m, can = pcall(rules.can_manage)
+        if ok_m then st.can_manage = can else st.unread.management = tostring(can) end
+        status = st
+    end)
+    if not ok then
+        status = nil
+        say_unread("status", err)
+        return
+    end
+    for field, why in pairs(status.unread) do
+        if field ~= "synced" then say_unread(field, why) end
+    end
+end
+
+-- Whether command key can run now for view, and the note at its right: what it gives when it can, why not when not.
+local function ready(key, view)
+    local texts = get_texts()
+    if key == "trade" then
+        if QO.trade_tab == nil then return false, texts.trade_missing end
+        if win.is_tab_broken("trade") then return false, texts.trade_broken end
+        local seen = view ~= nil and view.tab_seen ~= nil and view.tab_seen.trade or nil
+        if seen == nil or seen.state == "hidden" then return false, texts.trade_off end
+        if seen.state ~= "ok" then return false, (seen.tip ~= nil and seen.tip ~= "") and seen.tip or texts.trade_greyed end
+        return true, texts.opens_trade
+    end
+    if is_multiplayer() then return false, texts.single_player end
+    if built == nil then return false, build_failed ~= nil and texts.not_available or texts.reading end
+    local cmd = command(key)
+    if cmd == nil then return false, texts.not_available end
+    local st = status
+    if key == "collect" then
+        local due = st ~= nil and st.taxes or nil
+        if due == nil then return false, texts.unreadable end
+        if due <= 0 then return false, texts.nothing_due end
+        return true, fill(texts.taxes_ready, { money = ui.format_money(due), })
+    elseif key == "expedition" then
+        local have = st ~= nil and st.check_amount or nil
+        local name = st ~= nil and st.check_name or cmd.resource_id
+        if have == nil then return false, texts.unreadable end
+        if have < cmd.threshold then return false, fill(texts.not_enough, { resource = name, }) end
+        return true, fill(texts.price, { price = number_text(cmd.price), resource = name, })
+    elseif key == "manage" then
+        local can = nil
+        if st ~= nil then can = st.can_manage end
+        if can == nil then return false, texts.unreadable end
+        if can ~= true then return false, texts.not_now end
+        return true, texts.opens_manage
+    elseif key == "decoration" then
+        local passed = nil
+        if st ~= nil then passed = st.researched end
+        if passed == nil then return false, texts.unreadable end
+        if passed ~= true then
+            if type(tech_name) == "string" then return false, fill(texts.needs_tech, { tech = tech_name, }) end
+            return false, texts.needs_research
+        end
+    end
+    return true, ""
+end
+
+-- The commands ---------------------------------------------------------------------------------------------------------
+
+local RUN = {}
+
+-- A command that raised: one console line and one log line saying what may have happened.
+local function failed(context, err, line)
+    win.log_error_once("Manager." .. context, err)
+    add_log(line, true)
+end
+
+function RUN.collect()
+    local texts = get_texts()
+    local ok, err = pcall(function()
+        local data, location = rules.place(api)
+        local moved, why = rules.collect(command("collect"), data, location)
+        if moved == nil then
+            add_log(why == "notowned" and texts.collect_notowned or texts.collect_none)
+        elseif moved <= 0 then
+            add_log(texts.collect_none)
+        else
+            add_log(fill(texts.collected, { money = ui.format_money(moved), }))
+        end
+    end)
+    if not ok then failed("collect", err, texts.collect_failed) end
+end
+
+-- The expedition asks first: the prompt becomes the question.
+function RUN.expedition(view)
+    question = { view = view, }
+end
+
+local function send_expedition()
+    local texts = get_texts()
+    local cmd = command("expedition")
+    local name = status ~= nil and status.check_name or cmd.resource_id
+    local ok, result, detail = pcall(rules.expedition, cmd, function()
+        local data = rules.place(api)
+        return (trade.amount(data.ResourceManager, cmd.resource))
+    end)
+    if not ok then return failed("expedition", result, texts.expedition_failed) end
+    if result == "sent" then
+        add_log(fill(texts.sent, { price = number_text(detail), resource = name, }))
+    elseif result == "short" then
+        add_log(fill(texts.short, { resource = name, }))
+    elseif result == "nodest" then
+        add_log(texts.no_destination)
+    elseif result == "maybe" then
+        failed("expedition", detail, texts.maybe)
+    elseif result == "unpaid" then
+        failed("expedition.charge", detail, texts.unpaid)
+    else
+        failed("expedition.check", detail, texts.check_error)
+    end
+end
+
+function RUN.trade(view)
+    local texts = get_texts()
+    if win.show_tab(view, "trade") == true then
+        add_log(texts.trade_shown)
+    else
+        add_log(texts.trade_not_shown, true)
+    end
+end
+
+-- The game's screen: this window closes first.
+function RUN.manage(view)
+    local texts = get_texts()
+    win.close_view(view)
+    local ok, err = pcall(rules.manage, command("manage"))
+    if ok then add_log(texts.managed) else failed("manage", err, texts.manage_failed) end
+end
+
+local function give(key)
+    local texts = get_texts()
+    local item = texts.items[key]
+    local ctl = shared.controlled_character()
+    if ctl == nil then return add_log(texts.no_character, true) end
+    local name = tostring(ctl.Name)
+    local ok, result = pcall(rules.give, command(key), built.event, ctl)
+    if not ok then return failed("give." .. key, result, fill(texts.give_failed, { item = item, })) end
+    if result == "carrying" then
+        add_log(fill(texts.carrying, { name = name, item = item, }))
+    else
+        add_log(fill(texts.given, { name = name, item = item, }))
+    end
+end
+
+function RUN.device()
+    give("device")
+end
+
+function RUN.decoration()
+    give("decoration")
+end
+
+-- Picks command i (1-based) in view: a dimmed one says why; nothing while the question is open. The status is read
+-- again right after a command.
+local function pick(view, i)
+    local key = M.COMMANDS[i]
+    if key == nil or question ~= nil then return end
+    local texts = get_texts()
+    local ok, note = ready(key, view)
+    if not ok then
+        add_log(fill(texts.dimmed, { command = texts.commands[key], reason = note, }))
+        return
+    end
+    RUN[key](view)
+    status_at = nil
+end
+
+-- The question's answers: Yes checks everything again, then sends; No (and Escape, leaving, closing, ...) says so.
+local function answer_no()
+    if question == nil then return end
+    question = nil
+    add_log(get_texts().not_sent)
+end
+
+local function answer_yes()
+    local q = question
+    if q == nil then return end
+    question = nil
+    if not frame_ok then return add_log(get_texts().not_sent) end
+    local texts = get_texts()
+    local ok, note = ready("expedition", q.view)
+    if not ok then
+        add_log(fill(texts.dimmed, { command = texts.commands.expedition, reason = note, }))
+        return
+    end
+    send_expedition()
+    status_at = nil
+end
+
+-- The keys ------------------------------------------------------------------------------------------------------------
+
+-- The engine's statics the key check reads, and the keys, looked up once (a failure: the keys stay off, said once).
+local function ensure_keys()
+    if keys ~= nil then return keys ~= false end
+    local ok, err = pcall(function()
+        local k = { numbers = {}, }
+        for i = 1, #M.COMMANDS do
+            local row, pad = Keys["D" .. i], Keys["NumPad" .. i]
+            if row == nil or pad == nil then error("the number keys are not readable", 0) end
+            k.numbers[#k.numbers + 1] = row
+            k.numbers[#k.numbers + 1] = pad
+            k[i] = { row, pad, }
+        end
+        k.yes, k.no = Keys.Y, Keys.N
+        if k.yes == nil or k.no == nil then error("Y and N are not readable", 0) end
+        statics = {
+            crew = LuaUserData.CreateStatic("Barotrauma.CrewManager"),
+            conversation = LuaUserData.CreateStatic("Barotrauma.ConversationAction"),
+            box_types = { GUI.MessageBox.Type.InGame, GUI.MessageBox.Type.Vote, GUI.MessageBox.Type.Hint, },
+        }
+        if statics.crew == nil or statics.conversation == nil then error("the key checks' types were not found", 0) end
+        keys = k
+    end)
+    if not ok then
+        keys = false
+        QO.log("the Manager tab's number keys are off: " .. tostring(err))
+        warn_once("keys", get_texts().keys_off)
+    end
+    return keys ~= false
+end
+
+-- A message box that covers the screen: any but an in-game notification, a vote or a hint (a conversation's own box is
+-- in-game; the conversation itself is ruled out with IsDialogOpen).
+local function is_covered()
+    for box in shared.iter_clr(GUI.MessageBox.MessageBoxes) do
+        if box ~= nil and box.Closed ~= true then
+            local ok, kind = pcall(function() return box.MessageBoxType end)
+            local notice = false
+            if ok then
+                for _, t in ipairs(statics.box_types) do
+                    if kind == t then notice = true end
+                end
+            end
+            if not notice then return true end
+        end
+    end
+    return false
+end
+
+-- Whether nothing else wants the keys now (M5's list), once a frame; unreadable: not, said once.
+local function are_keys_free(now)
+    if keys_at == now then return keys_free_now end
+    keys_at = now
+    keys_free_now = false
+    if not ensure_keys() then return false end
+    local ok, free = pcall(function()
+        if GUI.KeyboardDispatcher.Subscriber ~= nil or GUI.InputBlockingMenuOpen == true then return false end
+        if statics.crew.IsCommandInterfaceOpen == true then return false end
+        if statics.conversation.IsDialogOpen == true then return false end
+        return not is_covered()
+    end)
+    if not ok then
+        win.log_error_once("Manager.keys", free)
+        warn_once("keys", get_texts().keys_off)
+        return false
+    end
+    keys_free_now = free == true
+    return keys_free_now
+end
+
+local function is_hit(key)
+    return PlayerInput.KeyHit(key) == true
+end
+
+-- A tick in which the keys were this tab's (published the tick before): a number picks its command, or, while the
+-- question is open, does nothing (the hotbar did not get it either); Y and N answer it.
+local function take_keys(view)
+    if question ~= nil then
+        if is_hit(keys.yes) then
+            answer_yes()
+        elseif is_hit(keys.no) then
+            answer_no()
+        end
+        return
+    end
+    for i = 1, #M.COMMANDS do
+        if is_hit(keys[i][1]) or is_hit(keys[i][2]) then return pick(view, i) end
+    end
+end
+
+-- Whether the keys are this tab's now: published by a window showing it (render) and still showing it, not yet expired,
+-- the keys read, the same Lua state and the tab not broken. The hotbar patch and the tab's tick both ask this one question.
+local function keys_ours(now)
+    return armed_until ~= nil and armed_view ~= nil and armed_view.tab == M.id and now <= armed_until
+        and type(keys) == "table" and is_live()
+end
+
+-- Before CharacterInventory.UpdateSlotInput: the hotbar skipped (PreventExecution) in a tick a number key this tab
+-- takes is hit while the keys are its own (keys_ours); the tab's tick then takes that press.
+local function hotbar(ptable)
+    if Quartermaster ~= qm or not keys_ours(get_time()) then return end
+    for _, key in ipairs(keys.numbers) do
+        if is_hit(key) then
+            ptable.PreventExecution = true
+            hotbar_took = true
+            return
+        end
+    end
+end
+
+-- The patch, put in the first time the tab is shown (a failure: the keys stay off, said once).
+local function ensure_patch()
+    if patched then return end
+    patched = true
+    local ok, err = pcall(function()
+        Hook.Patch(M.HOTBAR_PATCH_ID, "Barotrauma.CharacterInventory", "UpdateSlotInput", function(_, ptable)
+            local ok_hot, err_hot = pcall(hotbar, ptable)
+            if not ok_hot then
+                win.log_error_once("Manager.hotbar", err_hot)
+                warn_once("keys", get_texts().keys_off)
+            end
+        end, Hook.HookMethodType.Before)
+    end)
+    if not ok then
+        keys = false
+        QO.log("the Manager tab's number keys are off: the hotbar could not be patched (" .. tostring(err) .. ").")
+        warn_once("keys", get_texts().keys_off)
+    end
+end
+
+-- The panel -----------------------------------------------------------------------------------------------------------
+
+local function get_colors()
+    if colors == nil then
+        colors = {}
+        for _, name in ipairs({ "BACKGROUND", "GREEN", "DIM", "WARN", "HOVER", "CLEAR", }) do
+            local c = M[name]
+            pcall(function() colors[name] = Color(c[1], c[2], c[3], c[4]) end)
+        end
+    end
+    return colors
+end
+
+local function mono_font()
+    local ok, font = pcall(function() return GUI.Style.MonospacedFont end)
+    if ok and font ~= nil then return font end
+    return GUI.Style.Font
+end
+
+-- A text block's text and colour, each written only when it changed (entry: the block's cache). The colour goes to every
+-- state: a button hands its own (hovered, pressed) down to its text, whose default then is black (GUIButton.cs:413).
+local function show(entry, value, color)
+    if entry.text ~= value then
+        entry.text = value
+        entry.block.Text = shared.make_rich_string(value, false)
+    end
+    if entry.color ~= color then
+        entry.color = color
+        local c = get_colors()[color]
+        if c ~= nil then
+            pcall(function()
+                entry.block.OverrideTextColor(c)
+                entry.block.PressedTextColor = c
+                entry.block.HoverSelectedTextColor = c
+            end)
+        end
+    end
+end
+
+local function block(parent_rt, share, user_data, font)
+    local b = GUI.TextBlock(GUI.RectTransform(Vector2(share, 1.0), parent_rt), shared.make_rich_string("", false), nil,
+        font, GUI.Alignment.CenterLeft)
+    b.CanBeFocused = false
+    b.UserData = user_data
+    -- Too long for its place: scaled down to fit, never drawn over the next.
+    pcall(function() b.AutoScaleHorizontal = true end)
+    return { block = b, text = "", color = nil, }
+end
+
+local function row(sv, height, user_data)
+    local r = GUI.LayoutGroup(GUI.RectTransform(Point(sv.width, height), sv.content.RectTransform), true,
+        GUI.Anchor.CenterLeft)
+    r.Stretch = true
+    r.CanBeFocused = false
+    r.UserData = user_data
+    return r
+end
+
+-- A line that can be clicked: a button with no style (no sprite: only its colours, clear until hovered).
+local function line_button(parent_rt, size, user_data, on_click)
+    local b = GUI.Button(GUI.RectTransform(size, parent_rt), shared.make_raw_lstring(""), GUI.Alignment.CenterLeft, nil)
+    b.UserData = user_data
+    local c = get_colors()
+    pcall(function()
+        b.Color = c.CLEAR
+        b.HoverColor = c.HOVER
+        b.PressedColor = c.HOVER
+        b.SelectedColor = c.CLEAR
+    end)
+    b.OnClicked = function()
+        if is_live() then win.try("Manager.click", on_click) end
+        return true
+    end
+    return b
+end
+
+-- The status rows' cells: the population, the Wealth (the currency, when listed) and the taxes on the first row, then
+-- the other resources in the manager's order, STATUS_COLUMNS a row.
+local function status_rows()
+    local st = status
+    local texts = get_texts()
+    local unknown = texts.unknown
+    local function resource(r)
+        return fill(texts.resource, { name = string.upper(r.name), value = r.text, })
+    end
+    local first = { fill(texts.population, { value = st ~= nil and st.population or unknown, }), }
+    local rest = {}
+    if st ~= nil and st.resources ~= nil then
+        for _, r in ipairs(st.resources) do
+            if r.id == M.WEALTH and #first == 1 then
+                first[2] = resource(r)
+            else
+                rest[#rest + 1] = resource(r)
+            end
+        end
+    else
+        rest[1] = texts.resources_unknown
+    end
+    first[#first + 1] = fill(texts.taxes, { value = (st ~= nil and st.taxes ~= nil) and ui.format_money(st.taxes)
+        or unknown, })
+    local rows = { first, }
+    for i, cell in ipairs(rest) do
+        local r = math.floor((i - 1) / M.STATUS_COLUMNS) + 2
+        rows[r] = rows[r] or {}
+        rows[r][#rows[r] + 1] = cell
+    end
+    return rows
+end
+
+-- The lines, laid out again when the panel's size or the number of status rows changed: the title, a rule, the status
+-- rows (STATUS_COLUMNS cells each), the commands, the log (what is left, at least MIN_LOG lines when the panel is tall
+-- enough) and the prompt, each line as high as the panel allows (at most the window's line height).
+local function lay_out(view, sv, status_rows_n)
+    local w, h = sv.panel.Rect.Width, sv.panel.Rect.Height
+    local key = tostring(w) .. "x" .. tostring(h) .. ":" .. status_rows_n
+    if sv.layout_key == key then return end
+    sv.layout_key = key
+    if sv.content ~= nil then
+        local old = sv.content
+        pcall(function() old.RectTransform.Parent = nil end)
+    end
+    local content = GUI.LayoutGroup(GUI.RectTransform(Vector2(M.INSET, M.INSET), sv.panel.RectTransform,
+        GUI.Anchor.Center), false)
+    content.CanBeFocused = false
+    content.UserData = "qm_manager_content"
+    sv.content = content
+    sv.width = math.max(1, math.floor(w * M.INSET))
+    local inner_h = math.max(1, math.floor(h * M.INSET))
+    local fixed = 2 + status_rows_n + 1 + #M.COMMANDS + 1 + 1
+    local line_h = math.max(1, math.min(ui.line_height(), math.floor(inner_h / (fixed + M.MIN_LOG))))
+    local log_n = math.max(0, math.floor(inner_h / line_h) - fixed)
+    local font = mono_font()
+    sv.title = block(row(sv, line_h, "qm_manager_title").RectTransform, 1.0, "qm_manager_title_text", font)
+    sv.rule = block(row(sv, line_h, "qm_manager_rule").RectTransform, 1.0, "qm_manager_rule_text", font)
+    sv.cells = {}
+    for r = 1, status_rows_n do
+        local rr = row(sv, line_h, "qm_manager_status:" .. r)
+        sv.cells[r] = {}
+        for c = 1, M.STATUS_COLUMNS do
+            sv.cells[r][c] = block(rr.RectTransform, 1 / M.STATUS_COLUMNS, "qm_manager_cell", font)
+        end
+    end
+    row(sv, line_h, "qm_manager_gap")
+    sv.cmd = {}
+    for i, cmd_key in ipairs(M.COMMANDS) do
+        local b = line_button(content.RectTransform, Point(sv.width, line_h), "qm_manager_cmd:" .. cmd_key,
+            function() pick(view, i) end)
+        local inner = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 1.0), b.RectTransform), true, GUI.Anchor.CenterLeft)
+        inner.Stretch = true
+        inner.CanBeFocused = false
+        sv.cmd[cmd_key] = { button = b, left = block(inner.RectTransform, M.COLUMNS.command, "qm_manager_cmd_text", font),
+            right = block(inner.RectTransform, M.COLUMNS.note, "qm_manager_cmd_note", font), }
+    end
+    row(sv, line_h, "qm_manager_gap")
+    sv.logs = {}
+    for i = 1, log_n do
+        sv.logs[i] = block(row(sv, line_h, "qm_manager_log:" .. i).RectTransform, 1.0, "qm_manager_log_text", font)
+    end
+    local prompt = row(sv, line_h, "qm_manager_prompt")
+    sv.prompt = block(prompt.RectTransform, M.PROMPT_COLUMNS.text, "qm_manager_prompt_text", font)
+    local yes = line_button(prompt.RectTransform, Vector2(M.PROMPT_COLUMNS.yes, 1.0), "qm_manager_yes", answer_yes)
+    local no = line_button(prompt.RectTransform, Vector2(M.PROMPT_COLUMNS.no, 1.0), "qm_manager_no", answer_no)
+    sv.yes = { block = yes.TextBlock, text = nil, color = nil, button = yes, }
+    sv.no = { block = no.TextBlock, text = nil, color = nil, button = no, }
+    pcall(function()
+        yes.TextBlock.Font = font
+        no.TextBlock.Font = font
+        yes.TextBlock.AutoScaleHorizontal = true
+        no.TextBlock.AutoScaleHorizontal = true
+    end)
+    sv.asking = nil
+    pcall(function() content.Recalculate() end)
+end
+
+local function render(view, sv)
+    local texts = get_texts()
+    local now = get_time()
+    local rows = status_rows()
+    lay_out(view, sv, #rows)
+    show(sv.title, texts.title, "GREEN")
+    show(sv.rule, string.rep("-", 48), "GREEN")
+    for r, cells in ipairs(sv.cells) do
+        for c, cell in ipairs(cells) do show(cell, rows[r][c] or "", "GREEN") end
+    end
+    for i, key in ipairs(M.COMMANDS) do
+        local ok, note = ready(key, view)
+        local entry = sv.cmd[key]
+        local color = ok and "GREEN" or "DIM"
+        show(entry.left, fill(texts.numbered, { n = i, command = texts.commands[key], }), color)
+        show(entry.right, note or "", color)
+    end
+    local n = #sv.logs
+    for i = 1, n do
+        local item = log[#log - n + i]
+        show(sv.logs[i], item ~= nil and ("> " .. item.text) or "", (item ~= nil and item.warn) and "WARN" or "GREEN")
+    end
+    local asking = question ~= nil
+    if sv.asking ~= asking then
+        sv.asking = asking
+        sv.yes.button.Visible = asking
+        sv.no.button.Visible = asking
+    end
+    if asking then
+        local cmd = command("expedition")
+        local name = status ~= nil and status.check_name or (cmd ~= nil and cmd.resource_id or "")
+        show(sv.prompt, fill(texts.question, { price = cmd ~= nil and number_text(cmd.price) or "?",
+            resource = string.upper(name), }), "GREEN")
+        show(sv.yes, texts.yes, "GREEN")
+        show(sv.no, texts.no, "GREEN")
+    else
+        local on = math.floor(now / M.BLINK_SECONDS) % 2 == 0
+        show(sv.prompt, on and "> _" or ">", "GREEN")
+    end
+    -- The keys are this tab's for ARM_SECONDS while this window shows it and nothing else wants them.
+    if frame_ok and is_live() and are_keys_free(now) then
+        armed_until, armed_view = now + M.ARM_SECONDS, view
+    end
+    return false
+end
+
+local function build_panel(view)
+    local panel = GUI.Frame(GUI.RectTransform(Vector2(1.0 - win.CATEGORY_COLUMN_WIDTH, 1.0), view.body.RectTransform),
+        nil)
+    panel.UserData = "qm_manager_panel"
+    panel.Visible = false
+    panel.IgnoreLayoutGroups = true
+    panel.CanBeFocused = false
+    local c = get_colors()
+    pcall(function()
+        panel.Color = c.BACKGROUND
+        panel.HoverColor = c.BACKGROUND
+    end)
+    return { panel = panel, content = nil, layout_key = nil, width = nil, cells = {}, cmd = {}, logs = {}, }
+end
+
+-- The tab (tablet.lua's tab contract) -----------------------------------------------------------------------------------
+
+function M.label()
+    return get_texts().tab
+end
+
+function M.unavailable()
+    return get_texts().unavailable
+end
+
+-- Hidden with OutpostManager off or away from the own outpost; greyed without a terminal attached at the outpost; else
+-- ok.
+function M.state(now)
+    frame_ok = false
+    if not manager_on() then return "hidden", "" end
+    local w = site.frame(now, "manager")
+    if not w.here then return "hidden", "" end
+    local texts = get_texts()
+    if not w.found.outpost then return "greyed", texts.missing_outpost end
+    frame_ok = true
+    return "ok", texts.tab_tip
+end
+
+-- Shown: the commands built (once a round), then the status read when due. Not shown (the tab left): the question is
+-- No, and the next show reads at once.
+function M.read(now, shown)
+    if not shown then
+        answer_no()
+        status_at = nil
+        return
+    end
+    ensure_built()
+    if status_at == nil or now - status_at >= M.STATUS_INTERVAL then
+        status_at = now
+        read_status()
+    end
+end
+
+function M.build(view)
+    ensure_built()
+    ensure_patch()
+    return build_panel(view)
+end
+
+function M.render(view, sv)
+    return render(view, sv)
+end
+
+-- Every frame: a key press in a tick the keys were this tab's (the same answer the hotbar patch got) is acted on; then
+-- the keys are no longer this tab's until a window showing it finds them free again (render). The question is No once
+-- the tab can no longer be used or is left.
+function M.tick(any_open)
+    local now = get_time()
+    local ours = hotbar_took or keys_ours(now)
+    local view = armed_view
+    hotbar_took = false
+    armed_until, armed_view = nil, nil
+    if ours and view ~= nil then take_keys(view) end
+    if question ~= nil and (not any_open or not frame_ok or question.view.tab ~= M.id) then answer_no() end
+end
+
+function M.on_open()
+    texts_cache = nil
+    status_at = nil
+end
+
+-- A window showing the tab put away or closed: its question is No.
+function M.on_close(view)
+    if question ~= nil and question.view == view then answer_no() end
+end
+
+-- Round end: the round's commands, status, question and log are forgotten, and the keys let go.
+function M.round_end()
+    question = nil
+    built, build_failed = nil, nil
+    status, status_at, sync_due = nil, nil, true
+    tech_name = nil
+    log = {}
+    armed_until, armed_view, hotbar_took = nil, nil, false
+end
+
+-- Escape, or the tab broken: the open question is No.
+function M.close_box()
+    if question ~= nil then
+        answer_no()
+        return true
+    end
+    return false
+end
+
+-- The tab's state for tests and the console.
+function M.get_state()
+    return { built = built, build_failed = build_failed, status = status, log = log, question = question,
+        armed_until = armed_until, keys = keys, }
+end
+
+-- qm: the Quartermaster table; addon: QuartermasterOutpost (its site, trade and manager loaded). Raises without the
+-- window's plug-in points (tablet.show_tab, tablet.close_view); else resets the tab, touching no game type.
+function M.install(quartermaster, addon)
+    qm, QO = quartermaster, addon
+    win = qm.tablet
+    if type(win.show_tab) ~= "function" or type(win.close_view) ~= "function" then
+        error("needs Quartermaster's tablet.show_tab and tablet.close_view (Quartermaster 0.3.0)", 0)
+    end
+    ui, shared = win.ui, qm.shared
+    site, rules, trade = QO.site, QO.manager, QO.trade
+    own_switch, switch_looked = nil, false
+    texts_cache = nil
+    frame_ok = false
+    built, build_failed, said_left_out = nil, nil, {}
+    api, status, status_at, sync_due = nil, nil, nil, true
+    said_unread, tech_name, warned = {}, nil, {}
+    log = {}
+    question = nil
+    armed_until, armed_view, keys_at, keys_free_now, hotbar_took = nil, nil, nil, false, false
+    keys, patched, statics, colors = nil, false, nil, nil
+    return true
+end
+
+return M

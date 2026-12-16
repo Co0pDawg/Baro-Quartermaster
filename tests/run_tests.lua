@@ -970,6 +970,12 @@ local function new_env(opts)
         })
     end
 
+    -- GUITextBlock.OverrideTextColor: the idle, hover, selected and disabled colours, not pressed or hover-selected.
+    local function override_text_color(tb)
+        return function(c)
+            tb.TextColor, tb.HoverTextColor, tb.SelectedTextColor, tb.DisabledTextColor = c, c, c, c
+        end
+    end
     GUI = {
         yScale = env.y_scale,
         Style = { SmallFont = stub_font, Font = stub_font, },
@@ -992,6 +998,7 @@ local function new_env(opts)
             tb.Font = font or stub_font
             tb.TextScale = 0.85
             tb.TextAlignment = align
+            tb.OverrideTextColor = override_text_color(tb)
             return tb
         end,
         Button = function(rt, text, align, style)
@@ -1001,7 +1008,9 @@ local function new_env(opts)
             btn.Style = style
             btn.OnClicked = nil
             -- GUIButton.TextBlock: its label (GUITextBlock.AutoScaleHorizontal scales the text down to fit).
-            btn.TextBlock = { AutoScaleHorizontal = false, }
+            -- Its hover colour starts black, as the game's button style has it.
+            btn.TextBlock = { AutoScaleHorizontal = false, HoverTextColor = { R = 0, G = 0, B = 0, A = 255, }, }
+            btn.TextBlock.OverrideTextColor = override_text_color(btn.TextBlock)
             return btn
         end,
     }

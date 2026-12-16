@@ -67,10 +67,13 @@
 -- text blocks, cut text, pickers, the footer, the yes/no box; its placeholder, note, apply_layout and append_layout keep
 -- their state on an owner table with the fields list (the panel's GUIListBox), placeholders ({}), note and layout),
 -- manifest, clock, ROWS_PER_FRAME, WALK_PER_FRAME, CATEGORY_COLUMN_WIDTH and ROW_ICON_SIZE; read them through this
--- module at call time. Outpost checks (in a campaign, docked at a friendly outpost with a store, a merchant in reach,
--- remote interactions) are in outpost.lua: a tab loads its own copy (dofile) and calls its install. A tab's master
--- switch is a bool setting in Config/Settings.xml whose DisplayCategory (Texts/English.xml) is "Features", so the mod
--- settings list it with the other master switches; its other settings go under "Quartermaster".
+-- module at call time. Two plug-in points act on a window a tab was given (its view): show_tab(view, id) shows the tab
+-- id in view, as a click on its button does (the Manifest, the Item Finder or a tab module; one that cannot be shown
+-- now leaves view where it was), and returns whether view now shows it; close_view(view) closes view, as its close
+-- button does (a fixed device's is deselected). Outpost checks (in a campaign, docked at a friendly outpost with a
+-- store, a merchant in reach, remote interactions) are in outpost.lua: a tab loads its own copy (dofile) and calls its
+-- install. A tab's master switch is a bool setting in Config/Settings.xml whose DisplayCategory (Texts/English.xml) is
+-- "Features", so the mod settings list it with the other master switches; its other settings go under "Quartermaster".
 --
 -- Places. The Manifest lists one place at a time, the same for every window: the submarine (M.PLACE_SUB, the count as
 -- above) or a place an add-on adds with M.add_place(place), where place has:
@@ -155,23 +158,26 @@ M.MESSAGE_COLOR = { 245, 105, 105, 255, }
 -- they end at 0.375 + 0.125 * 50 / 768 = 0.383 of a 768-pixel frame, whatever the resolution.
 M.FINDER_TABS_SIZE = { 0.56, 0.07, }
 M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
--- The Manifest's root (its share of the frame), and its header: the title, each tab and the close button, shares of the
--- header (three tabs fill it: 0.36 + 3 * 0.18 + 0.1 = 1; with a fourth it stretches by 1 / 1.18, each tab then 0.14
--- of the frame, 107 pixels at 1920x1080; with a fifth by 1 / 1.36, each tab 0.122 of the frame, 94 pixels; with a
--- sixth by 1 / 1.54, each tab 0.108 of the frame, 83 pixels; hidden tabs leave the row and the others stretch,
--- GUILayoutGroup.Recalculate, GUILayoutGroup.cs:124-196).
+-- The Manifest's root (its share of the frame), and its header: the title, the tabs and the close button, shares of
+-- the header. A tab's share is HEADER_TAB_WIDTH (FINDER_TAB_WIDTH on the finder's frame) times its label's weight: its
+-- width at the game's font plus a button's padding (ui.button_px), over the mean of all the tabs' (add_tab_buttons), so
+-- a long label gets the room a short one does not need and the row's sum is what equal tabs would take. Three tabs fill
+-- the header: 0.36 + 3 * 0.18 + 0.1 = 1; each tab more stretches it (hidden tabs leave the row and the others
+-- stretch, GUILayoutGroup.Recalculate, GUILayoutGroup.cs:124-196). With seven (Manifest, Item Finder, Sell, Buy and the
+-- add-on's Transfer, Trade and Manager) it stretches by 1 / 1.72: a tab of mean weight is 0.18 / 1.72 * 0.92 = 0.096 of
+-- the frame, 74 pixels at 1920x1080 (a 768-pixel frame); at about 8 pixels a capital and 10 pixels of padding each side
+-- the weights run from 44 (Buy) to 108 (Item Finder), mean 73, so Buy gets 45 pixels and Item Finder 110: every label
+-- whole. The window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
 M.ROOT_SIZE = { 0.92, 0.9, }
 M.HEADER_TITLE_WIDTH = 0.36
 M.HEADER_TAB_WIDTH = 0.18
 M.HEADER_CLOSE_WIDTH = 0.1
--- The finder row's tabs' shares and the gap between its buttons. Its close button's share is worked out from the tabs
--- shown (fit_finder_close), so that it is as wide as the Manifest's, and so in its place, however many tabs show: 0.153
--- with three (0.092 of the frame), 0.168 with four (0.078 of the frame; each tab then 0.25 / 1.208 * 0.56 = 0.116 of the
--- frame, 89 pixels at 1920x1080), 0.179 with five (Manifest, Item Finder, Sell, Buy and an add-on's Transfer: 0.068 of
--- the frame; each tab 0.25 / 1.479 * 0.56 = 0.095 of the frame, 73 pixels, so a label of up to about nine characters of
--- 8 pixels shows whole and a longer one is scaled down to fit, AutoScaleHorizontal), 0.186 with six (those and the
--- add-on's Trade: 0.060 of the frame; each tab 0.25 / 1.746 * 0.56 = 0.080 of the frame, 62 pixels, about seven
--- characters whole).
+-- The finder row's tabs' shares (of mean weight, as the header's) and the gap between its buttons. Its close button's
+-- share is worked out from the tabs shown (fit_finder_close), so that it is as wide as the Manifest's, and so in its
+-- place, however many tabs show (with tabs of mean weight: 0.153 with three, 0.092 of the frame; 0.168 with four, 0.078
+-- of the frame; 0.186 with six; 0.192 with seven). With seven a tab of mean weight is then 0.25 / 2.012 * 0.56 = 0.070
+-- of the frame, 53 pixels at 1920x1080, Item Finder 79 and Buy 32: each label scaled to about three quarters of its
+-- size to fit (AutoScaleHorizontal), as the row is only 0.56 of the frame (right of the finder's own mode buttons).
 M.FINDER_TAB_WIDTH = 0.25
 M.FINDER_TAB_SPACING = 0.01
 M.FINDER_CLOSE_WIDTH = 0.153
@@ -717,19 +723,28 @@ local function show_button(set, id, shown)
     pcall(function() button.Parent.Recalculate() end)
 end
 
--- The finder row's close button as wide as the Manifest's, so in its place, with n tabs shown in each row: the header's
--- close is HEADER_CLOSE_WIDTH / (title + n tabs + close) of the root; the finder row's c / (n tabs + c + n gaps) of the
--- row; c solves the two equal. Set only when n changes (set.close_for).
+-- The finder row's close button as wide as the Manifest's, so in its place, with n tabs shown in each row, s their
+-- weights' sum (set.weights, add_tab_buttons): the header's close is HEADER_CLOSE_WIDTH / (title + s * HEADER_TAB_WIDTH
+-- + close) of the root; the finder row's c / (s * FINDER_TAB_WIDTH + n gaps + c) of the row; c solves the two equal. Set
+-- only when the tabs shown change (set.close_for).
 local function fit_finder_close(set)
-    local n = 1 -- the Manifest's, always shown; then the others as show_button last set them
-    for _, shown in pairs(set.shown) do
-        if shown then n = n + 1 end
+    -- The Manifest's, always shown; then the others as show_button last set them.
+    local n, s = 1, set.weights[M.TAB_MANIFEST] or 1
+    local ids = { M.TAB_MANIFEST, }
+    for id, shown in pairs(set.shown) do
+        if shown then
+            n = n + 1
+            s = s + (set.weights[id] or 1)
+            ids[#ids + 1] = id
+        end
     end
-    if set.close == nil or set.close_for == n then return end
-    set.close_for = n
-    local header = M.HEADER_TITLE_WIDTH + n * M.HEADER_TAB_WIDTH + M.HEADER_CLOSE_WIDTH
+    table.sort(ids)
+    local key = table.concat(ids, "\1")
+    if set.close == nil or set.close_for == key then return end
+    set.close_for = key
+    local header = M.HEADER_TITLE_WIDTH + s * M.HEADER_TAB_WIDTH + M.HEADER_CLOSE_WIDTH
     local close_share = M.HEADER_CLOSE_WIDTH * M.ROOT_SIZE[1]
-    local c = close_share * n * (M.FINDER_TAB_WIDTH + M.FINDER_TAB_SPACING) / (M.FINDER_TABS_SIZE[1] * header - close_share)
+    local c = close_share * (s * M.FINDER_TAB_WIDTH + n * M.FINDER_TAB_SPACING) / (M.FINDER_TABS_SIZE[1] * header - close_share)
     set.close.RectTransform.RelativeSize = Vector2(c, 1.0)
     pcall(function() set.close.Parent.Recalculate() end)
 end
@@ -867,8 +882,10 @@ local function pick_tab(view, tab)
 end
 
 -- The tab buttons (style GUITabButton) in a horizontal layout group: Manifest, Item Finder, then each tab module's
--- (its label); on_pick(tab) handles a click. A label too long for its button is scaled down to fit, as the game's own
--- buttons do (GUITextBlock.AutoScaleHorizontal; CampaignMode.cs:386).
+-- (its label); on_pick(tab) handles a click. Each is width times its label's weight (the label's width at the game's
+-- font with a button's padding, ui.button_px, over the mean of all the labels'; buttons.weights). A label still too long
+-- for its button is scaled down to fit, as the game's own buttons do (GUITextBlock.AutoScaleHorizontal;
+-- CampaignMode.cs:386).
 local function add_tab_buttons(parent_rt, width, on_pick)
     local texts = get_texts()
     local specs = { { M.TAB_MANIFEST, texts.tab_manifest, }, { M.TAB_FINDER, texts.tab_finder, }, }
@@ -876,10 +893,17 @@ local function add_tab_buttons(parent_rt, width, on_pick)
         local label = tab_call(tab, "label")
         specs[#specs + 1] = { tab.id, type(label) == "string" and label or tab.id, }
     end
-    local buttons = { shown = {}, }
+    local buttons = { shown = {}, weights = {}, }
+    local total = 0
+    for _, spec in ipairs(specs) do
+        spec[3] = ui.button_px(spec[2])
+        total = total + spec[3]
+    end
     for _, spec in ipairs(specs) do
         local tab = spec[1]
-        local button = GUI.Button(GUI.RectTransform(Vector2(width, 1.0), parent_rt), make_raw_lstring(spec[2]),
+        local weight = total > 0 and spec[3] * #specs / total or 1
+        buttons.weights[tab] = weight
+        local button = GUI.Button(GUI.RectTransform(Vector2(width * weight, 1.0), parent_rt), make_raw_lstring(spec[2]),
             GUI.Alignment.Center, "GUITabButton")
         button.UserData = "qm_tab:" .. tab
         pcall(function() button.TextBlock.AutoScaleHorizontal = true end)
@@ -2390,6 +2414,22 @@ end
 -- Whether a tab module was turned off for this load (it threw).
 function M.is_tab_broken(id)
     return broken[id] ~= nil
+end
+
+-- The tab contract's plug-in points on a view (the comment block at the top of this file): show_tab(view, id) does what
+-- a click on the tab's button does and returns whether view now shows it (a tab that cannot be shown now leaves view
+-- where it was); close_view(view) does what its close button does.
+function M.show_tab(view, id)
+    if view == nil then return false end
+    if id == M.TAB_FINDER and (view.finder == nil or view.finder_state ~= "ok") then return view.tab == id end
+    local seen = view.tab_seen[id]
+    if tab_by_id[id] ~= nil and (broken[id] ~= nil or seen == nil or seen.state ~= "ok") then return view.tab == id end
+    pick_tab(view, id)
+    return view.tab == id
+end
+
+function M.close_view(view)
+    if view ~= nil then close_view(view) end
 end
 
 M.try = try
