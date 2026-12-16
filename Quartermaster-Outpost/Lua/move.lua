@@ -152,8 +152,9 @@ function M.running()
 end
 
 -- Starts a transfer. plan: { outpost (the Submarine), items = { { item, pid, q, from ("outpost" or "sub"), mark }, ... }
--- in the order they move, plain storage containers after the rest, holds = { outpost = { [pid] = { [container ID] =
--- true } }, sub = ... } (the containers each side's last read found holding each type) }. Refused (nil and why) in multiplayer or while one runs.
+-- in the order they move (plain storage containers after the rest), holds }. holds: the containers each side's last read
+-- found holding each type, { outpost = { [pid] = { [container ID] = true } }, sub = ... }. Refused (nil and why) in
+-- multiplayer or while one runs.
 function M.begin(plan)
     if Game ~= nil and Game.IsMultiplayer == true then return nil, "multiplayer" end
     if job ~= nil then return nil, "running" end
