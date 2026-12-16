@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quartermaster H&H - Outpost's texts: the terminal's name and description, the Transfer tab's and the outpost place's
+     texts (Lua/*.lua read them by tag, each with the same English text as its fallback), and the settings' texts
+     (LuaCs looks them up as <package name>.<setting>.<field>, the package name XML-encoded: a space is _x0020_ and & is
+     _x0026_). -->
+<infotexts language="English" nowhitespace="false" translatedname="English">
+  <entityname.quartermasterterminal>Quartermaster Terminal</entityname.quartermasterterminal>
+  <entitydescription.quartermasterterminal>A wall-mounted Quartermaster window: select it to see every item aboard, or at your own outpost the outpost's too. At your own outpost its Transfer tab moves items between the outpost's storage and the submarine's; that takes one terminal attached at the outpost and one aboard the submarine.</entitydescription.quartermasterterminal>
+  <qmoutpost.place>Outpost</qmoutpost.place>
+  <qmoutpost.tab>Transfer</qmoutpost.tab>
+  <qmoutpost.tabtip>Move items between the outpost and the submarine.</qmoutpost.tabtip>
+  <qmoutpost.missingoutpost>Attach a Quartermaster Terminal at the outpost to use this tab.</qmoutpost.missingoutpost>
+  <qmoutpost.missingsub>Attach a Quartermaster Terminal on the submarine to use this tab.</qmoutpost.missingsub>
+  <qmoutpost.missingboth>Attach a Quartermaster Terminal at the outpost and one on the submarine to use this tab.</qmoutpost.missingboth>
+  <qmoutpost.unavailable>The Transfer tab is off until the next load after an error. See the console (F3).</qmoutpost.unavailable>
+  <qmoutpost.sidetake>Take to sub</qmoutpost.sidetake>
+  <qmoutpost.sidesend>Send to outpost</qmoutpost.sidesend>
+  <qmoutpost.othertake>Sub: [count]</qmoutpost.othertake>
+  <qmoutpost.othersend>Outpost: [count]</qmoutpost.othersend>
+  <qmoutpost.all>All</qmoutpost.all>
+  <qmoutpost.none>None</qmoutpost.none>
+  <qmoutpost.cart>Take [take], send [send]</qmoutpost.cart>
+  <qmoutpost.suggest>Suggest</qmoutpost.suggest>
+  <qmoutpost.suggesttip>Leave the outpost what it needs, send it what it lacks, and take its surplus.</qmoutpost.suggesttip>
+  <qmoutpost.suggestworking>Reading the game's recipes...</qmoutpost.suggestworking>
+  <qmoutpost.suggestnone>Nothing to suggest.</qmoutpost.suggestnone>
+  <qmoutpost.showall>Show all</qmoutpost.showall>
+  <qmoutpost.showalltip>Show every line again.</qmoutpost.showalltip>
+  <qmoutpost.clear>Clear</qmoutpost.clear>
+  <qmoutpost.transfer>Transfer</qmoutpost.transfer>
+  <qmoutpost.singleplayer>Transfers work in single player only.</qmoutpost.singleplayer>
+  <qmoutpost.boxheader>Transfer</qmoutpost.boxheader>
+  <qmoutpost.boxtext>Take [take] items to the submarine and send [send] to the outpost?</qmoutpost.boxtext>
+  <qmoutpost.yes>Yes</qmoutpost.yes>
+  <qmoutpost.no>No</qmoutpost.no>
+  <qmoutpost.reading>Reading the outpost and the submarine...</qmoutpost.reading>
+  <qmoutpost.readfailed>Could not read the items. See the console (F3).</qmoutpost.readfailed>
+  <qmoutpost.empty>Nothing here can be moved.</qmoutpost.empty>
+  <qmoutpost.done>Taken: [taken], sent: [sent], no room: [noroom].</qmoutpost.done>
+  <qmoutpost.gone>Changed or gone: [gone].</qmoutpost.gone>
+  <qmoutpost.stoppedround>Transfer stopped: the round ended. Taken: [taken], sent: [sent].</qmoutpost.stoppedround>
+  <qmoutpost.stoppedundocked>Transfer stopped: the submarine undocked. Taken: [taken], sent: [sent].</qmoutpost.stoppedundocked>
+  <qmoutpost.stoppedfailed>Transfer stopped: an error, see the console (F3). Taken: [taken], sent: [sent].</qmoutpost.stoppedfailed>
+  <qmoutpost.stoppedreloaded>Transfer stopped: the mod was reloaded. Taken: [taken], sent: [sent].</qmoutpost.stoppedreloaded>
+  <qmoutpost.changed>The cart changed, so nothing was moved.</qmoutpost.changed>
+  <qmoutpost.reloaded>The mod was reloaded, so nothing was moved.</qmoutpost.reloaded>
+  <qmoutpost.running>A transfer is still under way.</qmoutpost.running>
+  <qmoutpost.split>[foryou] for you, [tosell] to sell</qmoutpost.split>
+  <qmoutpost.reasonforyou>for you</qmoutpost.reasonforyou>
+  <qmoutpost.reasontosell>to sell</qmoutpost.reasontosell>
+  <qmoutpost.reasonboth>for you, to sell</qmoutpost.reasonboth>
+  <qmoutpost.reasonfood>food</qmoutpost.reasonfood>
+  <qmoutpost.reasonfuel>fuel</qmoutpost.reasonfuel>
+  <qmoutpost.reasonammo>ammo</qmoutpost.reasonammo>
+  <qmoutpost.reasonguns>guns</qmoutpost.reasonguns>
+  <qmoutpost.reasonworkstations>workstations</qmoutpost.reasonworkstations>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayName>Outpost Transfer tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayName>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>At your own outpost, the Quartermaster window's Transfer tab moves items between the outpost and the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>Shows the Transfer tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost and one aboard the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayCategory>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.DisplayName>Outpost keeps</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.DisplayName>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.Description>How much the Transfer tab's Suggest leaves at, or sends to, your own outpost.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.Tooltip>Less is half the usual amounts, More double, rounded up; the minimums stay as they are.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.DisplayCategory>Quartermaster</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.DisplayCategory>
+</infotexts>

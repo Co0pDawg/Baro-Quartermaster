@@ -2,7 +2,7 @@
 -- Finder search (MiniMap.SearchItems) for the row's item type on a finder device, as the finder's autocomplete
 -- pick does (MiniMap.cs:335-341), so the device's map (and the "Where is my items" mod, which follows that
 -- search) shows where the copies are. Client-side only. Loaded by tablet.lua via dofile.
--- luacheck: read globals Quartermaster LuaUserData Character Color
+-- luacheck: read globals Quartermaster LuaUserData Character Color Submarine
 
 local shared = Quartermaster.shared
 local make_rich_string = shared.make_rich_string
@@ -40,8 +40,11 @@ local popup_ok = false
 -- Finder devices from the last complete scan: { item, comp (its MiniMap), id (item ID), tablet (a Quartermaster
 -- Tablet's finder) }.
 local devices = {}
--- "off" (no members), "none" (no usable device), "no_map" (usable devices, none whose map could be built), "ok".
+-- "off" (no members), "none" (no usable device), "elsewhere" (none usable, but one would be on the other place: the
+-- listed place's sub is of another type), "no_map" (usable devices, none whose map could be built), "ok".
 local status = "off"
+-- The listed place's sub (tablet.lua's places); nil: the main sub (Submarine.MainSub).
+local place_sub = nil
 -- The located row: { pid, comp, item, id (device item ID), tablet, char_id (who located it), unusable_since (when
 -- its device was first seen unable to search, nil while it can) }, or nil.
 local located = nil
@@ -70,8 +73,23 @@ end
 -- A device the search can run on for ctl, as the plugin also demands (on a sub, EnableItemFinder, HasPower,
 -- IsPortableItemAllowed), on ctl's sub or a same-team sub docked to it (Submarine.IsEntityFoundOnThisSub). A
 -- tablet's finder instead follows its own-sub rule alone (M.is_tablet_finder_allowed), wherever ctl stands: the
--- hotkey's window shows it from a docked outpost or the water too. EnableItemFinder is read from the item: a sub's
--- editor can change it per instance.
+-- hotkey's window shows it from a docked outpost or the water too. A fixed device's finder (dev.fixed: an add-on's
+-- terminal, counted as a tablet's) follows both rules: players see only the one where they are. EnableItemFinder is
+-- read from the item: a sub's editor can change it per instance.
+-- The Item Finder only shows the sub or outpost the device is on: a device counts only when its sub is of the listed
+-- place's sub's type (Submarine.Info.Type: the main sub's for the submarine, so a tablet held at the outpost does not
+-- search the outpost for a submarine row). The test is skipped when either type is unknown. Returns false (the device
+-- would work but shows the other place) as its second result for the "elsewhere" tooltip.
+local function on_place(item)
+    local want_sub = place_sub
+    if want_sub == nil then want_sub = Submarine ~= nil and Submarine.MainSub or nil end
+    local want_info = want_sub ~= nil and want_sub.Info or nil
+    local want = want_info ~= nil and want_info.Type or nil
+    local info = item.Submarine.Info
+    local have = info ~= nil and info.Type or nil
+    return want == nil or have == nil or tostring(want) == tostring(have)
+end
+
 local function is_usable(dev, ctl)
     local item = dev.item
     if item == nil or item.Removed == true or item.Submarine == nil then return false end
@@ -80,9 +98,12 @@ local function is_usable(dev, ctl)
     if comp.EnableItemFinder ~= true or comp.HasPower ~= true or comp.IsPortableItemAllowed ~= true then
         return false
     end
-    if dev.tablet then return true end
-    local ctl_sub = ctl.Submarine
-    return ctl_sub ~= nil and ctl_sub.IsEntityFoundOnThisSub(item, true) == true
+    if not dev.tablet or dev.fixed then
+        local ctl_sub = ctl.Submarine
+        if ctl_sub == nil or ctl_sub.IsEntityFoundOnThisSub(item, true) ~= true then return false end
+    end
+    if not on_place(item) then return false, true end
+    return true
 end
 
 -- Who holds a device, as its order: 1 ctl carries it, 2 nobody carries it (a status monitor, one in a cabinet or on
@@ -100,10 +121,13 @@ end
 -- is logged once and left out.
 local function candidates(ctl)
     local list = {}
+    local elsewhere = false
     local pos = ctl.WorldPosition
     for _, dev in ipairs(devices) do
         local entry = try("Locate.device", function()
-            if not is_usable(dev, ctl) then return nil end
+            local usable, other_place = is_usable(dev, ctl)
+            if other_place then elsewhere = true end
+            if not usable then return nil end
             local p = dev.item.WorldPosition
             local dx, dy = p.X - pos.X, p.Y - pos.Y
             return {
@@ -120,7 +144,7 @@ local function candidates(ctl)
         if a.framed ~= b.framed then return a.framed end
         return a.dist < b.dist
     end)
-    return list
+    return list, elsewhere
 end
 
 -- Works out status again from the devices; bumps the version when it changed.
@@ -132,7 +156,9 @@ local function recompute()
         status = "none"
         local ctl = controlled()
         if ctl ~= nil then
-            for _, c in ipairs(candidates(ctl)) do
+            local list, elsewhere = candidates(ctl)
+            if elsewhere then status = "elsewhere" end
+            for _, c in ipairs(list) do
                 if c.framed or not refresh_failed[c.dev.id] then
                     status = "ok"
                     break
@@ -244,6 +270,7 @@ end
 function M.install(try_fn)
     try = try_fn
     located = nil
+    place_sub = nil
     devices = {}
     refresh_failed = {}
     bump()
@@ -277,8 +304,19 @@ end
 -- Round end: the located row and the devices are forgotten (the next round's are new items).
 function M.reset()
     located = nil
+    place_sub = nil
     devices = {}
     refresh_failed = {}
+    recompute()
+    bump()
+end
+
+-- The place the window lists (tablet.lua): its sub, or nil for the main sub. A change drops the located row, its search
+-- cleared, and works out the status again.
+function M.set_place(sub)
+    if sub == place_sub then return end
+    place_sub = sub
+    if located ~= nil then drop_located(true) end
     recompute()
     bump()
 end
@@ -326,12 +364,12 @@ end
 
 -- How a row's button shows: "off" (no members), "located" (even when the crew has since picked up every copy, so it
 -- can still be cleared), "carried" (crew_only: the search skips character inventories), "none" (no usable device),
--- "no_map" (no device whose map could be built), or "ready".
+-- "elsewhere" (the devices show the other place: on_place), "no_map" (no device whose map could be built), or "ready".
 function M.row_state(pid, crew_only)
     if not available then return "off" end
     if located ~= nil and located.pid == pid then return "located" end
     if crew_only then return "carried" end
-    if status == "none" or status == "no_map" then return status end
+    if status == "none" or status == "no_map" or status == "elsewhere" then return status end
     return "ready"
 end
 
@@ -381,7 +419,7 @@ function M.click(pid, prefab, first)
                 end
                 if try("Locate.search", function() return search(dev.comp, prefab) end) == true then
                     located = { pid = pid, comp = dev.comp, item = dev.item, id = dev.id, tablet = dev.tablet == true,
-                        char_id = ctl.ID, }
+                        fixed = dev.fixed == true, char_id = ctl.ID, }
                     try("Locate.tab", function() show_finder_tab(dev.comp) end)
                 end
                 bump()
