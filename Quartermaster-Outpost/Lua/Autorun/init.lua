@@ -3,7 +3,9 @@
 -- Manifest can list the outpost (Submarine | Outpost) and a Transfer tab moves items between the outpost's storage and
 -- the submarine's, with a Suggest button that leaves the outpost what it needs and takes its surplus. Needs
 -- Quartermaster 0.3.0 or later (its plug-in points: the loaded signal, tablet.add_place, add_device, add_tab and the
--- Sell tab's marks), Lua For Barotrauma and the DLC. Client-side only; does nothing on a server.
+-- Sell tab's marks), Lua For Barotrauma and the DLC. Client-side only; does nothing on a server. At the own outpost,
+-- with a terminal attached there, a Trade tab arranges the outpost manager's trades (trade_tab.lua); it is installed on
+-- its own after the rest, so a failure there leaves the rest of the add-on working.
 --
 -- Loading works whichever of the two autoruns runs first (all mods share one Lua state and their autoruns run one after
 -- another): Quartermaster sets Quartermaster.loaded and calls the hook "Quartermaster.loaded" once it has loaded. Found
@@ -23,7 +25,7 @@ QO.Path = ...
 -- settings (Config/Settings.xml).
 local mod_info = select(2, ...)
 QO.Package = type(mod_info) == "table" and mod_info.Package or nil
-QO.VERSION = "0.1.0"
+QO.VERSION = "0.2.0"
 -- The Quartermaster version whose plug-in points the add-on needs.
 QO.NEEDS = "0.3.0"
 -- The terminal's identifier (Items/quartermasterterminal.xml).
@@ -128,6 +130,24 @@ function QO.check_old()
     if older(qm.VERSION, QO.NEEDS) then say_old(qm, nil) end
 end
 
+-- Installs the Trade tab (its rules and the tab) into qm, guarded on its own: a failure is said once and the tab is not
+-- added; the rest of the add-on stays. Returns whether it is added.
+function QO.install_trade(qm)
+    local ok, err = pcall(function()
+        QO.trade = dofile(QO.Path .. "/Lua/trade.lua")
+        QO.trade_tab = dofile(QO.Path .. "/Lua/trade_tab.lua")
+        QO.trade.install(qm)
+        QO.trade_tab.install(qm, QO)
+        qm.tablet.add_tab(QO.trade_tab)
+    end)
+    if not ok then
+        QO.trade_tab = nil
+        QO.log("the Trade tab is off: " .. tostring(err))
+        return false
+    end
+    return true
+end
+
 -- Installs the add-on into a loaded Quartermaster, once: its files, the outpost place, the terminal, the Transfer tab
 -- and the Sell tab's marks. Returns whether it is installed.
 function QO.install()
@@ -164,6 +184,7 @@ function QO.install()
         return false
     end
     QO.installed = true
+    QO.install_trade(qm)
     QO.log("loaded (v" .. QO.VERSION .. ").")
     return true
 end

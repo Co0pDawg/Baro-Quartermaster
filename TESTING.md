@@ -168,7 +168,7 @@ Setup: a campaign in single player, docked at an outpost whose stores sell Capta
 
 Setup: copy `Quartermaster-Outpost` into `LocalMods` beside `Quartermaster`, enable both (any order) with Lua For Barotrauma and the Home & Harbor DLC, and start or load a campaign with your own outpost. Use `enablecheats` and `spawnitem`.
 
-1. **Load:** the console shows `[Quartermaster H&H - Outpost] loaded (v0.1.0).` once, after Quartermaster's load line, whichever of the two is higher in the mod list; `cl_reloadlua` shows it once again with no `[LUA ERROR]`.
+1. **Load:** the console shows `[Quartermaster H&H - Outpost] loaded (v0.2.0).` once, after Quartermaster's load line, whichever of the two is higher in the mod list; `cl_reloadlua` shows it once again with no `[LUA ERROR]`.
 2. **Old Quartermaster:** with Quartermaster 0.2.x instead, the console says `needs Quartermaster 0.3.0 or later (found 0.2.x); the add-on is off.` once and nothing else changes.
 3. **Terminal:** the fabricator offers the Quartermaster Terminal (1 Terminal, 1 FPGA circuit, 2 electrical wire, electrical 30), and wire of two different colors works for the 2; it looks like a brass Terminal, its name and description show, it attaches to a wall, a wrench detaches it, it deconstructs into a Terminal, and no store sells it.
 4. **Terminal window:** select an attached terminal on your sub: the Quartermaster window opens; walking away or the close button closes it; selecting it again opens it.
@@ -191,6 +191,21 @@ Setup: copy `Quartermaster-Outpost` into `LocalMods` beside `Quartermaster`, ena
 21. **Settings:** **Outpost Transfer tab** off hides the tab; **Outpost keeps** Less/More halves/doubles what Suggest leaves; the setting names and tooltips show in Settings → Mods (Features and Quartermaster groups).
 22. **Leaving:** leave the outpost and come back next visit: the taken items stayed aboard, and the outpost kept what was sent (the DLC counts it again on leaving).
 23. **Console:** no `[LUA ERROR]` and no `tablet error` line during the above.
+
+### Trade tab
+
+Setup: your own outpost with a Quartermaster Terminal attached there, the sub docked. Note the outpost's Wealth and goods (the outpost management screen, or the manager's conversation) before each step.
+
+1. **Shown:** open the terminal's window at the outpost and click **Trade**: the top line shows the outpost's Wealth (as the management screen does, rounded down), each line's **Have:** shows the outpost's food, military supplies, essentials and ore (a number, not `?`), the eight lines show the game's own option texts with their icons and colours (as in the manager's Trade menu), and the console shows no red line and no `[Quartermaster H&H - Outpost]` line about the trades or the stock.
+2. **Away:** at another outpost, or with the terminal at the outpost detached, the Trade tab is hidden or greyed with `Attach a Quartermaster Terminal at the outpost to use this tab.`; with no terminal on the sub it still works.
+3. **Limits:** with Wealth W, **All** on Buy Food picks W divided by its price (at most 20); then **All** on another Buy line picks only what the rest of the Wealth pays for; **All** on a Sell line picks the good's amount divided by its shipment size.
+4. **Arrange:** pick 2 Buy Food and 1 Sell Food, click **Arrange**: the box reads `Arrange 2 buy shipments for 8 Wealth and 1 sell shipments?` (the price as the game's option text shows it); Escape closes it as No. Yes: within a second `Arranged 3 of 3 shipments.` (or the lines cut short and why), no mission popup per shipment, the map shows the new deliveries as the conversation's do, the Wealth and the food went down by the game's own amounts, and the cart is empty.
+5. **Cut short:** pick more Buy shipments than nearby outposts can sell (or Sell than they can buy): the message names the good with `no outpost nearby could sell more` (or `buy more`), and the other lines were still arranged.
+6. **The conversation still works:** talk to the outpost manager and arrange one trade through the conversation: it works as before, and the Trade tab's numbers follow at its next read.
+7. **Undock with the box open:** pick a few shipments, click **Arrange**, and undock while the yes/no box is open: the box closes, and nothing is arranged (should it still be up, **Yes** arranges nothing); the Wealth and the map are unchanged. A stop mid-job cannot be done by hand (20 shipments take a third of a second): undocking, round end, the setting turned off, multiplayer, an error and a reload mid-job are covered by the offline tests.
+8. **Multiplayer:** the tab shows its lines; **Arrange** is greyed with `Trades can be arranged here in single player only.`
+9. **Setting and tabs:** **Outpost Trade tab** off hides the tab; with the Buy tab on too (six tabs), every tab label in both rows is readable at 1280x720.
+10. **Console:** no `[LUA ERROR]` and no `tablet error` line during the above.
 
 ## Organize (storage cabinets)
 
