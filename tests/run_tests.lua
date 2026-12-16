@@ -8199,9 +8199,10 @@ end)
 
 -- Gives a tablet the item finder Items/quartermastertablet.xml now defines: a MiniMap after its ItemComponent,
 -- drawhudwhenequipped, with its own GuiFrame (env.new_minimap's hud), its map built. Done before the first scan,
--- since a prefab's components are read once (manifest.lua's prefab_cache). Returns the MiniMap.
-local function qm_finder_tablet(env, W, it)
-    local mm = env.new_minimap({ hud = true, framed = true, items = function() return W.sub_items end, })
+-- since a prefab's components are read once (manifest.lua's prefab_cache). items (optional): what its search walks,
+-- default the main sub's. Returns the MiniMap.
+local function qm_finder_tablet(env, W, it, items)
+    local mm = env.new_minimap({ hud = true, framed = true, items = items or function() return W.sub_items end, })
     mm.Item = it
     it._components[#it._components + 1] = mm
     return mm
@@ -22369,7 +22370,7 @@ outpost_tests()
 dofile(script_dir .. "/outpost_addon.lua")({
     run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, qm_world = qm_world,
     qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_view = qm_tablet_view,
-    qm_tablet_logs = qm_tablet_logs, QM_COMP = QM_COMP, QM_CAT = QM_CAT,
+    qm_tablet_logs = qm_tablet_logs, qm_finder_tablet = qm_finder_tablet, QM_COMP = QM_COMP, QM_CAT = QM_CAT,
     addon_dir = script_dir .. "/../Quartermaster-Outpost",
 })
 

@@ -302,6 +302,12 @@ return function(h)
         types.fuelrod.sub = side(4, 4)
         types.thoriumfuelrod.sub = side(0, 0)
         eq("ON5 the sub keeps 4 rods", as_text(suggest({ reactors = 2, types = types, })), "take  | send ")
+        -- 4 more in its reactor: the 4 in storage still stay; with 6 in storage, 2 may go.
+        types.fuelrod.sub = side(8, 4)
+        eq("ON5 rods in the reactor are not spares", as_text(suggest({ reactors = 2, types = types, })), "take  | send ")
+        types.fuelrod.sub = side(10, 6)
+        eq("ON5 two over the four spares", as_text(suggest({ reactors = 2, types = types, })),
+            "take  | send fuelrod q0 2 fuel")
     end)
 
     run_test("ON6 the military rows: one target per row, the outpost's own ids taken, the sub's keeps", function()
@@ -1275,5 +1281,62 @@ return function(h)
         check("OA10 a Locate button with the setting on", qm_find(sv.list.Content, "qm_locate") ~= nil
             or qm_find(sv.panel, "qm_locate") ~= nil)
         eq("OA10 the tab still works", Quartermaster.tablet.is_tab_broken("outpost_transfer"), false)
+    end)
+
+    run_test("OA11 a located outpost item stays located while its search can be looked at (the Item Finder tab, then no "
+        .. "window open), and is cleared back on the Manifest and at the next window", function()
+        local W = ox_station()
+        for _, o in ipairs({ W.main, W.outpost, }) do
+            function o.IsEntityFoundOnThisSub(entity) return entity.Submarine == o end
+        end
+        -- The captain ashore with a finder tablet in hand.
+        local mm = h.qm_finder_tablet(W.env, W, W.tablet, function() return W.outpost_items end)
+        W.captain.Submarine = W.outpost
+        relocate(W, W.tablet, W.outpost)
+        W.captain.WorldPosition, W.tablet.WorldPosition = { X = 0, Y = 0, }, { X = 0, Y = 0, }
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        local locate = Quartermaster.tablet.locate
+        local function frames(n)
+            for _ = 1, n do
+                W.env.advance(W.env.now + 0.1)
+                qm_frame(W.env)
+            end
+        end
+        local view, sv = ox_open(W)
+        local function click()
+            local entry = sv.entries["take\1oxygentank|0"]
+            eq("OA11 Locate ready", entry.locate.Enabled, true)
+            entry.locate.OnClicked()
+        end
+        click()
+        eq("OA11 the window shows the Item Finder", view.tab, Quartermaster.tablet.TAB_FINDER)
+        eq("OA11 searched", #mm.searches, 1)
+        frames(50)
+        eq("OA11 still located after 5 s", locate.located_pid(), "oxygentank")
+        check("OA11 its search still there", mm.searchedPrefab == W.P.oxygentank)
+        -- Back on the tab: still located, and the button clears it and finds the outpost's finder again at once.
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        qm_frame(W.env)
+        eq("OA11 back on the tab: located", locate.located_pid(), "oxygentank")
+        ox_settle(W)
+        sv.entries["take\1oxygentank|0"].locate.OnClicked()
+        eq("OA11 a second click clears it", locate.located_pid(), nil)
+        qm_frame(W.env)
+        click()
+        -- The Manifest lists the submarine: the search goes.
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        qm_frame(W.env)
+        eq("OA11 on the Manifest: cleared", locate.located_pid(), nil)
+        check("OA11 on the Manifest: its search too", mm.searchedPrefab == nil)
+        -- The window closed with an item located: kept, as the window's own, until a window opens.
+        ox_open(W)
+        click()
+        W.put_away(W.captain)
+        frames(5)
+        eq("OA11 no window open: still located", locate.located_pid(), "oxygentank")
+        W.captain._held = { W.tablet, }
+        frames(2)
+        eq("OA11 the next window: cleared", locate.located_pid(), nil)
+        eq("OA11 nothing logged", #h.qm_tablet_logs(W.env), 0)
     end)
 end

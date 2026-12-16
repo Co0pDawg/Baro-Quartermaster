@@ -427,7 +427,8 @@ function M.suggest(input)
             local cands = {}
             for _, pid in ipairs(list) do
                 local sub = side(pid, "sub")
-                total = total + (sub.all or 0)
+                -- Fuel: the spare rods only. One in a reactor (or part burnt) is not one the sub has left in storage.
+                total = total + (row == "fuel" and count_full(sub.full, false) or sub.all or 0)
                 local spare = math.min(count_full(sub.full, only_normal), (sub.all or 0) - keeps.each)
                 if spare > 0 then cands[#cands + 1] = { pid = pid, n = spare, units = rows[pid].rule.units or 1, } end
             end
