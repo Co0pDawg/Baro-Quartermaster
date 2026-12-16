@@ -6,7 +6,9 @@ Lets you choose which quality of an item to sell at an outpost store, adds a cra
 
 ## Get it
 
-Not on the Workshop yet. To install it from this repo, copy the `Quartermaster` folder into your Barotrauma `LocalMods` folder, then enable **Lua For Barotrauma** and **Quartermaster** in **Settings → Mods** (in multiplayer: on the server and on every player's game).
+Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3857024839), then enable **Lua For Barotrauma** and **Quartermaster** in **Settings → Mods** (in multiplayer: on the server and on every player's game).
+
+To install it from this repo instead, copy the `Quartermaster` folder into your Barotrauma `LocalMods` folder and enable the same two mods.
 
 Requirements:
 
