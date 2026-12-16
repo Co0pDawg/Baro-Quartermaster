@@ -19,7 +19,7 @@
       <RequiredSkill identifier="electrical" level="30" />
       <RequiredItem identifier="terminal" />
       <RequiredItem identifier="fpgacircuit" />
-      <RequiredItem identifier="wire" amount="2" />
+      <RequiredItem tag="electricalwire" description="fabricationdescription.anyelectricalwire" amount="2" />
     </Fabricate>
     <Sprite texture="Content/Items/Electricity/signalcomp.png" depth="0.8" sourcerect="0,368,144,128" origin="0.5,0.3" canflipx="false" />
     <Body width="120" height="75" density="20" />

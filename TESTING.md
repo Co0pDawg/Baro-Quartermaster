@@ -170,7 +170,7 @@ Setup: copy `Quartermaster-Outpost` into `LocalMods` beside `Quartermaster`, ena
 
 1. **Load:** the console shows `[Quartermaster H&H - Outpost] loaded (v0.1.0).` once, after Quartermaster's load line, whichever of the two is higher in the mod list; `cl_reloadlua` shows it once again with no `[LUA ERROR]`.
 2. **Old Quartermaster:** with Quartermaster 0.2.x instead, the console says `needs Quartermaster 0.3.0 or later (found 0.2.x); the add-on is off.` once and nothing else changes.
-3. **Terminal:** the fabricator offers the Quartermaster Terminal (1 Terminal, 1 FPGA circuit, 2 Wire, electrical 30); it looks like a brass Terminal, its name and description show, it attaches to a wall, a wrench detaches it, it deconstructs into a Terminal, and no store sells it.
+3. **Terminal:** the fabricator offers the Quartermaster Terminal (1 Terminal, 1 FPGA circuit, 2 electrical wire, electrical 30), and wire of two different colors works for the 2; it looks like a brass Terminal, its name and description show, it attaches to a wall, a wrench detaches it, it deconstructs into a Terminal, and no store sells it.
 4. **Terminal window:** select an attached terminal on your sub: the Quartermaster window opens; walking away or the close button closes it; selecting it again opens it.
 5. **Away:** at any other outpost or in a mission, no window has the Submarine | Outpost switch or a Transfer tab.
 6. **Own outpost, no terminal there:** detach the sub's terminal first, then dock at your own outpost: no switch; the Transfer tab is greyed with `Attach a Quartermaster Terminal at the outpost and one on the submarine to use this tab.` (or only the place still missing one).

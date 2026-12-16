@@ -2137,13 +2137,15 @@ return function(h)
         local fab_attrs, fab_body = xml:match("<Fabricate%s+([^>]-)>(.-)</Fabricate>")
         eq("OA21 made at the fabricator", fab_attrs and fab_attrs:match('suitablefabricators="([^"]+)"'), "fabricator")
         local items, skills = {}, {}
-        for id, rest in (fab_body or ""):gmatch('<RequiredItem%s+identifier="([^"]+)"([^>]-)/>') do
-            items[#items + 1] = id .. "x" .. (rest:match('amount="(%d+)"') or "1")
+        for kind, id, rest in (fab_body or ""):gmatch('<RequiredItem%s+(%l+)="([^"]+)"([^>]-)/>') do
+            items[#items + 1] = kind .. ":" .. id .. "x" .. (rest:match('amount="(%d+)"') or "1")
         end
         for id, level in (fab_body or ""):gmatch('<RequiredSkill%s+identifier="([^"]+)"%s+level="([^"]+)"') do
             skills[#skills + 1] = id .. "=" .. level
         end
-        eq("OA21 the recipe", table.concat(items, ","), "terminalx1,fpgacircuitx1,wirex2")
+        -- Wire by its tag, so any color works (the game's own recipes ask for it the same way).
+        eq("OA21 the recipe", table.concat(items, ","),
+            "identifier:terminalx1,identifier:fpgacircuitx1,tag:electricalwirex2")
         eq("OA21 the skill", table.concat(skills, ","), "electrical=30")
         eq("OA21 deconstructs into a terminal", xml:match("<Deconstruct[^>]*>%s*<Item%s+identifier=\"([^\"]+)\""),
             "terminal")
