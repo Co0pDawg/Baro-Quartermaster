@@ -1,6 +1,6 @@
 # Quartermaster
 
-Lets you choose which quality of an item to sell at an outpost store, adds a craftable tablet that lists everything aboard your sub, and adds buttons that tidy storage cabinets.
+Lets you choose which quality of an item to sell at an outpost store, adds a craftable tablet that lists everything aboard your sub and can sell and buy for it, and adds buttons that tidy storage cabinets.
 
 <!-- screenshot: docs/images/quartermaster.png (in-game, added later) -->
 
@@ -19,21 +19,22 @@ Requirements:
 
 Three features in one package:
 
-- **Sell by quality.** On the store's **Sell** and **Submarine** tabs, an item with copies of different qualities gets one line per quality under its row, with `[-]` and `[+]` to choose how many copies of each quality to sell. Selling removes exactly the copies you chose, and prices are the game's own. The owned text shows the quality split (for example `Owned: 7 (5 Normal, 2 Masterwork)`). Genetic material is split the same way, by taint instead of quality. The **Buy** tab is never changed.
-- **Quartermaster Tablet.** A handheld item you craft at the fabricator from 1 Handheld Itemfinder and 1 FPGA circuit (no store sells it, and it needs no battery). Its window has three tabs:
+- **Sell by quality.** On the store's **Sell** and **Submarine** tabs, an item with copies of different qualities gets one line per quality under its row, with `[-]` and `[+]` to choose how many copies of each quality to sell. Selling removes exactly the copies you chose, and prices are the game's own. The owned text shows the quality split (for example `Owned: 7 (5 Normal, 2 Masterwork)`). Genetic material is split the same way, by taint instead of quality. The store's **Buy** tab is never changed.
+- **Quartermaster Tablet.** A handheld item you craft at the fabricator from 1 Handheld Itemfinder and 1 FPGA circuit (no store sells it, and it needs no battery). Its window has four tabs, one of them off until you turn it on:
   - **Manifest:** a searchable list of the items aboard your sub and in your crew's inventories, split by quality and by condition (empty, low, partly used), with category icons, a line for each holder (crew member, container and room, or loose in a room) and a **Locate** button on each row.
   - **Item Finder:** the tablet's own item finder.
   - **Sell:** sells your sub's items to the stores of a docked outpost without opening the store, with a **Suggest** button that fills the cart with surplus crafting materials. It asks before it sells.
+  - **Buy** (off by default): buys from every store at a docked outpost without opening them, cheapest store first, delivered to your sub's cargo room at once in single player and with the next round in multiplayer. Its **Suggest** button fills the cart with the common crafting materials you are low on, within a share of your money. It asks before it buys.
 
   Hold the tablet to open its window, or press the **Manifest hotkey** (`F5` by default) to open it without holding one. By default the hotkey needs a tablet aboard your sub.
 - **Organize.** Two buttons on storage cabinets that have bottom slots for containers. **Organize** keeps one stack of each item in the cabinet, puts the extras in the containers in its bottom slots, and sorts it. The **sort order** button cycles the cabinet's sort order (name, category, quantity, quality, condition) and each cabinet remembers its own. Organize is built never to drop items: a move the game refuses is retried in another slot, and if anything would be left out, every moved item goes back.
 
-Each feature has its own switch in **Settings → Mods**, under Quartermaster. The full description of every feature is in [docs/features.md](docs/features.md).
+Each feature has its own switch in **Settings → Mods**, under Quartermaster; the ones that turn a whole feature off, such as **Selling**, are listed first, under **Features**. The full description of every feature is in [docs/features.md](docs/features.md).
 
 ## Testing status
 
 - The Lua logic has offline tests run under MoonSharp, the Lua engine LuaCs uses.
-- In game: the repo's changelog records that loading, the owned text split, the quality lines and selling the right copies have been seen working, and that the tablet and its category icons have been tried. The rest is not yet confirmed in game: the tablet's Item Finder tab and Locate, the hotkey, the Sell tab and Suggest, and Organize with its settings. The checklist is in [TESTING.md](TESTING.md).
+- In game: the repo's changelog records that loading, the owned text split, the quality lines and selling the right copies have been seen working, and that the tablet and its category icons have been tried; the Sell tab with Suggest has been tried in single player. The rest is not yet confirmed in game: quick selling, the tablet's Item Finder tab and Locate, the hotkey, the Buy tab, and Organize with its settings. The checklist is in [TESTING.md](TESTING.md).
 - Multiplayer is not yet confirmed.
 
 ## Compatibility and known limits

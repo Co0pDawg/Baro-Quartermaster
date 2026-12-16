@@ -8,8 +8,10 @@ local shared = SBQ.shared
 
 local M = {}
 
--- The switch for this whole feature (Config/Settings.xml): off, the store is vanilla.
+-- The switch for this whole feature (Config/Settings.xml): off, the store is vanilla. SellingEnabled, selling's master
+-- switch (the window's Sell tab's too), turns it off the same way.
 M.LINES_SETTING = "StoreQualityLines"
+M.SELLING_SETTING = "SellingEnabled"
 
 -- Constants ---------------------------------------------------------------------------------------
 
@@ -65,6 +67,7 @@ local StoreTab = nil
 local SellOrigin = nil
 local InteractionType = nil
 local lines_setting = nil -- the StoreQualityLines setting (ISettingBase<bool>), nil when not found (then on)
+local selling_setting = nil -- the SellingEnabled setting (ISettingBase<bool>), nil when not found (then on)
 local lines_were_on = true -- the switch as the store's callbacks last read it
 
 -- Helpers -----------------------------------------------------------------------------------------
@@ -1011,24 +1014,26 @@ local function schedule_window_refresh()
 end
 
 -- The StoreQualityLines switch ------------------------------------------------------------------------
--- Read live by every callback that shows quality lines or steers a sale: off, those do nothing, so the store is
--- vanilla. The callbacks that finish what an earlier sale started (SellItems After, SendCampaignState After) and the
--- multiplayer filter of copies this mod just sold run either way, so a sale begun while on is never paid twice. A
--- change applies when the store next calls one of them (it builds its sell lists, such as when it opens): turned
--- off, the lines are removed and the store rebuilds its lists; turned on, an open store rebuilds them.
+-- Read live by every callback that shows quality lines or steers a sale, with SellingEnabled: either off, those do
+-- nothing, so the store is vanilla. The callbacks that finish what an earlier sale started (SellItems After,
+-- SendCampaignState After) and the multiplayer filter of copies this mod just sold run either way, so a sale begun
+-- while on is never paid twice. A change applies when the store next calls one of them (it builds its sell lists, such
+-- as when it opens): turned off, the lines are removed and the store rebuilds its lists; turned on, an open store
+-- rebuilds them.
 
 local strip_quality_lines -- remove_stale_quality_lines, below
 
+-- A switch's value, read live: on when not found, or when it cannot be read (logged once).
+local function switch_value(setting, name)
+    if setting == nil then return true end
+    local ok, value = pcall(function() return setting.Value end)
+    if ok then return value ~= false end
+    log_error_once("reading " .. name, value)
+    return true
+end
+
 local function lines_enabled()
-    local on = true
-    if lines_setting ~= nil then
-        local ok, value = pcall(function() return lines_setting.Value end)
-        if ok then
-            on = value ~= false
-        else
-            log_error_once("reading " .. M.LINES_SETTING, value)
-        end
-    end
+    local on = switch_value(selling_setting, M.SELLING_SETTING) and switch_value(lines_setting, M.LINES_SETTING)
     if on ~= lines_were_on then
         lines_were_on = on
         if on then
@@ -1040,21 +1045,26 @@ local function lines_enabled()
     return on
 end
 
--- The setting, found once at install; one not found counts as on, said once (without LuaCs's mod settings the
+-- A switch's setting, found once at install; one not found counts as on, said once (without LuaCs's mod settings the
 -- tablet says so).
-local function find_lines_setting()
+local function find_switch(name)
     if ConfigService == nil or SettingBase == nil or SBQ.Package == nil then return nil end
     local ok, found, setting = pcall(function()
-        return ConfigService.TryGetConfig(SettingBase.Boolean, SBQ.Package, M.LINES_SETTING)
+        return ConfigService.TryGetConfig(SettingBase.Boolean, SBQ.Package, name)
     end)
     if ok and found == true and setting ~= nil then return setting end
     if not ok then
-        SBQ.log("reading the setting " .. M.LINES_SETTING .. " failed (" .. (tostring(found):match("^[^\r\n]*") or "")
+        SBQ.log("reading the setting " .. name .. " failed (" .. (tostring(found):match("^[^\r\n]*") or "")
             .. "); treated as on.")
         return nil
     end
-    SBQ.log("setting not found: " .. M.LINES_SETTING .. "; treated as on.")
+    SBQ.log("setting not found: " .. name .. "; treated as on.")
     return nil
+end
+
+-- The StoreQualityLines and SellingEnabled settings.
+local function find_lines_setting()
+    return find_switch(M.LINES_SETTING), find_switch(M.SELLING_SETTING)
 end
 
 -- Patch callbacks ---------------------------------------------------------------------------------
@@ -1874,7 +1884,7 @@ function M.install()
         if not ok then return fail(merr) end
     end
 
-    lines_setting = find_lines_setting()
+    lines_setting, selling_setting = find_lines_setting()
     lines_were_on = true
     active = true
 

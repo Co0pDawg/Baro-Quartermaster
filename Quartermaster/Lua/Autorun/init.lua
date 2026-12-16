@@ -1,7 +1,9 @@
--- Quartermaster: three features, each loaded on its own. The store: choose how many copies of each quality to sell at
--- an outpost store (character inventory tab and sell-from-sub tab). The Quartermaster Tablet: a window with the
--- manifest of the ship's items by quality and holder, an Item Finder tab and a Sell tab, opened by the held tablet or
--- a hotkey. Organize: buttons on storage cabinets that sort them. Client-side only; does nothing on server.
+-- Quartermaster: features as modules, each loaded on its own from the module list (Lua/modules.lua): the store's
+-- quality lines (choose how many copies of each quality to sell at an outpost store), the Quartermaster Tablet's
+-- window (the manifest of the ship's items by quality and holder, an Item Finder tab, opened by the held tablet or a
+-- hotkey) and its tab modules (Sell, Buy), and Organize (buttons on storage cabinets that sort them). Each but the
+-- window has a master switch in the mod settings (the window is opt-in by crafting the tablet, and HotkeyEnabled gates
+-- its hotkey: modules.lua). Client-side only; does nothing on server.
 --
 -- Lua/Autorun (STANDARDS.md): runs only while the mod is enabled. Safe to re-run on cl_reloadlua.
 
@@ -27,64 +29,63 @@ end
 SBQ.core = dofile(SBQ.Path .. "/Lua/core.lua")
 SBQ.shared = dofile(SBQ.Path .. "/Lua/shared.lua")
 
--- Each feature loads on its own: an error in one leaves the others working.
-local function load_feature(name)
-    local ok, feature = pcall(dofile, SBQ.Path .. "/Lua/" .. name .. ".lua")
+-- Each module loads on its own: an error in one, or a file that gives no module table, leaves the others working.
+local function load_module(name)
+    local ok, module = pcall(dofile, SBQ.Path .. "/Lua/" .. name .. ".lua")
     if not ok then
-        SBQ.log(name .. " disabled: " .. tostring(feature))
+        SBQ.log(name .. " disabled: " .. tostring(module))
         return nil
     end
-    return feature
-end
-
--- Store feature -------------------------------------------------------------------------------------
-
-SBQ.store = load_feature("store")
-local store_ok = false
-if SBQ.store ~= nil then
-    local ok_call, ok = pcall(SBQ.store.install)
-    if not ok_call then
-        SBQ.log("store disabled: " .. tostring(ok))
+    if type(module) ~= "table" then
+        SBQ.log(name .. " disabled: its file gave " .. type(module) .. ", not a module table.")
+        return nil
     end
-    -- store.install() rolls back all patches and logs one clear reason itself when it returns false (S4).
-    store_ok = ok_call and ok == true
+    return module
 end
 
-if store_ok then
-    -- B4: drop all per-quality choices between rounds.
-    Hook.Add("roundEnd", "Quartermaster.roundEnd", function()
-        SBQ.store.reset_round()
-    end)
-end
-
--- Quartermaster Tablet feature ------------------------------------------------------------------------
-
-SBQ.tablet = load_feature("tablet")
-local tablet_ok = false
-if SBQ.tablet ~= nil then
-    local ok_call, ok = pcall(SBQ.tablet.install)
+-- Loads and installs one entry of the list (modules.lua); returns whether it works. A file that fails to load or an
+-- install that throws is logged with its name; an install that returns false has said why itself.
+local function install_module(entry, parent)
+    local name = entry.name
+    local module = load_module(name)
+    SBQ[name] = module
+    if module == nil then return false end
+    local ok_call, ok = pcall(module.install, parent)
     if not ok_call then
-        SBQ.log("tablet disabled: " .. tostring(ok))
+        SBQ.log(name .. " disabled: " .. tostring(ok))
+        return false
     end
-    tablet_ok = ok_call and ok == true
+    if ok ~= true then return false end
+    local round_end = entry.round_end
+    if round_end ~= nil then
+        Hook.Add("roundEnd", round_end.hook, function()
+            SBQ[name][round_end.call]()
+        end)
+    end
+    return true
 end
 
--- Organize feature (storage cabinets' Organize and sort-order buttons) ---------------------------------
-
-SBQ.organize = load_feature("organize")
-local organize_ok = false
-if SBQ.organize ~= nil then
-    local ok_call, ok = pcall(SBQ.organize.install)
-    if not ok_call then
-        SBQ.log("organize disabled: " .. tostring(ok))
-    end
-    organize_ok = ok_call and ok == true
+local ok_list, modules = pcall(dofile, SBQ.Path .. "/Lua/modules.lua")
+if not ok_list or type(modules) ~= "table" then
+    SBQ.log("nothing loaded (v" .. SBQ.VERSION .. "): the module list could not be read: " .. tostring(modules))
+    return
 end
 
--- One load line: plain with every feature, else naming the ones that loaded and the ones disabled (each logged why).
-local loaded, disabled = {}, {}
-for _, f in ipairs({ { "store", store_ok, }, { "tablet", tablet_ok, }, { "organize", organize_ok, }, }) do
-    if f[2] then loaded[#loaded + 1] = f[1] else disabled[#disabled + 1] = f[1] end
+-- One load line: plain with every module, else naming the ones that loaded and the ones disabled (each logged why). A
+-- module plugged into another (parent) is named only when it is disabled itself; one whose parent did not load is
+-- skipped and not named (its parent is).
+local works, loaded, disabled = {}, {}, {}
+for _, entry in ipairs(modules) do
+    local parent_name = entry.parent
+    if parent_name == nil or works[parent_name] then
+        local ok = install_module(entry, parent_name ~= nil and SBQ[parent_name] or nil)
+        works[entry.name] = ok
+        if not ok then
+            disabled[#disabled + 1] = entry.name
+        elseif parent_name == nil then
+            loaded[#loaded + 1] = entry.name
+        end
+    end
 end
 if #disabled == 0 then
     SBQ.log("loaded (v" .. SBQ.VERSION .. ").")
