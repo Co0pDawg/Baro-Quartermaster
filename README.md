@@ -35,7 +35,7 @@ Each feature has its own switch in **Settings → Mods**, under Quartermaster; t
 
 ## Add-on: Quartermaster H&H - Outpost
 
-A separate package in this repo (`Quartermaster-Outpost`, version 0.1.0) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.3.0 or later, Lua For Barotrauma and the DLC; copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, or without the add-on, the window is unchanged.
+A separate package in this repo (`Quartermaster-Outpost`, version 0.2.0) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.3.0 or later, Lua For Barotrauma and the DLC; copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, or without the add-on, the window is unchanged.
 
 - **Quartermaster Terminal.** A wall-mounted window made at the fabricator from 1 Terminal, 1 FPGA circuit and 2 electrical wire of any color (electrical 30; no store sells it, it needs no power, a wrench detaches it, it deconstructs into a Terminal). Select it to open the Quartermaster window. The add-on needs one attached at your outpost and one on your submarine.
 - **Submarine | Outpost.** With a terminal attached at your own outpost and your sub docked there, any Quartermaster window (tablet, hotkey or terminal) gets a switch by the Manifest's search box that lists the outpost's items.
@@ -62,6 +62,8 @@ A separate package in this repo (`Quartermaster-Outpost`, version 0.1.0) for the
 The sub keeps when sending: food 2 per crew member, 4 spare fuel rods (rods in a reactor don't count), 12 turret ammo (4 of each type), 120 hand ammo (24 of each), one gun per crew member plus 2 (only normal-quality guns are sent), each material's keep level, 4 of each other raw plant, no ores; medicine, tanks, small goods and creature products are never sent.
 
 A container picked by hand (a crate, a toolbox) moves with what is in it and counts as one item; what is in it loses any sell mark.
+
+- **Trade tab** (setting **Outpost Trade tab**, on). At your own outpost, with a terminal attached there (none is needed aboard), it arranges several of the outpost manager's trades with the neighbouring outposts in one go, instead of one conversation per shipment. The top line shows the outpost's Wealth and what the cart costs; then **Buy** and **Sell**, four goods each (food, military supplies, essentials, ore and minerals), each line the game's own option text with its price, **Have:** how much of that good the outpost holds, and a picker. Buy lines share the outpost's Wealth; a Sell line can take what the outpost holds over the shipment size; each line at most 20. **Arrange** asks first, then runs the game's own trade step once per shipment, one a frame, Buy lines first: a line ends early when no outpost nearby could sell or buy more, or when the Wealth or the stock ran out, and the others go on. One message says at the end how many of the shipments were arranged and which lines were cut short and why. The prices, the shipment sizes, the 3-step range for partners and the partners' own rules are the game's own, read from its conversation, so a game update or another mod that changes them changes the tab too. The shipments still travel by submarine as the game's do, and can be lost on the way. Single player only: in multiplayer the lines show and **Arrange** is greyed.
 
 ## Testing status
 

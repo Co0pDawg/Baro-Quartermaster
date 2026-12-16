@@ -22538,6 +22538,12 @@ dofile(script_dir .. "/outpost_addon.lua")({
     qm_count_logs = qm_count_logs, sg_prefab = sg_prefab, addon_dir = script_dir .. "/../Quartermaster-Outpost",
     mod_dir = mod_dir,
 })
+-- The add-on's Trade tab (tests/outpost_trade.lua), given the same harness.
+dofile(script_dir .. "/outpost_trade.lua")({
+    run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, qm_world = qm_world,
+    qm_frame = qm_frame, qm_find = qm_find, qm_tablet_view = qm_tablet_view, qm_tablet_logs = qm_tablet_logs,
+    QM_CAT = QM_CAT, addon_dir = script_dir .. "/../Quartermaster-Outpost",
+})
 
 -- Summary -----------------------------------------------------------------------------------------
 

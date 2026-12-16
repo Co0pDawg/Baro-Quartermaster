@@ -848,7 +848,7 @@ return function(h)
         -- After Quartermaster: installed at once.
         local W = ox_world()
         eq("OA1 after: installed", QuartermasterOutpost.installed, true)
-        eq("OA1 after: the load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.1.0)."), 1)
+        eq("OA1 after: the load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.2.0)."), 1)
         eq("OA1 after: the place added", Quartermaster.tablet.place ~= nil, true)
         eq("OA1 after: the terminal a finder device", Quartermaster.tablet.manifest.FINDER_IDS.quartermasterterminal, true)
         W = ox_world({ order = "none", })

@@ -126,3 +126,20 @@ files["tests/outpost_addon.lua"] = {
     globals = { "Quartermaster", "QuartermasterOutpost", "Game", "ConfigService", "Character", "Submarine", },
     read_globals = luacs_globals,
 }
+
+-- The Trade tab's tests set the same tables, and change the stub world's Game, Submarine, ConfigService and LuaUserData
+-- per world (wrapping LuaUserData's RegisterType and MakeFieldAccessible): those are writable there, the other engine
+-- globals read-only (a name in read_globals stays read-only even when listed in globals).
+local trade_test_writes = { "Quartermaster", "QuartermasterOutpost", "Game", "ConfigService", "LuaUserData", "Submarine", }
+local trade_test_reads = {}
+for _, name in ipairs(luacs_globals) do
+    local written = false
+    for _, w in ipairs(trade_test_writes) do
+        if w == name then written = true end
+    end
+    if not written then trade_test_reads[#trade_test_reads + 1] = name end
+end
+files["tests/outpost_trade.lua"] = {
+    globals = trade_test_writes,
+    read_globals = trade_test_reads,
+}

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Quartermaster H&H - Outpost's texts: the terminal's name and description, the Transfer tab's and the outpost place's
-     texts (Lua/*.lua read them by tag, each with the same English text as its fallback), and the settings' texts
+     texts (qmoutpost.*), the Trade tab's (qmtrade.*; Lua/*.lua read them by tag, each with the same English text as its
+     fallback), and the settings' texts
      (LuaCs looks them up as <package name>.<setting>.<field>, the package name XML-encoded: a space is _x0020_ and & is
      _x0026_). -->
 <infotexts language="English" nowhitespace="false" translatedname="English">
@@ -54,6 +55,42 @@
   <qmoutpost.reasonammo>ammo</qmoutpost.reasonammo>
   <qmoutpost.reasonguns>guns</qmoutpost.reasonguns>
   <qmoutpost.reasonworkstations>workstations</qmoutpost.reasonworkstations>
+  <qmtrade.tab>Trade</qmtrade.tab>
+  <qmtrade.tabtip>Arrange the outpost manager's trades with the neighbouring outposts.</qmtrade.tabtip>
+  <qmtrade.notrades>The game's trades could not be read. See the console (F3).</qmtrade.notrades>
+  <qmtrade.unavailable>The Trade tab is off until the next load after an error. See the console (F3).</qmtrade.unavailable>
+  <qmtrade.wealth>Outpost Wealth: [wealth]. The cart costs [cost].</qmtrade.wealth>
+  <qmtrade.buy>Buy</qmtrade.buy>
+  <qmtrade.sell>Sell</qmtrade.sell>
+  <qmtrade.have>Have: [count]</qmtrade.have>
+  <qmtrade.all>All</qmtrade.all>
+  <qmtrade.none>None</qmtrade.none>
+  <qmtrade.cart>Buy [buy] shipments for [wealth] Wealth, sell [sell]</qmtrade.cart>
+  <qmtrade.clear>Clear</qmtrade.clear>
+  <qmtrade.arrange>Arrange</qmtrade.arrange>
+  <qmtrade.singleplayer>Trades can be arranged here in single player only.</qmtrade.singleplayer>
+  <qmtrade.reading>Reading the game's trades...</qmtrade.reading>
+  <qmtrade.boxheader>Arrange trades</qmtrade.boxheader>
+  <qmtrade.boxtext>Arrange [buy] buy shipments for [wealth] Wealth and [sell] sell shipments?</qmtrade.boxtext>
+  <qmtrade.yes>Yes</qmtrade.yes>
+  <qmtrade.no>No</qmtrade.no>
+  <qmtrade.changed>The cart changed, so nothing was arranged.</qmtrade.changed>
+  <qmtrade.reloaded>The mod was reloaded, so nothing was arranged.</qmtrade.reloaded>
+  <qmtrade.done>Arranged [made] of [asked] shipments.</qmtrade.done>
+  <qmtrade.stoppedround>Trading stopped: the round ended. Arranged [made] of [asked] shipments.</qmtrade.stoppedround>
+  <qmtrade.stoppedundocked>Trading stopped: the submarine left the outpost. Arranged [made] of [asked] shipments.</qmtrade.stoppedundocked>
+  <qmtrade.stoppedreloaded>Trading stopped: the mod was reloaded. Arranged [made] of [asked] shipments.</qmtrade.stoppedreloaded>
+  <qmtrade.stoppedmultiplayer>Trading stopped: single player only. Arranged [made] of [asked] shipments.</qmtrade.stoppedmultiplayer>
+  <qmtrade.stoppedfailed>Trading stopped: an error, see the console (F3). Arranged [made] of [asked] shipments.</qmtrade.stoppedfailed>
+  <qmtrade.cut>[good]: [why].</qmtrade.cut>
+  <qmtrade.noseller>no outpost nearby could sell more</qmtrade.noseller>
+  <qmtrade.nobuyer>no outpost nearby could buy more</qmtrade.nobuyer>
+  <qmtrade.nowealth>not enough Wealth</qmtrade.nowealth>
+  <qmtrade.nostock>not enough in stock</qmtrade.nostock>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayName>Outpost Trade tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayName>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>At your own outpost, the Quartermaster window's Trade tab arranges several of the outpost manager's trades with the neighbouring outposts at once.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>Shows the Trade tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost. Prices and partners are the game's own; single player only.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayCategory>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayName>Outpost Transfer tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayName>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>At your own outpost, the Quartermaster window's Transfer tab moves items between the outpost and the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>Shows the Transfer tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost and one aboard the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>
