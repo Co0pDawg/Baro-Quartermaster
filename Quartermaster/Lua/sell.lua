@@ -303,10 +303,23 @@ end
 
 -- A read of what the game would sell from the sub (CargoManager.GetSellableItemsFromSub, CargoManager.cs:716-742;
 -- nothing else is ever offered), spread over frames by read_step. ctx: status's; describe(item, pid): the item type's
--- { name, icon, categories } for the list, read once per type.
-function M.new_read(ctx, describe)
-    return { ctx = ctx, describe = describe, phase = "list", items = nil, next = 1, groups = {}, n_groups = 0,
-        by_pid = {}, skipped = 0, pairs = nil, prices = {}, stores = {}, list_time = nil, count = 0, }
+-- { name, icon, categories } for the list, read once per type. mark (optional): a tag's Identifier (M.identifier);
+-- with it each item read is asked Item.HasTag(mark) once, and each group counts its marked copies per variant.
+function M.new_read(ctx, describe, mark)
+    return { ctx = ctx, describe = describe, mark = mark, phase = "list", items = nil, next = 1, groups = {},
+        n_groups = 0, by_pid = {}, skipped = 0, pairs = nil, prices = {}, stores = {}, list_time = nil, count = 0, }
+end
+
+-- A tag's Identifier, built once by its constructor (Identifier(string), reached as the type's __new, as PurchasedItem's
+-- is), so a HasTag call takes it as it is (Item.HasTag(Identifier), Item.cs:5288; its other overload takes a list).
+-- Raises when the type cannot be reached.
+function M.identifier(text)
+    LuaUserData.RegisterType("Barotrauma.Identifier")
+    local static = LuaUserData.CreateStatic("Barotrauma.Identifier")
+    if static == nil then error("the Identifier type was not found", 0) end
+    local id = static.__new(text)
+    if id == nil then error("no Identifier was built", 0) end
+    return id
 end
 
 local function add_record(read, item, pid, variant, label)
@@ -323,6 +336,26 @@ local function add_record(read, item, pid, variant, label)
     group.count_by_variant[variant] = (group.count_by_variant[variant] or 0) + 1
     if label ~= nil then group.labels[variant] = label end
     group.total = group.total + 1
+    return group
+end
+
+-- A marked copy (read.mark): counted in its group's marked ({ [variant] = n }) and marked_total. A HasTag that throws
+-- is logged once and the copy counts as not marked.
+local function read_mark(read, group, item, variant)
+    local ok, has = pcall(item.HasTag, read.mark)
+    if not ok then
+        try("Sell.mark", function() error(has, 0) end)
+        return
+    end
+    if has ~= true then return end
+    local marked = group.marked
+    if marked == nil then
+        marked = {}
+        group.marked = marked
+        group.marked_total = 0
+    end
+    marked[variant] = (marked[variant] or 0) + 1
+    group.marked_total = group.marked_total + 1
 end
 
 -- One item of a read: its type and variant (store.item_variant, the store's lines' split) counted, or the item skipped
@@ -334,7 +367,8 @@ local function read_item(read, store, item)
         read.skipped = read.skipped + 1
         try("Sell.record", function() error(pid, 0) end)
     elseif pid ~= nil then
-        add_record(read, item, pid, variant, label)
+        local group = add_record(read, item, pid, variant, label)
+        if read.mark ~= nil then read_mark(read, group, item, variant) end
     end
 end
 
@@ -344,9 +378,10 @@ end
 -- A frame reads at most items_budget items (ITEMS_PER_FRAME) or prices_budget prices (PRICES_PER_FRAME), and stops
 -- once M.clock reaches deadline (nil: no time limit), after one item or price at least.
 -- Returns true once read.result is set ({ groups (by name, each with variants in pick order: { key, variant, label,
--- count }), by_pid, lines = { [key] = line }, order (every line in list order), stores (array of { id, info, name,
--- balance }), prices = { [pid] = { [store id] = price } }, skipped }). An item that throws is skipped and counted;
--- anything else that throws raises.
+-- count, marked (with a mark: the marked copies, nil when none) }, and with a mark marked and marked_total when any),
+-- by_pid, lines = { [key] = line }, order (every line in list order), stores (array of { id, info, name, balance }),
+-- prices = { [pid] = { [store id] = price } }, skipped }). An item that throws is skipped and counted; anything else
+-- that throws raises.
 function M.read_step(read, items_budget, prices_budget, deadline)
     local store = SBQ.store
     local clock = M.clock
@@ -440,7 +475,8 @@ function M.read_step(read, items_budget, prices_budget, deadline)
         group.variants = {}
         for k, v in ipairs(core.sorted_qualities(group.count_by_variant)) do
             local line = { key = M.line_key(group.pid, v), pid = group.pid, variant = v, label = group.labels[v],
-                count = group.count_by_variant[v], group = group, }
+                count = group.count_by_variant[v], group = group,
+                marked = group.marked ~= nil and group.marked[v] or nil, }
             group.variants[k] = line
             lines[line.key] = line
             n_order = n_order + 1

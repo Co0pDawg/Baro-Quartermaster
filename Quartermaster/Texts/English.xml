@@ -22,6 +22,8 @@
   <quartermaster.locatenomap>Open a status monitor or hold an item finder once.</quartermaster.locatenomap>
   <quartermaster.locatecarried>The Item Finder cannot show items the crew carries.</quartermaster.locatecarried>
   <quartermaster.locateoff>Locating is not available. See the console (F3).</quartermaster.locateoff>
+  <quartermaster.locateelsewhere>The Item Finder only shows the place the tablet is in.</quartermaster.locateelsewhere>
+  <quartermaster.placesub>Submarine</quartermaster.placesub>
   <quartermaster.tabmanifest>Manifest</quartermaster.tabmanifest>
   <quartermaster.tabfinder>Item Finder</quartermaster.tabfinder>
   <quartermaster.findertab>Show this tablet's Item Finder.</quartermaster.findertab>
@@ -74,6 +76,7 @@
   <quartermaster.sellsuggesttip>Used in [count] recipes; suggested keep [keep].</quartermaster.sellsuggesttip>
   <quartermaster.sellsuggesttipone>Used in 1 recipe; suggested keep [keep].</quartermaster.sellsuggesttipone>
   <quartermaster.sellsuggesttipaboard>[count] aboard.</quartermaster.sellsuggesttipaboard>
+  <quartermaster.sellmarkedtip>[count] marked for sale.</quartermaster.sellmarkedtip>
   <quartermaster.tabbuy>Buy</quartermaster.tabbuy>
   <quartermaster.buytab>Buy from this outpost's stores; the goods go where the settings say.</quartermaster.buytab>
   <quartermaster.buyunavailable>Buying from the window is not available. See the console (F3).</quartermaster.buyunavailable>

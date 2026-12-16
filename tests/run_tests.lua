@@ -423,6 +423,13 @@ local function new_env(opts)
                 return kind == InteractionType.Store and env.interaction_available
             end,
         },
+        -- Identifier(string) (Identifier.cs), its constructor as __new: env.identifiers_made counts the ones built.
+        ["Barotrauma.Identifier"] = {
+            __new = function(value)
+                env.identifiers_made = (env.identifiers_made or 0) + 1
+                return { _clr_type = "Barotrauma.Identifier", Value = value, }
+            end,
+        },
     }
 
     -- Type metadata for HasMember / IsTargetType
@@ -495,6 +502,7 @@ local function new_env(opts)
         ["Barotrauma.FabricationRecipe+RequiredItemByIdentifier"] = {},
         ["Barotrauma.FabricationRecipe+RequiredItemByTag"] = {},
         ["Barotrauma.MultiPlayerCampaign"] = {},
+        ["Barotrauma.Identifier"] = {},
         ["Barotrauma.Networking.GameClient"] = {},
         ["Barotrauma.Networking.ServerSettings"] = {},
         -- MiniMap's private members the Locate buttons reach (MiniMap.cs:58-106, 168, 514, 971).
@@ -554,6 +562,12 @@ local function new_env(opts)
             end
             env.hooks[event_name] = env.hooks[event_name] or {}
             env.hooks[event_name][hook_name] = fn
+        end,
+        -- Hook.Call(name, ...): runs every function added under name (env.hook_calls counts the calls by name).
+        Call = function(event_name, ...)
+            env.hook_calls = env.hook_calls or {}
+            env.hook_calls[event_name] = (env.hook_calls[event_name] or 0) + 1
+            for _, fn in pairs(env.hooks[event_name] or {}) do fn(...) end
         end,
         -- The four LuaPatcherService.Patch overloads (LuaPatcherService.cs:857-879). A patch without an
         -- identifier gets a new GUID, and the same identifier on the same method replaces the old one.
@@ -2416,7 +2430,7 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
         "Quartermaster.organize.roundEnd,Quartermaster.tablet.roundEnd")
     eq("one clear log line, then the tablet-only load line", #env.logs, 2)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
-    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.2.0): tablet, organize; disabled: store.")
+    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.3.0): tablet, organize; disabled: store.")
 end)
 
 run_test("S4: missing StoreInfo.Identifier rolls back cleanly to pure vanilla", function()
@@ -6322,7 +6336,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store.lua fails: logged", qm_count_logs(env, "store disabled", "simulated error loading store.lua"), 1)
     eq("QM30 store.lua fails: no store", Quartermaster.store, nil)
     eq("QM30 store.lua fails: no store patch", env.count_patches(), 0)
-    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0): tablet, organize; disabled: store.")
+    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0): tablet, organize; disabled: store.")
     local W = qm_world(env)
     qm_think(env)
     eq("QM30 store.lua fails: the tablet works",
@@ -6336,7 +6350,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 tablet.lua fails: logged", qm_count_logs(env, "tablet disabled", "simulated error loading tablet.lua"), 1)
     eq("QM30 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
     eq("QM30 tablet.lua fails: no tablet think hook", env.hooks.think["Quartermaster.tablet"], nil)
-    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0): store, organize; disabled: tablet.")
+    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0): store, organize; disabled: tablet.")
 
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6350,11 +6364,11 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store install throws: no store roundEnd hook", env.hooks.roundEnd["Quartermaster.roundEnd"], nil)
     eq("QM30 store install throws: the tablet on", Quartermaster.tablet.is_active(), true)
     eq("QM30 store install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): tablet, organize; disabled: store.")
+        "[Quartermaster] loaded (v0.3.0): tablet, organize; disabled: store.")
 
     env = new_env({ multiplayer = false, })
     env.load_mod()
-    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0).")
+    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0).")
 
     -- Organize's file fails to load, or its install throws (finding 28): logged, the others work, the line names it.
     env = new_env({ multiplayer = false, })
@@ -6368,7 +6382,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize.lua fails: the store and the tablet on", tostring(Quartermaster.store.is_active()) .. "/"
         .. tostring(Quartermaster.tablet.is_active()), "true/true")
     eq("QM30 organize.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.3.0): store, tablet; disabled: organize.")
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
         local feature = real_dofile(path)
@@ -6380,7 +6394,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize install throws: logged", qm_count_logs(env, "organize disabled",
         "simulated organize install failure"), 1)
     eq("QM30 organize install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.3.0): store, tablet; disabled: organize.")
     -- Only organize loads: still a load line.
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6388,7 +6402,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
         return real_dofile(path)
     end)
     eq("QM30 organize only: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): organize; disabled: store, tablet.")
+        "[Quartermaster] loaded (v0.3.0): organize; disabled: store, tablet.")
 end)
 
 run_test("QM31 a new list width builds the rows again at that width; a zero width uses the window's", function()
@@ -17792,21 +17806,21 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local env = load({ { name = "qm_stub", }, }, { qm_stub = "simulated error loading qm_stub.lua", })
     eq("MD1 file fails: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated error loading"), 1)
     eq("MD1 file fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 file fails", env, true)
 
     -- Its install throws.
     env = load({ { name = "qm_stub", }, }, { qm_stub = { install = function() error("simulated stub install failure", 0) end, }, })
     eq("MD1 install throws: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated stub install"), 1)
     eq("MD1 install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 install throws", env, true)
 
     -- Its install returns false, saying nothing itself: the load line names it, once.
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return false end, reset = function() end, }, })
     eq("MD1 install returns false: named once, in the load line", lines(env, "qm_stub"),
-        "[Quartermaster] loaded (v0.2.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: qm_stub.")
     eq("MD1 install returns false: its roundEnd hook not added", env.hooks.roundEnd["Quartermaster.stub.roundEnd"], nil)
     works("MD1 install returns false", env, true)
 
@@ -17814,7 +17828,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local resets = 0
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return true end, reset = function() resets = resets + 1 end, }, })
-    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0).")
+    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0).")
     eq("MD1 installed: the module at Quartermaster.qm_stub", type(Quartermaster.qm_stub), "table")
     env.hooks.roundEnd["Quartermaster.stub.roundEnd"]()
     eq("MD1 installed: its roundEnd call", resets, 1)
@@ -17823,7 +17837,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     env = load(nil, { sell_tab = "simulated error loading sell_tab.lua", })
     eq("MD1 sell_tab.lua fails: logged", qm_count_logs(env, "sell_tab disabled", "simulated error loading sell_tab.lua"), 1)
     eq("MD1 sell_tab.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab.lua fails", env, false)
     env = load(nil, { sell_tab = function(real_dofile)
         local m = real_dofile(mod_dir .. "/Lua/sell_tab.lua")
@@ -17832,13 +17846,13 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     end, })
     eq("MD1 sell_tab install throws: logged", qm_count_logs(env, "sell_tab disabled", "simulated sell_tab install"), 1)
     eq("MD1 sell_tab install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab install throws", env, false)
 
     -- The window fails: its tab modules are skipped and not named (the window is).
     env = load({ { name = "qm_stub_tab", parent = "tablet", }, }, { tablet = "simulated error loading tablet.lua", })
     eq("MD1 tablet.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.2.0): store, organize; disabled: tablet.")
+        "[Quartermaster] loaded (v0.3.0): store, organize; disabled: tablet.")
     eq("MD1 tablet.lua fails: its tabs not named", lines(env, "sell_tab") .. lines(env, "qm_stub_tab"), "")
     eq("MD1 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
 end)
@@ -17849,7 +17863,7 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     local env = new_env({ multiplayer = false, })
     local stub = md_stub_tab(env)
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
-    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0).")
+    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0).")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -17949,7 +17963,7 @@ run_test("MD3 a tab module needs nothing of selling: with the store not loaded a
     local stub = md_stub_tab(env, { outpost = true, })
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, },
         { qm_stub_tab = stub, store = "simulated error loading store.lua", })
-    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.2.0): tablet, organize; disabled: store.")
+    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0): tablet, organize; disabled: store.")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18343,7 +18357,7 @@ run_test("MD10 a module file that gives no module table (true, a number) is logg
         local label = "MD10 " .. type(value)
         eq(label .. ": logged with its name", qm_count_logs(env, "qm_stub disabled", "its file gave " .. type(value)), 1)
         eq(label .. ": the load line", env.logs[#env.logs],
-            "[Quartermaster] loaded (v0.2.0): store, tablet, organize; disabled: qm_stub.")
+            "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: qm_stub.")
         eq(label .. ": nothing at Quartermaster.qm_stub", Quartermaster.qm_stub, nil)
         eq(label .. ": the store works", Quartermaster.store.is_active(), true)
         eq(label .. ": the window works", Quartermaster.tablet.is_active(), true)
@@ -21674,6 +21688,635 @@ local function panel_fix_tests()
     end)
 end
 panel_fix_tests()
+
+-- =================================================================================================
+-- Plug-in points for add-ons (0.3.0, the top of tablet.lua): the loaded signal, places, a place's pass, Locate per place,
+-- marks for sale, five tabs, fixed devices
+-- =================================================================================================
+
+local function outpost_tests()
+    local function holdable(attached)
+        return { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, },
+            Attachable = attached ~= nil, Attached = attached == true, }
+    end
+    local function container() return { _clr_type = QM_COMP .. "ItemContainer", } end
+
+    -- The Locate world, the captain's tablet a finder tablet, the main sub of type Player (Submarine.Info.Type), and the
+    -- crew's own outpost (Level.IsLoadedTeam1Outpost: type Outpost, team Team1, OutpostGenerator.cs:2108): W.outpost_sub,
+    -- its items W.outpost_items (outpost.GetItems(true) gives them; the main sub's never include them, Submarine.cs:
+    -- 2540-2565), W.at_outpost(it) moves an item there. On it, in its store room: a cabinet with two Diving Knives, a Wire
+    -- loose, a revolver an outpost NPC carries (W.npc, in Character.CharacterList, not crew) and a welding tool the
+    -- captain carries. W.place: a place listing it, "ok" while W.place_state is "ok" (W.add_place adds it).
+    local function op_world(env)
+        local W = qm_locate_world(env)
+        W.mm = qm_finder_tablet(env, W, W.tablet)
+        W.sub.Info = { Type = "Player", }
+        local outpost = { _clr_type = "Barotrauma.Submarine", TeamID = "Team1", Info = { Type = "Outpost", }, }
+        W.outpost_sub, W.outpost_items, W.outpost_scans = outpost, {}, 0
+        function outpost.GetItems(_connected)
+            W.outpost_scans = W.outpost_scans + 1
+            local list = {}
+            for _, it in ipairs(W.outpost_items) do list[#list + 1] = it end
+            return make_iter(list)
+        end
+        function outpost.IsEntityFoundOnThisSub(entity) return entity.Submarine == outpost end
+        function W.at_outpost(it)
+            for i = #W.sub_items, 1, -1 do
+                if W.sub_items[i] == it then table.remove(W.sub_items, i) end
+            end
+            W.outpost_items[#W.outpost_items + 1] = it
+            it.Submarine = outpost
+            it.WorldPosition = { X = 0, Y = 0, }
+            return it
+        end
+        local store = { _clr_type = "Barotrauma.Hull", ID = 7101, DisplayName = RawLString("Outpost store"), }
+        local cab = W.at_outpost(W.item(W.P.cabinet, { container(), }, { hull = store, }))
+        for _ = 1, 2 do
+            local knife = W.at_outpost(W.item(W.P.knife, { holdable(), }, { hull = store, }))
+            knife.Container, knife._owner = cab, cab
+        end
+        W.at_outpost(W.item(W.P.wire, { holdable(), }, { hull = store, }))
+        W.npc = { _clr_type = "Barotrauma.Character", ID = 4, Name = "Merchant", DisplayName = "Merchant",
+            TeamID = "FriendlyNPC", IsDead = false, }
+        Character.CharacterList[#Character.CharacterList + 1] = W.npc
+        local carried = W.at_outpost(W.item(W.P.revolver, { holdable(), }, { hull = store, }))
+        carried._owner = W.npc
+        local welder = W.at_outpost(W.item(W.P.welder, { holdable(), }, { hull = store, }))
+        W.give(W.captain, welder)
+        W.place_state = "ok"
+        W.place = {
+            id = "outpost",
+            label = function() return "Outpost" end,
+            state = function() return W.place_state end,
+            sub = function() return W.outpost_sub end,
+        }
+        function W.add_place() return Quartermaster.tablet.add_place(W.place) end
+        return W
+    end
+    -- The captain and his tablet at the outpost.
+    local function op_go_ashore(W)
+        W.captain.Submarine = W.outpost_sub
+        W.tablet.Submarine = W.outpost_sub
+    end
+    local function op_button(view, id) return qm_find(view.root, "qm_place:" .. id) end
+    local function op_pick(env, view, id)
+        op_button(view, id).OnClicked()
+        return qm_think(env)
+    end
+    local function op_index(parent, child)
+        for i, c in ipairs(parent._children) do
+            if c == child then return i end
+        end
+        return nil
+    end
+    -- A component tree as text: type, UserData (its type when not a string), shown, laid out and size of each component;
+    -- the list's rows left out.
+    local function op_dump(comp)
+        local ud = comp.UserData
+        local size = comp.RectTransform.RelativeSize
+        local out = tostring(comp._clr_type) .. "[" .. (type(ud) == "string" and ud or type(ud)) .. ","
+            .. tostring(comp.Visible) .. "," .. tostring(comp.IgnoreLayoutGroups) .. ","
+            .. (size ~= nil and (size.X .. "x" .. size.Y) or "px") .. "]"
+        if ud == "qm_list" then return out end
+        local parts = {}
+        for _, c in ipairs(comp._children) do parts[#parts + 1] = op_dump(c) end
+        if #parts > 0 then out = out .. "{" .. table.concat(parts, ";") .. "}" end
+        return out
+    end
+
+    run_test("OP1 the loaded signal: Quartermaster.loaded set and the hook called once after the load line, for an add-on "
+        .. "that loaded first; neither on a server nor when nothing loaded; a hook that throws is logged and the mod works",
+        function()
+        local env = new_env({ multiplayer = false, })
+        local seen = {}
+        Hook.Add("Quartermaster.loaded", "addon", function()
+            seen[#seen + 1] = tostring(Quartermaster.loaded) .. "/" .. tostring(Quartermaster.tablet ~= nil) .. "/"
+                .. env.logs[#env.logs]
+        end)
+        env.load_mod()
+        eq("OP1 the flag", Quartermaster.loaded, true)
+        eq("OP1 the hook once, after the load line, the window there", table.concat(seen, " | "),
+            "true/true/[Quartermaster] loaded (v0.3.0).")
+        eq("OP1 called once", env.hook_calls["Quartermaster.loaded"], 1)
+
+        env = new_env({ server = true, })
+        env.load_mod()
+        eq("OP1 server: no flag", Quartermaster.loaded, nil)
+        eq("OP1 server: no hook call", (env.hook_calls or {})["Quartermaster.loaded"], nil)
+
+        -- Nothing loaded: the list's only module fails to load.
+        env = new_env({ multiplayer = false, })
+        local real_dofile = dofile
+        dofile = function(path)
+            if path:find("/Lua/modules.lua", 1, true) then return { { name = "qm_no_such_module", }, } end
+            return real_dofile(path)
+        end
+        local ok, err = pcall(env.load_mod)
+        dofile = real_dofile
+        check("OP1 nothing loaded: the load ran", ok, tostring(err))
+        eq("OP1 nothing loaded: said", env.logs[#env.logs]:find("nothing loaded", 1, true) ~= nil, true)
+        eq("OP1 nothing loaded: no flag", Quartermaster.loaded, nil)
+        eq("OP1 nothing loaded: no hook call", (env.hook_calls or {})["Quartermaster.loaded"], nil)
+
+        env = new_env({ multiplayer = false, })
+        Hook.Add("Quartermaster.loaded", "addon", function() error("simulated add-on failure", 0) end)
+        env.load_mod()
+        eq("OP1 a hook that throws: logged", qm_count_logs(env, "Quartermaster.loaded", "simulated add-on failure"), 1)
+        eq("OP1 a hook that throws: the flag", Quartermaster.loaded, true)
+        local W = qm_world(env)
+        qm_think(env)
+        eq("OP1 a hook that throws: the window counts", qm_row_text(qm_tablet_view(W), "revolver", "qm_total"), "7")
+    end)
+
+    run_test("OP2 places: none ok, the window is the one of before, component for component; ok, a switch (Submarine | "
+        .. "Outpost) right of a shortened search box; picking a place drops the rows, counts it at once, keeps the search "
+        .. "and the category, scrolls to the top; back to the submarine when hidden, a window opens, round end, "
+        .. "request_count", function()
+        -- Today's window, with no place added.
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = op_world(env)
+        qm_think(env)
+        local before = op_dump(qm_tablet_view(W).root)
+
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
+        W = op_world(env)
+        W.add_place()
+        W.place_state = "hidden"
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        eq("OP2 none ok: the window as before, component for component", op_dump(view.root), before)
+        eq("OP2 none ok: nothing built", qm_find(view.root, "qm_search_row"), nil)
+        eq("OP2 none ok: the outpost never counted", W.outpost_scans, 0)
+        local at = op_index(view.root, view.search)
+
+        W.place_state = "ok"
+        qm_frame(env)
+        local row = qm_find(view.root, "qm_search_row")
+        check("OP2 ok: the switch built", row ~= nil)
+        eq("OP2 ok: the row where the search box was", view.root._children[at], row)
+        eq("OP2 ok: the search box first in it", row._children[1], view.search)
+        eq("OP2 ok: shortened", view.search.RectTransform.RelativeSize.X, Quartermaster.tablet.PLACE_SEARCH_WIDTH)
+        local sub_b, out_b = op_button(view, "sub"), op_button(view, "outpost")
+        eq("OP2 ok: the labels", sub_b.Text.Value .. "|" .. out_b.Text.Value, "Submarine|Outpost")
+        eq("OP2 ok: both shown, the submarine selected", tostring(sub_b.Visible) .. "/" .. tostring(out_b.Visible) .. "/"
+            .. tostring(sub_b.Selected) .. "/" .. tostring(out_b.Selected), "true/true/true/false")
+        eq("OP2 the submarine listed", Quartermaster.tablet.place(), "sub")
+
+        -- Picked: the rows dropped ("Counting...") and the outpost counted at once; the category kept.
+        qm_click_cat(env, view, "Weapon")
+        view.list.BarScroll = 0.7
+        out_b.OnClicked()
+        eq("OP2 picked: listed", Quartermaster.tablet.place(), "outpost")
+        eq("OP2 picked: scrolled to the top", view.list.BarScroll, 0)
+        eq("OP2 picked: counted() gives nothing", (Quartermaster.tablet.counted()), nil)
+        qm_frame(env)
+        check("OP2 picked: counted at once", Quartermaster.tablet.is_scanning() and W.outpost_scans == 1,
+            tostring(W.outpost_scans))
+        check("OP2 picked: Counting... shows", qm_find(view.list.Content, "qm_scanning") ~= nil)
+        qm_think(env)
+        eq("OP2 the outpost's Weapon rows", qm_row_pids(view), "divingknife")
+        eq("OP2 the category kept", select(2, qm_cat_states(view)), "Weapon")
+        qm_click_cat(env, view, "Weapon")
+        -- The search text kept, both ways.
+        view.search.Text = "kni"
+        qm_frame(env)
+        op_pick(env, view, "sub")
+        eq("OP2 the submarine's rows matching kni", view.search.Text .. "/" .. qm_row_pids(view), "kni/divingknife")
+        op_pick(env, view, "outpost")
+        eq("OP2 the outpost's rows matching kni", view.search.Text .. "/" .. qm_row_pids(view), "kni/divingknife")
+        view.search.Text = ""
+        qm_think(env)
+        eq("OP2 the outpost's rows: not the revolver an NPC carries, nor the captain's welding tool", qm_row_pids(view),
+            "divingknife,wire")
+        eq("OP2 the switch follows", tostring(sub_b.Selected) .. "/" .. tostring(out_b.Selected), "false/true")
+        eq("OP2 counted(): nothing while another place is listed", (Quartermaster.tablet.counted()), nil)
+        eq("OP2 the main sub counted once more, for the switch back", W.sub_scans, 2)
+
+        -- Hidden: back to the submarine, no button, the search box full width.
+        W.place_state = "hidden"
+        qm_frame(env)
+        eq("OP2 hidden: back to the submarine", Quartermaster.tablet.place(), "sub")
+        eq("OP2 hidden: no button shown", tostring(sub_b.Visible) .. "/" .. tostring(out_b.Visible), "false/false")
+        eq("OP2 hidden: full width", view.search.RectTransform.RelativeSize.X, 1.0)
+        qm_think(env)
+        eq("OP2 hidden: the sub's rows", qm_row_text(view, "revolver", "qm_total"), "7")
+
+        -- Back to the submarine when a window opens, at round end and on request_count.
+        W.place_state = "ok"
+        qm_frame(env)
+        op_pick(env, view, "outpost")
+        W.put_away(W.captain)
+        qm_frame(env)
+        eq("OP2 put away: still the outpost", Quartermaster.tablet.place(), "outpost")
+        W.hold(W.captain, W.tablet)
+        qm_frame(env)
+        eq("OP2 a window opens on the submarine", Quartermaster.tablet.place(), "sub")
+        op_pick(env, view, "outpost")
+        env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+        eq("OP2 round end: the submarine", Quartermaster.tablet.place(), "sub")
+        qm_frame(env)
+        op_pick(env, view, "outpost")
+        eq("OP2 picked again", Quartermaster.tablet.place(), "outpost")
+        Quartermaster.tablet.request_count("sell", view)
+        eq("OP2 request_count: the submarine", Quartermaster.tablet.place(), "sub")
+        eq("OP2 nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    run_test("OP3 a place whose state, sub or label throws is logged once and hidden for the load; the window works; "
+        .. "add_place refuses a place without its fields or with a taken id", function()
+        for _, what in ipairs({ "state", "sub", "label", }) do
+            local env = new_env({ multiplayer = false, })
+            env.load_mod()
+            local W = op_world(env)
+            W.add_place()
+            W.place[what] = function() error("simulated place " .. what .. " failure", 0) end
+            for _ = 1, 3 do qm_think(env) end
+            local view = qm_tablet_view(W)
+            local label = "OP3 " .. what
+            eq(label .. ": logged once", qm_count_logs(env, "tablet error", "place outpost." .. what, "simulated place"), 1)
+            eq(label .. ": nothing else logged", #qm_tablet_logs(env), 1)
+            eq(label .. ": the submarine listed", Quartermaster.tablet.place(), "sub")
+            local out_b = op_button(view, "outpost")
+            eq(label .. ": its button not shown", out_b == nil or out_b.Visible == false, true)
+            eq(label .. ": the window counts", qm_row_text(view, "revolver", "qm_total"), "7")
+            eq(label .. ": the outpost never counted", W.outpost_scans, 0)
+        end
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local function f() end
+        eq("OP3 the submarine's id is taken", (pcall(Quartermaster.tablet.add_place,
+            { id = "sub", label = f, state = f, sub = f, })), false)
+        eq("OP3 no sub(): refused", (pcall(Quartermaster.tablet.add_place, { id = "x", label = f, state = f, })), false)
+        eq("OP3 a place", Quartermaster.tablet.add_place({ id = "x", label = f, state = f, sub = f, }), true)
+        eq("OP3 its id taken", (pcall(Quartermaster.tablet.add_place, { id = "x", label = f, state = f, sub = f, })), false)
+    end)
+
+    run_test("OP4 Sell and Buy never see another place's rows: the outpost listed, then the Sell tab shown, the submarine "
+        .. "is listed and counted again and Suggest waits for that count; the switch hidden while a tab module shows",
+        function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local tablet = Quartermaster.tablet
+        local W = sg_world(env)
+        local outpost = W.outpost
+        outpost.TeamID, outpost.Info = "Team1", { Type = "Outpost", }
+        local odd = W.prefab("outpostonly", "Outpost Only", QM_CAT.Misc)
+        local only = W.item(odd, { holdable(), }, { hull = W.hulls.cargo, })
+        for i = #W.sub_items, 1, -1 do
+            if W.sub_items[i] == only then table.remove(W.sub_items, i) end
+        end
+        function outpost.GetItems() return make_iter({ only, }) end
+        tablet.add_place({ id = "outpost", label = function() return "Outpost" end,
+            state = function() return "ok" end, sub = function() return outpost end, })
+        local real_counted, saw_outpost = tablet.counted, 0
+        tablet.counted = function()
+            local rows, by_pid, seq = real_counted()
+            if by_pid ~= nil and by_pid.outpostonly ~= nil then saw_outpost = saw_outpost + 1 end
+            return rows, by_pid, seq
+        end
+        qm_think(env)
+        local view = sl_view(W)
+        local _, _, seq0 = real_counted()
+        op_pick(env, view, "outpost")
+        eq("OP4 the outpost listed", qm_row_pids(view), "outpostonly")
+        eq("OP4 counted(): nothing then", (real_counted()), nil)
+        eq("OP4 no count number for the outpost's pass", select(3, real_counted()), seq0)
+        view.tab_buttons.sell.OnClicked()
+        eq("OP4 the Sell tab shown: the submarine", tablet.place(), "sub")
+        eq("OP4 its rows dropped at once", (real_counted()), nil)
+        qm_frame(env)
+        eq("OP4 the switch hidden on the Sell tab", tostring(op_button(view, "sub").Visible) .. "/"
+            .. tostring(op_button(view, "outpost").Visible) .. "/" .. tostring(view.search.RectTransform.RelativeSize.X == 1),
+            "false/false/true")
+        local n = 0
+        repeat
+            n = n + 1
+            assert(n < 3000, "Suggest never live")
+            qm_frame(env)
+        until view.sell.suggest.Enabled == true
+        sl_settle(env, view)
+        local rows, _, seq1 = real_counted()
+        check("OP4 the submarine counted again", rows ~= nil and seq1 == seq0 + 1, tostring(seq1))
+        eq("OP4 Suggest's tooltip from the submarine's count", sg_name_tip(view, "steel"),
+            "Used in 3 recipes; suggested keep 8. 12 aboard.")
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        eq("OP4 Suggest as on the submarine", sg_cart(), "copper/0=4,plastic/0=6,steel/0=2,steel/1=2")
+        eq("OP4 no tab ever saw the outpost's rows", saw_outpost, 0)
+        view.tab_buttons.manifest.OnClicked()
+        qm_frame(env)
+        eq("OP4 the Manifest again: the switch back", tostring(op_button(view, "outpost").Visible), "true")
+        tablet.counted = real_counted
+        eq("OP4 nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    run_test("OP5 a place's pass: that sub's items, the crew read only for their finders (the tablet in hand at the "
+        .. "outpost noted), any item a character holds left out; item_of gives a record's item", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = op_world(env)
+        op_go_ashore(W)
+        -- A dead diver of the outpost's team lies there with a toolbox (the submarine's pass lists a body's items).
+        local body = { _clr_type = "Barotrauma.Character", ID = 5, Name = "Diver", DisplayName = "Diver", TeamID = "Team1",
+            IsDead = true, }
+        Character.CharacterList[#Character.CharacterList + 1] = body
+        local kit = W.at_outpost(W.item(W.P.toolbox, { holdable(), container(), }, { hull = W.hulls.cargo, }))
+        kit._owner = body
+        local m = Quartermaster.tablet.manifest
+        local pass = m.new_pass(Quartermaster.tablet.try, {}, { sub = W.outpost_sub, })
+        local n = 0
+        repeat
+            n = n + 1
+            assert(n < 100, "the pass never ended")
+        until m.step(pass, 1000)
+        eq("OP5 complete", pass.complete, true)
+        local pids = {}
+        for _, rec in ipairs(pass.records) do
+            if rec.pid ~= nil then pids[#pids + 1] = rec.pid .. ":" .. rec.holder.kind end
+        end
+        table.sort(pids)
+        eq("OP5 the outpost's items, none a character holds, none of the crew's", table.concat(pids, ","),
+            "divingknife:container,divingknife:container,wire:loose")
+        local tablets = 0
+        for _, dev in ipairs(pass.finders) do
+            if dev.item == W.tablet and dev.tablet then tablets = tablets + 1 end
+        end
+        eq("OP5 the tablet in hand noted as a finder", tablets, 1)
+        eq("OP5 the main sub not read", W.sub_scans, 0)
+        local rec = pass.records[1]
+        local item = m.item_of(pass, rec)
+        check("OP5 item_of: the record's item", item ~= nil and item.ID == rec.id)
+        eq("OP5 item_of: a table not the pass's", m.item_of(pass, { id = rec.id, }), nil)
+        eq("OP5 item_of: no pass", m.item_of(nil, rec), nil)
+        -- No source: the pass of before (the crew's items listed, the main sub read).
+        local plain = m.new_pass(Quartermaster.tablet.try, {})
+        repeat until m.step(plain, 1000)
+        local crew = 0
+        for _, r in ipairs(plain.records) do
+            if r.holder ~= nil and r.holder.kind == "crew" then crew = crew + 1 end
+        end
+        check("OP5 no source: the crew's items listed", crew > 0, tostring(crew))
+        eq("OP5 no source: the main sub read, not the outpost", W.sub_scans .. "/" .. W.outpost_scans, "1/1")
+    end)
+
+    run_test("OP6 Locate per place: the tablet in hand at the outpost, a submarine row greyed with why; the outpost listed, "
+        .. "its rows ready; a sub of unknown type: no test", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = op_world(env)
+        W.add_place()
+        op_go_ashore(W)
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        local button = qm_locate_button(view, "revolver")
+        eq("OP6 a submarine row: greyed", button.Enabled, false)
+        eq("OP6 the tooltip says why", qm_tip(button), "The Item Finder only shows the place the tablet is in.")
+        op_pick(env, view, "outpost")
+        eq("OP6 the outpost listed: ready", qm_locate_look(view, "divingknife"), "ready")
+        qm_click_locate(env, view, "divingknife")
+        eq("OP6 searched on the tablet's finder", #W.mm.searches, 1)
+        op_pick(env, view, "sub")
+        eq("OP6 back on the submarine: greyed again", qm_tip(qm_locate_button(view, "revolver")),
+            "The Item Finder only shows the place the tablet is in.")
+        eq("OP6 nothing logged", #qm_tablet_logs(env), 0)
+
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
+        W = op_world(env)
+        W.sub.Info = nil
+        op_go_ashore(W)
+        qm_think(env)
+        eq("OP6 the main sub's type unknown: the tablet's finder counts", qm_locate_look(qm_tablet_view(W), "revolver"),
+            "ready")
+    end)
+
+    run_test("OP7 marks for sale: off, no HasTag call; on, one HasTag per item read with one Identifier, Suggest puts the "
+        .. "marked copies of a type with no keep level in the cart, a keep level wins, the row's tooltip counts them; off "
+        .. "again", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = sg_world(env)
+        local calls, bad = 0, 0
+        local marked = {}
+        for _, it in ipairs(W.sub) do
+            it.HasTag = function(tag)
+                calls = calls + 1
+                if type(tag) ~= "table" or tag._clr_type ~= "Barotrauma.Identifier" then bad = bad + 1 end
+                return type(tag) == "table" and tag.Value == "qm_for_sale" and marked[it] == true
+            end
+        end
+        local function mark(pid, n)
+            for _, it in ipairs(W.sub) do
+                if n > 0 and tostring(it.Prefab.Identifier) == pid then
+                    marked[it] = true
+                    n = n - 1
+                end
+            end
+        end
+        mark("divingknife", 2)
+        mark("copper", 5)
+        eq("OP7 the tag", Quartermaster.sell_tab.MARK_TAG, "qm_for_sale")
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        sg_scan(env, view)
+        eq("OP7 off: no HasTag call", calls, 0)
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        eq("OP7 off: Suggest as before", sg_cart(), "copper/0=4,plastic/0=6,steel/0=2,steel/1=2")
+        sg_show_all(view)
+        sl_settle(env, view)
+        eq("OP7 off: no tooltip on the knife", sg_name_tip(view, "divingknife"), "")
+        eq("OP7 off: no Identifier built", env.identifiers_made or 0, 0)
+
+        Quartermaster.sell_tab.use_marks(true)
+        sl_settle(env, view)
+        local read = 0
+        for _, group in ipairs(Quartermaster.sell_tab.get_sell().result.groups) do read = read + group.total end
+        eq("OP7 on: one HasTag per item read", calls, read)
+        eq("OP7 on: each given the Identifier", bad, 0)
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        eq("OP7 on: the marked knives in the cart, copper by its keep level", sg_cart(),
+            "copper/0=4,divingknife/0=2,plastic/0=6,steel/0=2,steel/1=2")
+        sg_show_all(view)
+        sl_settle(env, view)
+        eq("OP7 on: the knife's tooltip", sg_name_tip(view, "divingknife"), "2 marked for sale.")
+        eq("OP7 on: copper's as before", sg_name_tip(view, "copper"), "Used in 9 recipes; suggested keep 16. 20 aboard.")
+        sg_next_read(env, view)
+        eq("OP7 the next read asks again", calls, 2 * read)
+        eq("OP7 the Identifier built once", env.identifiers_made, 1)
+
+        Quartermaster.sell_tab.use_marks(false)
+        local at = calls
+        sl_settle(env, view)
+        sg_next_read(env, view)
+        eq("OP7 off again: no HasTag call", calls, at)
+        eq("OP7 off again: no marked tooltip", sg_name_tip(view, "divingknife"), "")
+        eq("OP7 nothing logged", qm_count_logs(env, "Sell"), 0)
+    end)
+
+    run_test("OP8 five tab modules' worth on both rows (Manifest, Item Finder, Sell, Buy, Transfer): each laid out, the "
+        .. "header's labels whole, the finder row's scaled to fit no smaller than 0.8, the close buttons as wide", function()
+        local env = new_env({ multiplayer = false, })
+        local buy = md_stub_tab(env, { id = "stub", label = "Buy", })
+        local transfer = md_stub_tab(env, { id = "transfer", switch = "TransferTab", label = "Transfer", })
+        md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, { name = "qm_stub2_tab", parent = "tablet", }, },
+            { qm_stub_tab = buy, qm_stub2_tab = transfer, })
+        local W = sl_world(env)
+        W.sellable(W.P.knife, 0)
+        local mm = qm_finder_tablet(env, W, W.tablet)
+        qm_think(env)
+        local view = sl_view(W)
+        local tablet = Quartermaster.tablet
+        local frame_px = tablet.WINDOW_SIZE[1] * 1920
+        local rows = {
+            header = md_row_widths(view.close_button.Parent, view.root.RectTransform.RelativeSize.X, frame_px),
+            finder = md_row_widths(qm_finder_group(mm), tablet.FINDER_TABS_SIZE[1], frame_px),
+        }
+        for name, widths in pairs(rows) do
+            local shown = 0
+            for _, id in ipairs({ "manifest", "finder", "sell", "stub", "transfer", }) do
+                local button = name == "header" and view.tab_buttons[id] or md_finder_button(mm, id)
+                local w = widths["qm_tab:" .. id]
+                check("OP8 " .. name .. " " .. id .. " laid out", w ~= nil)
+                if w ~= nil then
+                    shown = shown + 1
+                    local text_px = GUI.Style.Font.MeasureString(button.Text).X
+                    local least = name == "header" and 1 or 0.8
+                    check("OP8 " .. name .. " " .. id .. ": its label at " .. string.format("%.2f", math.min(1, w / text_px))
+                        .. " of its size (" .. string.format("%.0f", w) .. " pixels)", w / text_px >= least)
+                    eq("OP8 " .. name .. " " .. id .. ": scaled to fit", button.TextBlock.AutoScaleHorizontal, true)
+                end
+            end
+            eq("OP8 " .. name .. ": five tabs", shown, 5)
+        end
+        check("OP8 the close buttons as wide", math.abs(rows.header.qm_close - rows.finder.qm_close) < 1,
+            string.format("%.1f vs %.1f", rows.header.qm_close, rows.finder.qm_close))
+        eq("OP8 nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    -- The Quartermaster Terminal as the add-on defines it: an attachable Holdable (attached unless detached), the
+    -- tablet's ItemComponent with a GuiFrame (canbeselected, not drawhudwhenequipped) and its own MiniMap (map built)
+    -- on on_sub. Returns the item, its MiniMap, its Holdable and its frame.
+    local function op_terminal(env, W, on_sub, items, detached)
+        W.P.terminal = W.P.terminal or W.prefab("quartermasterterminal", "Quartermaster Terminal", QM_CAT.Equipment)
+        local mm = env.new_minimap({ hud = true, framed = true, items = items, })
+        mm.DrawHudWhenEquipped = false
+        local hold = holdable(not detached)
+        local frame = env.new_frame()
+        local it = W.item(W.P.terminal, { hold, { _clr_type = QM_COMP .. "ItemComponent", CanBeSelected = true,
+            GuiFrame = frame, }, mm, }, { hull = W.hulls.engine, })
+        mm.Item = it
+        it.Submarine = W.sub
+        it.WorldPosition = { X = 0, Y = 0, }
+        if on_sub == W.outpost_sub then W.at_outpost(it) end
+        return it, mm, hold, frame
+    end
+
+    run_test("OP9 a fixed device: its window opens while it is selected and attached and closes when deselected; its close "
+        .. "button, Escape and the hotkey deselect it; one detached does nothing; it wins over a held tablet and the "
+        .. "hotkey's window", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = op_world(env)
+        local term, _, hold, frame = op_terminal(env, W, W.sub, function() return W.sub_items end, true)
+        Quartermaster.tablet.add_device("quartermasterterminal")
+        qm_think(env)
+        local tablet_view = qm_tablet_view(W)
+        -- Detached: nothing.
+        W.captain.SelectedItem = term
+        qm_frame(env)
+        eq("OP9 detached: no window for it", Quartermaster.tablet.get_views()[term.ID], nil)
+        eq("OP9 detached: the tablet's window shows", W.frame.Visible, true)
+
+        hold.Attached = true
+        qm_think(env)
+        local view = Quartermaster.tablet.get_views()[term.ID]
+        check("OP9 selected and attached: its own window in its frame", view ~= nil and view.frame == frame
+            and view.is_device == true and frame.Visible == true)
+        eq("OP9 its rows", qm_row_text(view, "revolver", "qm_total"), "7")
+        eq("OP9 it wins over the held tablet: that one hidden", W.frame.Visible, false)
+        eq("OP9 its finder", view.finder_state, "ok")
+        view.tab_buttons.finder.OnClicked()
+        eq("OP9 its Item Finder tab", view.tab, "finder")
+
+        W.captain.SelectedItem = nil
+        qm_frame(env)
+        eq("OP9 deselected: back on the Manifest", view.tab, "manifest")
+        eq("OP9 deselected: the tablet's window back", W.frame.Visible, true)
+        eq("OP9 the tablet's window on the Manifest", tablet_view.tab, "manifest")
+
+        W.captain.SelectedItem = term
+        qm_frame(env)
+        view.close_button.OnClicked()
+        eq("OP9 close button: deselected", W.captain.SelectedItem, nil)
+        qm_frame(env)
+        W.captain.SelectedItem = term
+        qm_frame(env)
+        eq("OP9 selected again: open again", tostring(view.closed) .. "/" .. tostring(frame.Visible), "false/true")
+        env.press_escape()
+        eq("OP9 Escape: deselected", W.captain.SelectedItem, nil)
+        eq("OP9 Escape: no pause menu", GUI.PauseMenuOpen, false)
+        qm_frame(env)
+        W.captain.SelectedItem = term
+        qm_frame(env)
+        qm_press(env)
+        eq("OP9 the hotkey: deselected", W.captain.SelectedItem, nil)
+        eq("OP9 the hotkey: its own window not opened", qm_hotkey_open(), false)
+        qm_frame(env)
+        -- Stunned with the tablet in hand (a held window the game leaves out): the device's window still counts.
+        W.captain.Stun = 1
+        W.captain.SelectedItem = term
+        qm_frame(env)
+        qm_press(env)
+        eq("OP9 stunned: the hotkey deselects it", tostring(W.captain.SelectedItem) .. "/" .. tostring(qm_hotkey_open()),
+            "nil/false")
+        W.captain.Stun = 0
+        qm_frame(env)
+
+        -- The hotkey's window closes when a device is selected.
+        W.put_away(W.captain)
+        qm_frame(env)
+        qm_press(env)
+        eq("OP9 the hotkey's window open", qm_hotkey_open(), true)
+        W.captain.SelectedItem = term
+        qm_frame(env)
+        eq("OP9 selected: the hotkey's window closed", qm_hotkey_open(), false)
+        eq("OP9 the hotkey's tablet is the tablet", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+        eq("OP9 nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    run_test("OP10 a device at the outpost: its finder counts as a tablet's, so with the outpost listed its window's "
+        .. "Locate searches on it, with no tablet carried there; with the Item Finder tab off it does not", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = op_world(env)
+        local term, mm = op_terminal(env, W, W.outpost_sub, function() return W.outpost_items end)
+        Quartermaster.tablet.add_device("quartermasterterminal")
+        W.add_place()
+        -- The tablet stowed aboard; the captain at the outpost.
+        qm_stow(W)
+        W.captain.Submarine = W.outpost_sub
+        W.captain.SelectedItem = term
+        qm_think(env)
+        local view = Quartermaster.tablet.get_views()[term.ID]
+        check("OP10 its window", view ~= nil)
+        op_pick(env, view, "outpost")
+        eq("OP10 the outpost listed", qm_row_pids(view), "divingknife,wire")
+        eq("OP10 Locate ready", qm_locate_look(view, "divingknife"), "ready")
+        qm_click_locate(env, view, "divingknife")
+        eq("OP10 searched on its finder", #mm.searches, 1)
+        qm_click_locate(env, view, "divingknife")
+        env.settings.FinderTab.Value = false
+        qm_frame(env)
+        eq("OP10 the Item Finder tab off: not a Locate device", qm_locate_look(view, "divingknife"), "none")
+        eq("OP10 nothing logged", #qm_tablet_logs(env), 0)
+    end)
+end
+outpost_tests()
 
 -- Summary -----------------------------------------------------------------------------------------
 

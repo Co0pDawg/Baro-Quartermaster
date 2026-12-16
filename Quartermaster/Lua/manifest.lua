@@ -12,6 +12,9 @@ M.HOLDER_CONTAINER = "container"
 M.HOLDER_LOOSE = "loose"
 -- The Quartermaster Tablet's identifier (Items/quartermastertablet.xml): its finder is noted as a tablet's.
 M.TABLET_ID = "quartermastertablet"
+-- The item types whose finder is noted as a tablet's (note_finder): the tablet, and the fixed devices the window opens
+-- for (tablet.add_device adds them).
+M.FINDER_IDS = { [M.TABLET_ID] = true, }
 
 local KIND_ORDER = { crew = 1, container = 2, loose = 3, }
 
@@ -686,7 +689,7 @@ local function note_finder(pass, item, slot, pid)
         i = i + 1
         if i == slot then
             if id ~= nil then pass.finder_ids[id] = true end
-            pass.finders[#pass.finders + 1] = { item = item, comp = comp, id = id, tablet = pid == M.TABLET_ID, }
+            pass.finders[#pass.finders + 1] = { item = item, comp = comp, id = id, tablet = M.FINDER_IDS[pid] == true, }
             return
         end
     end
@@ -834,6 +837,24 @@ local function character_name(character)
     return type(name) == "string" and name or "?"
 end
 
+-- A place's pass (M.new_pass with a source): an item any character holds is left out (pass.character_ids: every
+-- character's ID), else the item's container or room, as for the sub.
+local function place_holder(pass, item, id)
+    local root = item.GetRootInventoryOwner()
+    if root ~= nil and root.ID ~= id and pass.character_ids[root.ID] then return nil end
+    return sub_holder(pass, item, id)
+end
+
+-- A place's pass reads the crew's inventories only for their finder devices (a tablet in the player's hand at the
+-- outpost): noted, never listed.
+local function note_only(pass, item)
+    if item == nil or item.Removed == true then return end
+    local pid = prefab_id(item)
+    if pid == nil then return end
+    local info = prefab_flags(item, pid)
+    if info.finder_slot ~= nil then note_finder(pass, item, info.finder_slot, pid) end
+end
+
 local function crew_holder_of(character)
     return {
         key = "c:" .. tostring(character.ID),
@@ -849,10 +870,14 @@ end
 -- are listed under that name, marked dead. try(context, fn) runs fn under the caller's error handling;
 -- gene_words: shared.load_gene_words. The pass keeps its own caches (item type names and icons, rooms,
 -- holders), so one read serves every item of the pass.
-function M.new_pass(try, gene_words)
+-- source (optional): { sub = <Submarine> } lists that sub's items (sub.GetItems(true)) in place of the main sub's; the
+-- crew's inventories are then read only for their finder devices (pass.finders), never as records, and an item any
+-- character holds is left out. nil: the pass above.
+function M.new_pass(try, gene_words, source)
     return {
         try = try,
         gene_words = gene_words,
+        source = source,
         records = {},
         record_count = 0,
         seen = {}, -- item ID -> { item, index (in records) } of each item counted
@@ -922,6 +947,10 @@ local function next_list(pass)
             local character = pass.characters[pass.next_character]
             if character == nil then
                 pass.stage = "sub"
+            elseif character.Inventory ~= nil and pass.source ~= nil then
+                pass.holder_fn = nil
+                pass.list_context = "Manifest.crew"
+                pass.next_item = iter_clr(character.Inventory.FindAllItems(nil, true))
             elseif character.Inventory ~= nil then
                 local holder = crew_holder_of(character)
                 if character.ID ~= nil then pass.crew_holders[character.ID] = holder end
@@ -935,6 +964,7 @@ local function next_list(pass)
         return pass.try("Manifest.sub", function()
             pass.stage = "end"
             local main_sub = Submarine ~= nil and Submarine.MainSub or nil
+            if pass.source ~= nil then main_sub = pass.source.sub end
             if main_sub == nil then return true end
             -- CharacterTeamType values compared by name: enum userdata need not compare equal with ==.
             local crew_team = tostring(main_sub.TeamID)
@@ -946,7 +976,7 @@ local function next_list(pass)
                     end
                 end
             end
-            pass.holder_fn = sub_holder
+            pass.holder_fn = pass.source ~= nil and place_holder or sub_holder
             pass.list_context = "Manifest.sub"
             pass.next_item = iter_clr(main_sub.GetItems(true))
             return true
@@ -987,7 +1017,11 @@ function M.step(pass, budget)
                 read = read + 1
                 pass.items_read = pass.items_read + 1
                 local added = pass.try("Manifest.item", function()
-                    add_item(pass, item, pass.holder_fn)
+                    if pass.holder_fn == nil then
+                        note_only(pass, item)
+                    else
+                        add_item(pass, item, pass.holder_fn)
+                    end
                     return true
                 end)
                 if added ~= true then
@@ -1003,6 +1037,15 @@ function M.step(pass, budget)
         end
     end
     return true
+end
+
+-- The game item behind one of pass's records (pass.seen keeps it), so another module can act on what a pass listed; nil
+-- when the record is not the pass's.
+function M.item_of(pass, record)
+    if pass == nil or type(record) ~= "table" or record.id == nil then return nil end
+    local counted = pass.seen[record.id]
+    if counted == nil or pass.records[counted.index] ~= record then return nil end
+    return counted.item
 end
 
 return M

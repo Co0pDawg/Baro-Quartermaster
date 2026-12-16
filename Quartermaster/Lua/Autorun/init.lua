@@ -13,7 +13,7 @@ Quartermaster.Path = ...
 -- settings (Config/Settings.xml) for every feature's switches.
 local mod_info = select(2, ...)
 Quartermaster.Package = type(mod_info) == "table" and mod_info.Package or nil
-Quartermaster.VERSION = "0.2.0"
+Quartermaster.VERSION = "0.3.0"
 
 function Quartermaster.log(message)
     print("[Quartermaster] " .. tostring(message))
@@ -91,7 +91,16 @@ if #disabled == 0 then
     SBQ.log("loaded (v" .. SBQ.VERSION .. ").")
 elseif #loaded == 0 then
     SBQ.log("nothing loaded (v" .. SBQ.VERSION .. "); disabled: " .. table.concat(disabled, ", ") .. ".")
+    return
 else
     SBQ.log("loaded (v" .. SBQ.VERSION .. "): " .. table.concat(loaded, ", ") .. "; disabled: "
         .. table.concat(disabled, ", ") .. ".")
 end
+
+-- The loaded signal, for add-ons whichever loads first (all mods share one Lua state, their autoruns run one after
+-- another): Quartermaster.loaded is set, then the hook "Quartermaster.loaded" is called. An add-on that loads first
+-- waits for the hook; one that loads after finds the flag. Not on a server, and not when nothing loaded. A hook that
+-- throws is logged and leaves the mod working.
+SBQ.loaded = true
+local ok_hook, err_hook = pcall(Hook.Call, "Quartermaster.loaded")
+if not ok_hook then SBQ.log("the Quartermaster.loaded hook failed: " .. tostring(err_hook)) end
