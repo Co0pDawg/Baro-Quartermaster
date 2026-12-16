@@ -34,8 +34,11 @@ M.SELL_FRAME_BUDGET = 0.003
 M.SELL_CART_WIDTH = 0.56
 M.SELL_SUGGEST_WIDTH = 0.16
 -- The columns of a line and of an item type's row, as shares of the row (with the picker's 0.29 and the total's 0.1
--- each set adds up to 0.93, or to 1.0 with the quick buttons: the row stretches to the list). The quick buttons are as
--- wide as their labels need (about 56 and 70 pixels of the list's 836 at 1920x1080); the other columns make the room.
+-- each set adds up to 0.93, or to 1.0 with the quick buttons: the row stretches to the list). The quick buttons (Sell 1,
+-- Sell all) are as wide as their labels need at the list's width (ui.button_px, as the Buy tab's pickers); one and every
+-- here are the room they are planned at (about 67 and 84 pixels of the list's 836 at 1920x1080). Wider ones take the
+-- difference from a line's label and store columns and from a row's name and count columns, in proportion (quick_columns),
+-- so a row still lines up with its lines.
 M.COLUMNS = { indent = 0.03, label = 0.16, avail = 0.06, price = 0.1, store = 0.19, name = 0.38, count = 0.16, }
 M.QUICK_COLUMNS = { indent = 0.02, label = 0.15, avail = 0.05, price = 0.09, store = 0.12, name = 0.29, count = 0.14,
     one = 0.08, every = 0.1, }
@@ -49,8 +52,6 @@ M.SELL_MERCHANT_SETTING = "SellNeedsMerchant"
 M.SUGGEST_SETTING = "SellSuggest"
 M.SWITCHES = { M.SELLING_SETTING, M.SELL_SETTING, M.QUICK_SELL_SETTING, M.SELL_MERCHANT_SETTING, M.SUGGEST_SETTING, }
 M.SWITCH_DEFAULTS = { [M.QUICK_SELL_SETTING] = false, [M.SELL_MERCHANT_SETTING] = false, }
--- The Suggest button's keep levels (materials.lua's, shared with the Buy tab: Less, Normal, More), a list setting.
-M.SUGGEST_KEEP_SETTING = materials.KEEP_SETTING
 -- Seconds between checks whether a sale may be made now (sell.status), while a window is open and selling is on.
 M.SELL_STATUS_INTERVAL = 0.5
 -- The sale messages' colour: a green of the mod's own (the game's GUIStyle.Green is 154,213,163, style.xml:7).
@@ -169,6 +170,7 @@ local function get_texts()
             sell_not_sent = text("quartermaster.sellnotsent",
                 "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console (F3)."),
             sell_changed = text("quartermaster.sellchanged", "The cart changed, so nothing was sold. Click Sell again."),
+            sell_reloaded = text("quartermaster.sellreloaded", "Quartermaster was reloaded; nothing was sold."),
             sell_offer = text("quartermaster.selloffer", "The offer changed, so nothing was sold. Click Sell again."),
             sell_suggest = text("quartermaster.sellsuggest", "Suggest"),
             sell_suggest_tooltip = text("quartermaster.sellsuggesttooltip",
@@ -556,7 +558,8 @@ end
 -- Confirm: the game's yes/no box (as the store's Sell, Store.cs:2580-2592), naming the count and the total, one open
 -- at a time. Yes sells what the box quoted: of each line, the copies the stores could pay for when it opened (a line
 -- or part left out is not sold and stays in the cart), only if the stores at Yes offer no less (sell.sell); a cart
--- changed since only closes the box and says so.
+-- changed since only closes the box and says so. A box built before cl_reloadlua (init.lua builds the Quartermaster table
+-- again, as store.lua checks) only closes and says so: its load's sale is gone.
 local function confirm_sale()
     if sell_box ~= nil then
         local open, readable = ui.box_open(sell_box.box)
@@ -594,6 +597,10 @@ local function confirm_sale()
     pending.close = close
     ui.box_button(box, 1).OnClicked = function()
         close()
+        if Quartermaster ~= SBQ or SBQ.sell_tab ~= M then
+            say(texts.sell_reloaded)
+            return true
+        end
         win.try("sell.Yes", function()
             if same_cart(sale_cart, cart) then
                 do_sell(confirmed, true, quote)
@@ -617,6 +624,28 @@ local function quick_sell(key, qty)
     local line = sell_result.lines[key]
     if line == nil then return end
     do_sell({ [key] = qty or line.count, }, false)
+end
+
+-- The quick columns (QUICK_COLUMNS) for a list sv.width pixels wide, worked out once per width: Sell 1 and Sell all as
+-- wide as their labels need (ui.button_px); what they take beyond QUICK_COLUMNS' one and every comes from a line's label
+-- and store and from a row's name (past its icon) and count, in proportion (and what they need less goes back there),
+-- none below 0.
+local function quick_columns(sv, texts)
+    if sv.quick_cols ~= nil then return sv.quick_cols end
+    local q = M.QUICK_COLUMNS
+    local px = math.max(sv.width or 1, 1)
+    local cols = {}
+    for k, v in pairs(q) do cols[k] = v end
+    cols.one, cols.every = ui.button_px(texts.sell_one) / px, ui.button_px(texts.sell_everything) / px
+    local extra = cols.one + cols.every - q.one - q.every
+    local k = math.max(0, q.label + q.store - extra) / (q.label + q.store)
+    cols.label, cols.store = q.label * k, q.store * k
+    local icon = win.ROW_ICON_SIZE[1]
+    local room = q.name - icon + q.count
+    k = math.max(0, room - extra) / room
+    cols.name, cols.count = icon + (q.name - icon) * k, q.count * k
+    sv.quick_cols = cols
+    return cols
 end
 
 -- The Sell panel (the contract's build), built the first time a view shows the Sell tab: in the body row beside the
@@ -673,7 +702,7 @@ end
 local function add_sell_head(sv, pid, icon, texts)
     local layout = ui.row(sv.list, sv.width, ui.row_height(), "qm_sell_head:" .. pid)
     local entry = { comp = layout, }
-    local cols = sv.quick and M.QUICK_COLUMNS or M.COLUMNS
+    local cols = sv.quick and quick_columns(sv, texts) or M.COLUMNS
     local icon_size = win.ROW_ICON_SIZE
     if not ui.icon(layout, icon, icon_size, "qm_sell_icon") then ui.block(layout, icon_size[1], "qm_sell_no_icon") end
     entry.name = ui.block(layout, cols.name - icon_size[1], "qm_sell_name", GUI.Alignment.CenterLeft,
@@ -706,7 +735,7 @@ local function add_sell_line(sv, line, texts)
     local key = line.key
     local layout = ui.row(sv.list, sv.width, ui.line_height(), "qm_sell_line:" .. key)
     local entry = { comp = layout, }
-    local cols = sv.quick and M.QUICK_COLUMNS or M.COLUMNS
+    local cols = sv.quick and quick_columns(sv, texts) or M.COLUMNS
     ui.block(layout, cols.indent, nil)
     entry.label = ui.block(layout, cols.label, "qm_sell_label")
     entry.avail = ui.block(layout, cols.avail, "qm_sell_avail", GUI.Alignment.CenterRight)
@@ -922,7 +951,7 @@ local function sell_render(view, sv, quick, suggest_on)
     if width <= 0 then width = math.floor(view.frame.Rect.Width * 0.8) end
     if sv.width ~= width or sv.quick ~= quick then
         -- Sized in pixels, and the quick buttons are columns of the lines: built again.
-        sv.width, sv.quick = width, quick
+        sv.width, sv.quick, sv.quick_cols = width, quick, nil
         sv.entries, sv.placeholders, sv.note = {}, {}, nil
         sv.layout, sv.layout_full, sv.walk, sv.refresh, sv.shown_version = nil, false, nil, nil, nil
     end
@@ -1264,11 +1293,12 @@ function M.wants_count()
     return frame_suggest
 end
 
--- Once a frame while a window is open. shown: a window shows the tab and this frame's read is its (only one tab reads
--- in a frame). Reads what can be sold (step_sell_read); the recipes are read once per load, from the first frame the
--- tab is shown with the SellSuggest switch on, in frames that read nothing to sell (never both in one frame). Not
--- shown: a read in progress is dropped. Either way a new keep scale, or a new snapshot while suggestions are shown,
--- bumps suggest.version (the tooltips' aboard numbers are written again).
+-- Called as the tab contract says (tablet.lua): with shown true on each frame this tab is the one that reads (a window
+-- shows it to read and it is its turn), then once with shown false, the first frame no window shows it to read. Reads
+-- what can be sold (step_sell_read); the recipes are read once per load, from the first frame the tab is shown with the
+-- SellSuggest switch on, in frames that read nothing to sell (never both in one frame). Not shown: a read in progress is
+-- dropped. On every call (only then) a new keep scale, or a new snapshot while suggestions are shown, bumps
+-- suggest.version (the tooltips' aboard numbers are written again).
 function M.read(now, shown)
     local read_frame = false
     if shown then read_frame = step_sell_read(now) == true else sell_read = nil end

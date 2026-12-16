@@ -14,7 +14,6 @@ local iter_clr = shared.iter_clr
 local outpost = dofile(SBQ.Path .. "/Lua/outpost.lua")
 
 local M = {}
-M.outpost = outpost
 
 -- Seconds between reads of the sellable items while the Sell tab is shown, at least; and the share of that time the
 -- game's list call may take: the next read starts no sooner than LIST_SHARE times the last list call's duration after
@@ -271,7 +270,7 @@ end
 -- it is "ok", the context { campaign, cm, location, stores = array of StoreInfo it may sell to, merchant_store (that
 -- store's id, when the merchant rule applies), multiplayer }. States: "unavailable" (selling off: a failed install,
 -- the store feature not installed, or an error during a sale), "campaign" (not in a campaign), "outpost" (not docked
--- at a friendly outpost with a store: docked_to_outpost), "permission" (a multiplayer client who may not sell the sub's
+-- at a friendly outpost with a store: outpost.docked_to_outpost), "permission" (a multiplayer client who may not sell the sub's
 -- items), "merchant" (no merchant in reach while the merchant rule applies).
 -- Multiplayer: the server refuses a sale unless a merchant is within 250 units or it allows remote campaign
 -- interactions (server_MultiPlayerCampaign.cs:1075, :1798-1816; the client's own copy of that check is
@@ -714,7 +713,7 @@ end
 -- A type's suggestion ({ [variant] = qty }) from its sellable copies (count_by_variant, total of them): its copies
 -- aboard above keep (none when keep is nil), at most the sellable copies, taken lowest variant first as the row picker
 -- does (core.reconcile_choice, from an empty cart, which takes no more than count_by_variant has). aboard: every copy
--- aboard (tablet.lua's suggest.aboard); the sellable copies when nil or fewer.
+-- aboard (sell_tab.lua's suggest.aboard); the sellable copies when nil or fewer.
 function M.suggest_choice(count_by_variant, total, keep, aboard)
     if keep == nil then return {} end
     return core.reconcile_choice(count_by_variant, {}, math.max(0, math.max(aboard or total, total) - keep)) or {}

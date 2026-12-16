@@ -35,10 +35,12 @@
 --   render(view, panel)  one frame of its panel's redraw while view shows it, within its own time budget; returns
 --                 whether the redraw is left to finish.
 --   Optional:
---   read(now, shown)     after state, each frame the tab is the one that reads, with shown true (a window shows it
---                 and its state is "ok"; only one tab reads in a frame, and that frame counts no Manifest), within its
---                 own time budget; then once with shown false, the first frame it no longer reads (drop a read in
---                 progress). Never called while the tab is not shown, so it costs nothing then.
+--   read(now, shown)     after state, each frame the tab is the one that reads, with shown true (a window shows it,
+--                 its state is "ok" and its view needs no Manifest count; only one tab reads in a frame, and two such
+--                 tabs, in two windows, take turns a frame each; a frame a tab reads counts no Manifest for it), within
+--                 its own time budget; then once with shown false, the first frame no window shows it to read (drop a
+--                 read in progress; a frame that is merely another tab's turn is not that). Never called while the tab
+--                 is not shown, so it costs nothing then.
 --   wants_count() whether, while shown, it waits for a complete Manifest count (the window finishes a count in flight
 --                 that has none yet before the tab reads).
 --   count(flag, view)    how many entries of its list in view have the category flag (its category buttons; 0 greys
@@ -57,9 +59,10 @@
 -- update_category_buttons(view), is_tab_broken(id), request_count(id, view) (a fresh Manifest count for the tab
 -- shown in view: a pass in flight is dropped and a new one starts at once, run while view shows the tab within the usual
 -- per-frame limits, the tab not reading meanwhile; returns a request whose state is "counting", then "done" (seq: its
--- count_seq; the count is counted()'s) or "failed", or "dropped" when view is closed or leaves the tab, the round ends
--- or another request replaces it), find_switches(names, defaults) (the bool settings by name, looked up
--- once at install, a missing one said once: { [name] = setting }; defaults[name] == false means off when missing) and
+-- count_seq; skipped: how many items the count could not read and left out; the count is counted()'s) or "failed", or
+-- "dropped" when view is closed or leaves the tab, the round ends or another request replaces it), find_switches(names,
+-- defaults) (the bool settings by name, looked up once at install, a missing one said once: { [name] = setting };
+-- defaults[name] == false means off when missing) and
 -- read_switch(found, defaults, name) (a switch read live, its default when missing or unreadable), ui (ui.lua: rows,
 -- text blocks, cut text, pickers, the footer, the yes/no box; its placeholder, note, apply_layout and append_layout keep
 -- their state on an owner table with the fields list (the panel's GUIListBox), placeholders ({}), note and layout),
@@ -160,7 +163,7 @@ local RESERVED_IDS = {}
 for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame", "query", "expanded", "category", "closed",
     "is_hotkey", "tab", "finder_state", "locate_on", "entries", "placeholders", "note", "layout", "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate", "root",
-    "tab_buttons", "tab_seen", "close_button", "search", "body", "category_column", "category_buttons", "list",
+    "tab_buttons", "tab_seen", "close_button", "close_for", "search", "body", "category_column", "category_buttons", "list",
     "column_width", "column_height", }) do
     RESERVED_IDS[name] = true
 end
@@ -212,13 +215,14 @@ local labels_cache = nil
 local gene_words_cache = nil
 local logged_errors = {}
 -- The tab modules (M.add_tab), in the order they were added; by id; this frame's state of each ({ [id] = { state,
--- tip } }, while a window is open); the ones turned off for this load ({ [id] = the tooltip they show }); and the one
--- that read last frame (nil when none did).
+-- tip } }, while a window is open); the ones turned off for this load ({ [id] = the tooltip they show }); the one that
+-- read last frame (nil when none did); and the ones a window showed to read last frame ({ [module] = true }).
 local tabs = {}
 local tab_by_id = {}
 local tab_status = {}
 local broken = {}
 local last_reader = nil
+local last_readers = {}
 
 -- Helpers ---------------------------------------------------------------------------------------------
 
@@ -529,7 +533,7 @@ local function end_pass(now)
         count_failed = false
         rows_version = rows_version + 1
     end
-    if request ~= nil then request.state, request.seq = "done", count_seq end
+    if request ~= nil then request.state, request.seq, request.skipped = "done", count_seq, done.skipped end
     return done
 end
 
@@ -1819,7 +1823,7 @@ local function tick(dt)
         pass = nil
         stats = nil
         was_open = false
-        last_reader = nil
+        last_reader, last_readers = nil, {}
         return
     end
     local started = M.clock()
@@ -1871,21 +1875,34 @@ local function tick(dt)
     else
         request = nil
     end
-    local manifest_needed, reader = false, nil
+    -- The tabs shown to read (in the tabs' order), and this frame's reader: the one after last frame's, so two reading
+    -- tabs in two windows take turns.
+    local manifest_needed, readers, reader, after_last = false, {}, nil, nil
     for _, view in ipairs(open) do
         local module = tab_by_id[view.tab]
         local st = module ~= nil and tab_status[module.id] or nil
         if st == nil or st.state ~= "ok" or (counting and tab_call(module, "wants_count") == true)
             or (request ~= nil and module.id == request.tab) then
             manifest_needed = true
-        elseif reader == nil then
-            reader = module
+        else
+            readers[module] = true
         end
     end
-    -- Only the reader reads; the tab that read last frame and no longer does is told once, to drop its read.
-    if last_reader ~= nil and last_reader ~= reader then tab_call(last_reader, "read", now, false) end
+    local passed_last = last_reader == nil
+    for _, tab in ipairs(tabs) do
+        if readers[tab] then
+            if reader == nil then reader = tab end
+            if passed_last and after_last == nil and tab ~= last_reader then after_last = tab end
+        end
+        if tab == last_reader then passed_last = true end
+    end
+    reader = after_last or reader
+    -- Only the reader reads; a tab no window shows to read any more is told once, to drop its read.
+    for tab in pairs(last_readers) do
+        if not readers[tab] then tab_call(tab, "read", now, false) end
+    end
     if reader ~= nil then tab_call(reader, "read", now, true) end
-    last_reader = reader
+    last_reader, last_readers = reader, readers
     if not manifest_needed then
         pass = nil
         stats = nil
@@ -2127,7 +2144,7 @@ function M.install()
     gene_words_cache = nil
     logged_errors = {}
     tabs, tab_by_id, tab_status, broken = {}, {}, {}, {}
-    last_reader = nil
+    last_reader, last_readers = nil, {}
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.
     locate.install(try)
     remove_window_patch()

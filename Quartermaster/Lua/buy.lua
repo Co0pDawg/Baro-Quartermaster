@@ -15,14 +15,14 @@ local iter_clr = shared.iter_clr
 local outpost = dofile(SBQ.Path .. "/Lua/outpost.lua")
 
 local M = {}
-M.outpost = outpost
 
 -- Seconds between reads of the stores while the Buy tab is shown, at least.
 M.READ_INTERVAL = 2.0
 -- Stock entries one frame reads at most, and the mod's own time one frame's read may take (seconds, on M.clock): a
--- frame stops once it has passed, after one entry at least. An entry is about six game calls (CanBeBoughtFrom,
--- CanCharacterBuy, GetPurchasedItemCount, GetBuyCrateItem, GetAdjustedItemBuyPrice, the faction lookups), and the price
--- walks every crew member's stats (Location.cs:510-522).
+-- frame stops once it has passed, after one unit of work at least (a store begun, a stock entry walked, an entry read, an
+-- item type's lines sorted). An entry is about six game calls (CanBeBoughtFrom, CanCharacterBuy, GetPurchasedItemCount,
+-- GetBuyCrateItem, GetAdjustedItemBuyPrice, the faction lookups), and the price walks every crew member's stats
+-- (Location.cs:510-522).
 M.ENTRIES_PER_FRAME = 40
 M.READ_BUDGET = 0.002
 -- The mod's clock for the read's budget: MoonSharp's os.clock reads DateTime.UtcNow.
@@ -141,12 +141,10 @@ end
 -- delivery to the cargo room), where ("cargo": the cargo room now; "departure": the cargo room when the next round
 -- starts, CargoManager.CreatePurchasedItems, CargoManager.cs:703-714; "me": the player's inventory now), why (when it is
 -- not what the setting asks: "server", immediate delivery not allowed; "multiplayer", only the server creates items;
--- "redirect", the patch is not installed) }. no_character: the player controls none; in single player the game then puts
--- what is delivered at once in the cargo room itself, whatever the mode (PurchaseItems, CargoManager.cs:588-663).
-function M.delivery(mode, multiplayer, immediate_allowed, redirect_ok, no_character)
+-- "redirect", the patch is not installed) }. With no controlled character nothing is bought (status: "character").
+function M.delivery(mode, multiplayer, immediate_allowed, redirect_ok)
     if mode == "Departure" then return { immediate = false, redirect = false, where = "departure", } end
     if mode == "Me" then
-        if no_character and not multiplayer then return { immediate = true, redirect = false, where = "cargo", } end
         if immediate_allowed then return { immediate = true, redirect = false, where = "me", } end
         return { immediate = false, redirect = false, where = "departure", why = "server", }
     end
@@ -348,20 +346,23 @@ end
 -- leaves one case where a paid item can be lost: the sub's delivery marks an entry delivered before it spawns that
 -- entry's copies (CargoManager.cs:1006-1008), so the last entry it marked before raising may be missing copies. That
 -- is logged by name and said on screen (went.partial), not delivered again (it could then be had twice).
-local function on_deliver_to_character(_, ptable)
-    local r = redirect
-    if r == nil or r.handling then return end
-    local items, n = {}, 0
+-- st: what the delivery got to ({ items, n, sub (the sub's delivery was called), took (it took something: the original
+-- is skipped), to_me (what it left was handed to the character) }), for on_deliver_to_character when this raises.
+local function redirect_delivery(r, ptable, st)
+    local items = st.items
     for item in iter_clr(ptable["itemsToSpawn"]) do
         if item ~= nil then
-            n = n + 1
-            items[n] = item
+            st.n = st.n + 1
+            items[st.n] = item
         end
     end
+    local n = st.n
     if n == 0 then return end
-    local cm = ptable["cargoManager"]
+    st.cm = ptable["cargoManager"]
     r.handling = true
-    local ok, err = pcall(function() CargoManager.DeliverItemsToSub(items, Submarine.MainSub, cm) end)
+    st.sub = true
+    local ok, err = pcall(function() CargoManager.DeliverItemsToSub(items, Submarine.MainSub, st.cm) end)
+    r.handling = false
     local left, n_left = {}, 0
     for i = 1, n do
         if items[i].Delivered ~= true then
@@ -371,7 +372,6 @@ local function on_deliver_to_character(_, ptable)
     end
     if n_left == n then
         -- Nothing spawned: the original delivers all of it to the character.
-        r.handling = false
         r.went.me = true
         if not ok then
             r.error = "the cargo room delivery failed before its first item (" .. first_line(err)
@@ -379,6 +379,10 @@ local function on_deliver_to_character(_, ptable)
         end
         return
     end
+    -- The sub's delivery (and the character's, for what it left) hands out every item: the original would hand them
+    -- out again. Set before anything else can raise.
+    ptable.PreventExecution = true
+    st.took = true
     r.went.cargo = true
     if not ok then
         local last = nil
@@ -391,16 +395,62 @@ local function on_deliver_to_character(_, ptable)
     end
     if n_left > 0 then
         r.went.me = true
+        st.to_me = true
+        r.handling = true
         local ok_me, err_me = pcall(function()
-            CargoManager.DeliverItemsToCharacter(left, ptable["character"], cm)
+            CargoManager.DeliverItemsToCharacter(left, ptable["character"], st.cm)
         end)
+        r.handling = false
         r.error = (r.error or "the cargo room delivery left some items") .. "; " .. n_left .. " entries went to you instead"
         if not ok_me then r.error = r.error .. ", and that failed too (" .. first_line(err_me) .. ")" end
     end
+end
+
+-- The patch itself, all of it under one pcall, as every patch callback of the mod: a callback that raises is logged by
+-- LuaCs and the original then runs, whatever it set (LuaPatcherService.cs:632-634, 766-783), which would hand out again
+-- what the sub's delivery spawned. One that raised before the sub's delivery took anything: the original runs (to the
+-- character, went.me). After: the original is skipped (nothing is delivered twice), what is not Delivered goes to the
+-- character (an item whose Delivered cannot be read counts as delivered), and the error is recorded (r.error).
+local function on_deliver_to_character(_, ptable)
+    local r = redirect
+    if r == nil or r.handling then return end
+    local st = { items = {}, n = 0, sub = false, took = false, to_me = false, cm = nil, }
+    local ok, err = pcall(redirect_delivery, r, ptable, st)
     r.handling = false
-    -- The sub's delivery (and the character's, for what it left) has handed out every item: the original would hand
-    -- them out again.
+    if ok then return end
+    local took = st.took
+    for i = 1, st.n do
+        if took or not st.sub then break end
+        local ok_d, delivered = pcall(function() return st.items[i].Delivered end)
+        took = not ok_d or delivered == true
+    end
+    local why = "the cargo room delivery raised (" .. first_line(err) .. ")"
+    if not took then
+        r.went.me = true
+        r.error = why .. "; the goods went to you instead"
+        return
+    end
     ptable.PreventExecution = true
+    r.went.cargo = true
+    r.error = (r.error ~= nil and (r.error .. "; then ") or "") .. why
+    if st.to_me then return end
+    local left, n_left = {}, 0
+    for i = 1, st.n do
+        local ok_d, delivered = pcall(function() return st.items[i].Delivered end)
+        if ok_d and delivered ~= true then
+            n_left = n_left + 1
+            left[n_left] = st.items[i]
+        end
+    end
+    if n_left == 0 then return end
+    r.went.me = true
+    r.handling = true
+    local ok_me, err_me = pcall(function()
+        CargoManager.DeliverItemsToCharacter(left, ptable["character"], st.cm)
+    end)
+    r.handling = false
+    r.error = r.error .. "; " .. n_left .. " entries went to you instead"
+    if not ok_me then r.error = r.error .. ", and that failed too (" .. first_line(err_me) .. ")" end
 end
 
 -- Installs the redirect's patch; returns whether it is installed. One that cannot be: Cargo purchases arrive when the
@@ -457,11 +507,16 @@ end
 -- Whether a purchase may be made now, and where. needs_merchant: the BuyNeedsMerchant switch. Returns a state and,
 -- when it is "ok", the context { campaign, cm, location, stores = array of StoreInfo it may buy from, merchant_store,
 -- multiplayer }. States: "unavailable" (a failed install, or an error during a purchase), "campaign", "outpost" and
--- "merchant" (outpost.place and outpost.reach). Buying needs no permission (Store.HasPermissionToUseTab, Store.cs:251).
+-- "merchant" (outpost.place and outpost.reach), and "character": the player controls no character (single player and
+-- multiplayer). The game's purchase then delivers what it delivers at once to the sub itself, never through the redirect,
+-- and with no cargo spawn point it spawns nothing for what it charged (PurchaseItems, CargoManager.cs:626-641, 978-993);
+-- the store screen itself needs a character to talk to the merchant. Buying needs no permission
+-- (Store.HasPermissionToUseTab, Store.cs:251).
 function M.status(needs_merchant)
     if not available then return "unavailable", nil end
     local where, place = outpost.place()
     if where ~= "ok" then return where, nil end
+    if Character.Controlled == nil then return "character", nil end
     local cm = place.campaign.CargoManager
     if cm == nil then return "unavailable", nil end
     local reach, stores, merchant_store, multiplayer = outpost.reach(place.stores, needs_merchant)
@@ -479,7 +534,7 @@ end
 
 -- Where a purchase made now goes (M.delivery) with the BuyDelivery setting's value mode.
 function M.delivery_now(mode, multiplayer)
-    return M.delivery(mode, multiplayer, M.immediate_allowed(), patch_ok, Character.Controlled == nil)
+    return M.delivery(mode, multiplayer, M.immediate_allowed(), patch_ok)
 end
 
 -- Reading the stores ---------------------------------------------------------------------------------------------
@@ -585,13 +640,15 @@ end
 -- A read of what the stores sell, spread over frames by read_step. ctx: status's; describe(prefab, pid): the item
 -- type's { name, icon, categories } for the list, read once per type.
 function M.new_read(ctx, describe)
-    return { ctx = ctx, describe = describe, phase = "stores", si = 1, stores = {}, n_stores = 0, entries = {},
-        n_entries = 0, next = 1, groups = {}, n_groups = 0, by_pid = {}, lines = {}, skipped = 0, }
+    return { ctx = ctx, describe = describe, phase = "stores", si = 1, store = nil, stock = nil, n_stock = 0, sj = 1,
+        stores = {}, n_stores = 0, entries = {}, n_entries = 0, next = 1, groups = {}, n_groups = 0, by_pid = {},
+        lines = {}, skipped = 0, gi = 1, names = {}, n_names = 0, by_name = {}, }
 end
 
 -- One stock entry of a read: listed when the store screen would list it (CanBeBoughtFrom and CanCharacterBuy,
 -- Store.cs:1176) and the store has some left (left_at), with its price (StoreInfo.GetAdjustedItemBuyPrice,
--- Location.cs:482-543, what PurchaseItems charges, CargoManager.cs:596, 665-682) and its reputation shortfall.
+-- Location.cs:482-543, what PurchaseItems charges, CargoManager.cs:596, 665-682) and its reputation shortfall. The line
+-- is made before its item type's group is added, so an entry that raises leaves no group with no lines.
 local function read_entry(read, e)
     local s = e.store
     local info = s.info
@@ -601,6 +658,10 @@ local function read_entry(read, e)
     local left = left_at(read.ctx.cm, info, prefab, e.stock)
     if left <= 0 then return end
     local pid = e.pid
+    local line = { key = M.line_key(pid, s.id), pid = pid, prefab = prefab, store = s.id, store_name = s.name,
+        available = left, price = tonumber(info.GetAdjustedItemBuyPrice(prefab)) or 0,
+        rep = shortfall(read.ctx.campaign, s, price_info), }
+    if s.bought ~= nil then line.bought = s.bought[pid] end
     local group = read.by_pid[pid]
     if group == nil then
         local shown = read.describe(prefab, pid)
@@ -610,10 +671,7 @@ local function read_entry(read, e)
         read.n_groups = read.n_groups + 1
         read.groups[read.n_groups] = group
     end
-    local line = { key = M.line_key(pid, s.id), pid = pid, prefab = prefab, store = s.id, store_name = s.name,
-        available = left, price = tonumber(info.GetAdjustedItemBuyPrice(prefab)) or 0,
-        rep = shortfall(read.ctx.campaign, s, price_info), group = group, }
-    if s.bought ~= nil then line.bought = s.bought[pid] end
+    line.group = group
     group.n_lines = group.n_lines + 1
     group.lines[group.n_lines] = line
     read.lines[line.key] = line
@@ -625,46 +683,63 @@ local function line_before(a, b)
     return a.store < b.store
 end
 
--- One frame of a read: first each store's stock (one store a frame: StoreInfo.Stock, a List<PurchasedItem> read once,
--- which reaches Lua as a copy; its factions; in multiplayer its purchases by delivery), then the stock entries
--- (read_entry), then the result. A frame reads at most entries_budget entries (ENTRIES_PER_FRAME) and stops once M.clock
--- reaches deadline (nil: no time limit), after one entry at least. An entry that throws is skipped and counted.
--- Returns true once read.result is set ({ groups (by name; each with lines cheapest first, n_lines, total (what its
--- stores whose reputation is met have left), best (the lowest such price, nil when none), lowest (the lowest price of
--- any line)), by_pid, lines = { [key] = line }, stores (array of { id, info, name }), skipped }); a line is { key, pid,
--- prefab, store, store_name, available, price, rep (reputation_shortfall's), bought (multiplayer) }.
+-- One frame of a read, in phases, each spread over frames by deadline (M.clock; nil: no time limit), a frame stopping
+-- once it has passed, after one unit of work at least: "stores", each store begun (its factions; in multiplayer its
+-- purchases by delivery; StoreInfo.Stock, a List<PurchasedItem> read once, which reaches Lua as a copy made in one go,
+-- about 0.2 ms for 415 entries on MoonSharp) and then its stock walked an entry at a time; "entries", the stock entries
+-- read (read_entry), at most entries_budget a frame (ENTRIES_PER_FRAME); "lines", each item type's lines sorted, its
+-- totals and its name filed for the sort; then the item types sorted, in a frame of their own (table.sort cannot be
+-- split): their distinct names with no Lua comparator (the < a comparator would use), then the item types of one name by
+-- identifier. An entry that throws is skipped and counted. Returns true once read.result is set ({ groups (by name,
+-- then identifier; each with lines cheapest first, n_lines, total (what its stores whose reputation is met have left),
+-- best (the lowest such price, nil when none), lowest (the lowest price of any line)), by_pid, lines = { [key] = line },
+-- stores (array of { id, info, name }), skipped }); a line is { key, pid, prefab, store, store_name, available, price,
+-- rep (reputation_shortfall's), bought (multiplayer) }.
 function M.read_step(read, entries_budget, deadline)
     local clock = M.clock
     local ctx = read.ctx
-    if read.phase == "stores" then
-        local info = ctx.stores[read.si]
-        if info ~= nil then
-            local s = store_entry(info)
-            s.own, s.faction, s.secondary = store_factions(info)
-            if ctx.multiplayer then s.bought = bought_by_delivery(ctx.cm, info) end
-            read.n_stores = read.n_stores + 1
-            read.stores[read.n_stores] = s
-            local n = read.n_entries
-            for spi in iter_clr(info.Stock) do
-                if spi ~= nil then
-                    local ok, prefab = pcall(function() return spi.ItemPrefab end)
-                    local stock = tonumber(spi.Quantity) or 0
-                    if not ok or prefab == nil then
-                        read.skipped = read.skipped + 1
-                        if not ok then try("Buy.stock", function() error(prefab, 0) end) end
-                    elseif stock > 0 then
-                        n = n + 1
-                        read.entries[n] = { store = s, prefab = prefab, pid = tostring(prefab.Identifier), stock = stock, }
-                    end
+    local units = 0
+    while read.phase == "stores" do
+        if units > 0 and deadline ~= nil and clock() >= deadline then return false end
+        units = units + 1
+        local s = read.store
+        if s == nil then
+            local info = ctx.stores[read.si]
+            if info == nil then
+                read.phase = "entries"
+            else
+                s = store_entry(info)
+                s.own, s.faction, s.secondary = store_factions(info)
+                if ctx.multiplayer then s.bought = bought_by_delivery(ctx.cm, info) end
+                read.n_stores = read.n_stores + 1
+                read.stores[read.n_stores] = s
+                local stock, n = {}, 0
+                for spi in iter_clr(info.Stock) do
+                    n = n + 1
+                    stock[n] = spi
                 end
+                read.store, read.stock, read.n_stock, read.sj = s, stock, n, 1
             end
-            read.n_entries = n
+        elseif read.sj > read.n_stock then
+            read.store, read.stock = nil, nil
             read.si = read.si + 1
-            return false
+        else
+            local spi = read.stock[read.sj]
+            read.sj = read.sj + 1
+            local ok, prefab = pcall(function() return spi.ItemPrefab end)
+            local stock = tonumber(spi.Quantity) or 0
+            if not ok or prefab == nil then
+                read.skipped = read.skipped + 1
+                if not ok then try("Buy.stock", function() error(prefab, 0) end) end
+            elseif stock > 0 then
+                local n = read.n_entries + 1
+                read.entries[n] = { store = s, prefab = prefab, pid = tostring(prefab.Identifier), stock = stock, }
+                read.n_entries = n
+            end
         end
-        read.phase = "entries"
     end
     if read.phase == "entries" then
+        if units > 0 and deadline ~= nil and clock() >= deadline then return false end
         local last = math.min(read.n_entries, read.next + (entries_budget or M.ENTRIES_PER_FRAME) - 1)
         local i = read.next
         while i <= last do
@@ -674,31 +749,54 @@ function M.read_step(read, entries_budget, deadline)
                 try("Buy.entry", function() error(err, 0) end)
             end
             i = i + 1
+            units = units + 1
             if deadline ~= nil and clock() >= deadline then break end
         end
         read.next = i
         if read.next <= read.n_entries then return false end
         read.entries = nil
+        read.phase = "lines"
     end
-    for g = 1, read.n_groups do
-        local group = read.groups[g]
-        table.sort(group.lines, line_before)
-        local total, best, lowest = 0, nil, nil
-        for i = 1, group.n_lines do
-            local line = group.lines[i]
-            if lowest == nil or line.price < lowest then lowest = line.price end
-            if line.rep == nil then
-                total = total + line.available
-                if best == nil or line.price < best then best = line.price end
+    while read.phase == "lines" do
+        if units > 0 and deadline ~= nil and clock() >= deadline then return false end
+        local group = read.groups[read.gi]
+        if group == nil then
+            read.phase = "sort"
+        else
+            units = units + 1
+            read.gi = read.gi + 1
+            table.sort(group.lines, line_before)
+            local total, best, lowest = 0, nil, nil
+            for i = 1, group.n_lines do
+                local line = group.lines[i]
+                if lowest == nil or line.price < lowest then lowest = line.price end
+                if line.rep == nil then
+                    total = total + line.available
+                    if best == nil or line.price < best then best = line.price end
+                end
+            end
+            group.total, group.best, group.lowest = total, best, lowest
+            local same = read.by_name[group.lower_name]
+            if same == nil then
+                read.by_name[group.lower_name] = { group, }
+                read.n_names = read.n_names + 1
+                read.names[read.n_names] = group.lower_name
+            else
+                same[#same + 1] = group
             end
         end
-        group.total, group.best, group.lowest = total, best, lowest
     end
-    table.sort(read.groups, function(a, b)
-        if a.lower_name ~= b.lower_name then return a.lower_name < b.lower_name end
-        return a.pid < b.pid
-    end)
-    read.result = { groups = read.groups, by_pid = read.by_pid, lines = read.lines, stores = read.stores,
+    -- The sort, in a frame of its own.
+    if units > 0 then return false end
+    table.sort(read.names)
+    local groups = {}
+    for _, name in ipairs(read.names) do
+        local same = read.by_name[name]
+        if #same > 1 then table.sort(same, function(a, b) return a.pid < b.pid end) end
+        for _, group in ipairs(same) do groups[#groups + 1] = group end
+    end
+    read.groups, read.names, read.by_name = groups, nil, nil
+    read.result = { groups = groups, by_pid = read.by_pid, lines = read.lines, stores = read.stores,
         skipped = read.skipped, }
     read.phase = "done"
     return true
@@ -779,10 +877,14 @@ local function check_cart(ctx, cart, lines, immediate)
 end
 
 -- The campaign state sent to the server (Game.Client.SendCampaignState) after a store's purchase, as the store screen
--- does (Store.cs:2476). A send that throws sets summary.send_failed and raises with its cause.
+-- does (Store.cs:2476). One that went through carries everything bought so far (summary.sent_count, sent_money); one
+-- that throws sets summary.send_failed and raises with its cause.
 local function send_purchase(summary, after)
     local sent, why = pcall(function() Game.Client.SendCampaignState() end)
-    if sent then return end
+    if sent then
+        summary.sent_count, summary.sent_money = summary.count, summary.money
+        return
+    end
     summary.send_failed = true
     error((after ~= nil and (after .. "; then ") or "") .. "the purchase could not be sent to the server ("
         .. first_line(why) .. ")", 0)
@@ -792,9 +894,10 @@ end
 -- false) call (Store.cs:2475; false: the store screen's buy crate is left as it is), each PurchasedItem with
 -- DeliverImmediately as plan says, the redirect set around the call when plan.redirect. What was bought is the game's
 -- own count (CargoManager.GetPurchasedItemCount before and after: PurchaseItems skips an entry it cannot charge for,
--- CargoManager.cs:604-609), added to summary at the price each read at Yes (what PurchaseItems charges). In
--- multiplayer the campaign state is sent at once, also after an error that left something bought; then the error
--- raises.
+-- CargoManager.cs:604-609), added to summary at the price each read at Yes (what PurchaseItems charges). With the
+-- redirect set, something bought that it never saw (its patch did not run) went to the player: counted as went.me,
+-- logged once. In multiplayer the campaign state is sent at once, also after an error that left something bought and
+-- after a count that raised; then the error raises.
 local function buy_part(ctx, part, plan, summary)
     local info = part.s.info
     local items, before = {}, {}
@@ -824,16 +927,20 @@ local function buy_part(ctx, part, plan, summary)
         end
     end)
     if r ~= nil then
+        if bought > 0 and not r.went.cargo and not r.went.me then
+            r.went.me = true
+            r.error = r.error or "the cargo room delivery did not run; the goods went to you instead"
+        end
         if r.went.cargo then summary.went.cargo = true end
         if r.went.me then summary.went.me = true end
         if r.went.partial then summary.went.partial = true end
         if r.error ~= nil then try("Buy.deliver", function() error(r.error, 0) end) end
     end
-    if not ok then
-        if bought > 0 and ctx.multiplayer then send_purchase(summary, first_line(err)) end
-        error(err, 0)
+    if not ok or not ok_count then
+        local failure = ok and err_count or err
+        if ctx.multiplayer and (bought > 0 or not ok_count) then send_purchase(summary, first_line(failure)) end
+        error(failure, 0)
     end
-    if not ok_count then error(err_count, 0) end
     if ctx.multiplayer then send_purchase(summary) end
 end
 
@@ -846,12 +953,13 @@ end
 -- counted as bought), money (their price), bought ({ [line key] = qty }), multiplayer, state (status's when it was
 -- not "ok", or "offer"), delivery (M.delivery's), went ({ cargo, me, partial }: where the redirect put the goods;
 -- partial: its delivery stopped part way), error (why the purchase stopped part way, nil when it did not; what was
--- bought before is in the rest), send_failed }. status raising raises (nothing bought). The caller logs an error once
+-- bought before is in the rest), send_failed, sent_count and sent_money (multiplayer: what the sends that went through
+-- carried) }. status raising raises (nothing bought). The caller logs an error once
 -- and buys nothing more.
 function M.buy(cart, lines, needs_merchant, mode, quote)
     local state, ctx = M.status(needs_merchant)
     local summary = { count = 0, money = 0, bought = {}, multiplayer = Game.IsMultiplayer == true, state = state,
-        delivery = nil, went = {}, error = nil, }
+        delivery = nil, went = {}, error = nil, sent_count = 0, sent_money = 0, }
     if state ~= "ok" then return summary end
     local ok, err = pcall(function()
         local plan = M.delivery_now(mode, ctx.multiplayer)

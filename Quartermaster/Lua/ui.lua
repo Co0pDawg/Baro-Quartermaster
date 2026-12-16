@@ -1,9 +1,9 @@
 -- Quartermaster window UI helpers, shared by the window (tablet.lua: the Manifest) and its list-with-cart tabs
--- (sell_tab.lua, and the next): row heights, text blocks written only when their text changed, text cut to its
--- column, a list's layout kept or appended, placeholders and notes, row layouts, buttons, a quantity picker, a footer,
--- item icons, money and template texts, the game's yes/no box and the game's short messages. Nothing here depends on
--- selling or on the store feature. Loaded by tablet.lua via dofile; tabs reach it as the window's ui (Quartermaster.
--- tablet.ui). Client-side only.
+-- (sell_tab.lua and buy_tab.lua): row heights, text blocks written only when their text changed, text cut to its
+-- column, a list's layout kept or appended, placeholders and notes, row layouts, buttons and their labels' widths, a
+-- quantity picker, a footer, item icons, money and template texts, the game's yes/no box and the game's short messages.
+-- Nothing here depends on selling or on the store feature. Loaded by tablet.lua via dofile; tabs reach it as the
+-- window's ui (Quartermaster.tablet.ui). Client-side only.
 -- luacheck: read globals Quartermaster GUI Vector2 Point TextManager Color
 
 local SBQ = Quartermaster
@@ -279,6 +279,19 @@ function M.button(layout, width, label, user_data, on_click, try)
         return true
     end
     return button
+end
+
+-- GUIButtonSmall's padding each side (Content/UI/style.xml:334-346).
+M.BUTTON_PAD = 10
+
+-- A label's width in pixels on a GUIButtonSmall: its text in capitals at GUIStyle.Font (the style names none), which is
+-- generous for a label set when its button is built (it keeps its case), and pad pixels each side (BUTTON_PAD when
+-- nil). A font that cannot measure counts 10 pixels a character.
+function M.button_px(label, pad)
+    local caps = string.upper(label)
+    local ok, x = pcall(function() return GUI.Style.Font.MeasureString(make_raw_lstring(caps)).X end)
+    if not ok or type(x) ~= "number" then x = 10 * #caps end
+    return x + 2 * (pad or M.BUTTON_PAD)
 end
 
 -- A quantity picker in a row: less ("-"), the quantity, more ("+"), all and none, each button's UserData prefix ..

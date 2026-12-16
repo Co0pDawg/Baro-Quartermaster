@@ -62,6 +62,7 @@
   <quartermaster.sellpartialsent>Sale sent: [count] items for [money], then the sale stopped. See the console (F3).</quartermaster.sellpartialsent>
   <quartermaster.sellnotsent>Sold [count] items for [money] here, but the sale could not be sent to the server. See the console (F3).</quartermaster.sellnotsent>
   <quartermaster.sellchanged>The cart changed, so nothing was sold. Click Sell again.</quartermaster.sellchanged>
+  <quartermaster.sellreloaded>Quartermaster was reloaded; nothing was sold.</quartermaster.sellreloaded>
   <quartermaster.selloffer>The offer changed, so nothing was sold. Click Sell again.</quartermaster.selloffer>
   <quartermaster.sellsuggest>Suggest</quartermaster.sellsuggest>
   <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping, and show only the items in the cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the cart. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
@@ -79,6 +80,7 @@
   <quartermaster.buycampaign>Buying works only in a campaign.</quartermaster.buycampaign>
   <quartermaster.buyoutpost>Buying works only while the sub is docked at a friendly outpost with a store.</quartermaster.buyoutpost>
   <quartermaster.buymerchant>Stand next to a merchant to buy.</quartermaster.buymerchant>
+  <quartermaster.buycharacter>You control no character.</quartermaster.buycharacter>
   <quartermaster.buyreading>Reading what the stores sell...</quartermaster.buyreading>
   <quartermaster.buyreadfailed>Could not read what the stores sell. See the console (F3).</quartermaster.buyreadfailed>
   <quartermaster.buyempty>The stores here have nothing for sale.</quartermaster.buyempty>
@@ -95,7 +97,7 @@
   <quartermaster.buyboxtext>Buy [count] items for [money]?</quartermaster.buyboxtext>
   <quartermaster.buywherecargo>They go to the sub's cargo room now.</quartermaster.buywherecargo>
   <quartermaster.buywheredeparture>They are put in the sub's cargo room when the next round starts.</quartermaster.buywheredeparture>
-  <quartermaster.buywhereme>They go to your inventory now.</quartermaster.buywhereme>
+  <quartermaster.buywhereme>They are handed to you now; any that do not fit are put at your feet.</quartermaster.buywhereme>
   <quartermaster.buywhyserver>This server does not allow delivery at once, so they come with the next round.</quartermaster.buywhyserver>
   <quartermaster.buywhymultiplayer>In multiplayer only the server can make items, so they come with the next round.</quartermaster.buywhymultiplayer>
   <quartermaster.buywhyredirect>The cargo room delivery could not be set up (see the console, F3), so they come with the next round.</quartermaster.buywhyredirect>
@@ -103,13 +105,14 @@
   <quartermaster.buysent>Purchase sent: [count] items for [money]. The server confirms it.</quartermaster.buysent>
   <quartermaster.buywentcargo>They are in the sub's cargo room.</quartermaster.buywentcargo>
   <quartermaster.buywentdeparture>They arrive in the cargo room when the next round starts.</quartermaster.buywentdeparture>
-  <quartermaster.buywentme>They are in your inventory.</quartermaster.buywentme>
-  <quartermaster.buywentmixed>Some are in the cargo room and the rest in your inventory. See the console (F3).</quartermaster.buywentmixed>
-  <quartermaster.buywentpartial>The cargo room delivery stopped part way, so some may be missing or in your inventory. See the console (F3).</quartermaster.buywentpartial>
+  <quartermaster.buywentme>They were handed to you; any that did not fit are at your feet.</quartermaster.buywentme>
+  <quartermaster.buywentmixed>Some are in the cargo room and the rest were handed to you (any that did not fit are at your feet). See the console (F3).</quartermaster.buywentmixed>
+  <quartermaster.buywentpartial>The cargo room delivery stopped part way, so some may be missing or were handed to you (any that did not fit are at your feet). See the console (F3).</quartermaster.buywentpartial>
   <quartermaster.buynothing>Nothing was bought.</quartermaster.buynothing>
   <quartermaster.buyfailed>The purchase stopped. See the console (F3).</quartermaster.buyfailed>
   <quartermaster.buypartial>Bought [count] items for [money], then the purchase stopped. See the console (F3).</quartermaster.buypartial>
-  <quartermaster.buynotsent>Bought [count] items for [money] here, but the purchase could not be sent to the server. See the console (F3).</quartermaster.buynotsent>
+  <quartermaster.buynotsent>Bought [count] items for [money] here, but this could not be sent to the server: it may still take them with your next store action, or drop them. Check your money. See the console (F3).</quartermaster.buynotsent>
+  <quartermaster.buyreloaded>Quartermaster was reloaded; nothing was bought.</quartermaster.buyreloaded>
   <quartermaster.buychanged>The cart changed, so nothing was bought. Click Buy again.</quartermaster.buychanged>
   <quartermaster.buyoffer>The offer changed, so nothing was bought. Click Buy again.</quartermaster.buyoffer>
   <quartermaster.buysuggest>Suggest</quartermaster.buysuggest>
@@ -121,6 +124,7 @@
   <quartermaster.buysuggestcounting>Counting what is aboard...</quartermaster.buysuggestcounting>
   <quartermaster.buysuggestcountfailed>Could not count what is aboard, so nothing was suggested.</quartermaster.buysuggestcountfailed>
   <quartermaster.buysuggestnone>Nothing is below its recommended level.</quartermaster.buysuggestnone>
+  <quartermaster.buysuggestskipped>[count] items aboard could not be counted.</quartermaster.buysuggestskipped>
   <quartermaster.buysuggestshort>Suggested up to [money] ([percent]% of your money); some are still short.</quartermaster.buysuggestshort>
   <quartermaster.buysuggestshortcart>Suggested up to [money], what the rest of the cart leaves; some are still short.</quartermaster.buysuggestshortcart>
   <quartermaster.buysuggestinfo>[count] aboard, [keep] recommended.</quartermaster.buysuggestinfo>
@@ -179,7 +183,7 @@
   <Quartermaster.SellNeedsMerchant.DisplayCategory>Quartermaster</Quartermaster.SellNeedsMerchant.DisplayCategory>
   <Quartermaster.SellSuggest.DisplayName>Suggest button on the Sell tab</Quartermaster.SellSuggest.DisplayName>
   <Quartermaster.SellSuggest.Description>Adds a Suggest button that fills the Sell tab's cart with surplus crafting materials.</Quartermaster.SellSuggest.Description>
-  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It sets each crafting material's row to every copy aboard above what is worth keeping (none when there is nothing beyond it), lowest quality first, sells nothing, and shows only the items in the cart (Show all brings back the whole list; a search still looks through everything). Copies the store would not sell, such as those the crew carries, count toward what is kept, as the Manifest last counted them; other rows are left as they are, and Clear empties the cart. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses are left alone. Hover over a row's name to see its numbers. The recipes are read once per load, the first time the Sell tab opens. When off, there is no button and nothing is read.</Quartermaster.SellSuggest.Tooltip>
+  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It sets each crafting material's row to every copy aboard above what is worth keeping (none when there is nothing beyond it), lowest quality first, sells nothing, and shows only the items in the cart (Show all brings back the whole list; a search still looks through everything). Copies the store would not sell, such as those the crew carries, count toward what is kept, as the Manifest last counted them; other rows are left as they are, and Clear empties the cart. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses are left alone. Hover over a row's name to see its numbers. The recipes are read once per load, by one scan shared with the Buy tab's Suggest, started the first time either tab is shown with its Suggest on. When off, there is no button, and this tab reads no recipes.</Quartermaster.SellSuggest.Tooltip>
   <Quartermaster.SellSuggest.DisplayCategory>Quartermaster</Quartermaster.SellSuggest.DisplayCategory>
   <Quartermaster.SellSuggestKeep.DisplayName>Suggest keeps (Sell and Buy)</Quartermaster.SellSuggestKeep.DisplayName>
   <Quartermaster.SellSuggestKeep.Description>The recommended level of each crafting material, for both Suggest buttons: Sell offers what is above it, Buy fills up to it.</Quartermaster.SellSuggestKeep.Description>

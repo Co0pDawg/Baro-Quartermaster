@@ -27,12 +27,24 @@ local function eq(name, got, want)
     check(name, got == want, "got " .. tostring(got) .. ", want " .. tostring(want))
 end
 
-local function run_test(name, fn)
-    current = name
-    local ok, err = pcall(fn)
-    if not ok then
-        failed = failed + 1
-        real_print("ERROR [" .. current .. "] " .. tostring(err))
+-- QM_PART=i/n runs only every n-th test, from the i-th (tools/run_moonsharp.ps1 -Parts n runs the n parts one after
+-- another, each in a process of its own); unset, every test runs. Read with a guard: os.getenv may be missing.
+local run_test
+do
+    local ok_env, part_env = pcall(function() return os.getenv("QM_PART") end)
+    local part, parts = string.match(ok_env and type(part_env) == "string" and part_env or "", "^(%d+)/(%d+)$")
+    part, parts = tonumber(part), tonumber(parts)
+    if parts == nil or parts < 1 then part, parts = 1, 1 end
+    local test_no = 0
+    run_test = function(name, fn)
+        test_no = test_no + 1
+        if test_no % parts ~= part % parts then return end
+        current = name
+        local ok, err = pcall(fn)
+        if not ok then
+            failed = failed + 1
+            real_print("ERROR [" .. current .. "] " .. tostring(err))
+        end
     end
 end
 
@@ -332,6 +344,7 @@ local function new_env(opts)
         logs = {},
         patches = {}, -- key = class.."."..method.."."..hookType -> { [id] = cb }
         patch_params = {}, -- key.."."..id -> the parameter types the patch named (a table), when it named them
+        patch_errors = {}, -- what patch callbacks raised (call_patched logs them and runs the original, as LuaCs)
         hooks = {}, -- eventName -> { [name] = fn }
         registered_types = {},
         exposed_members = {},
@@ -1417,7 +1430,9 @@ local function new_env(opts)
         end,
     }
 
-    -- Patch runner helper mirroring LuaPatcherService (with DynValue.IsVoid check!)
+    -- Patch runner helper mirroring LuaPatcherService (with DynValue.IsVoid check!). A callback that raises is logged
+    -- (env.patch_errors) and the original then runs, whatever PreventExecution was set to (LuaPatcherService.cs:632-634,
+    -- 766-783); an After callback that raises leaves the result as it was.
     function env.call_patched(class_name, method, instance, param_dict, orig_fn)
         local before_key = class_name .. "." .. method .. ".Before"
         local after_key = class_name .. "." .. method .. ".After"
@@ -1435,18 +1450,29 @@ local function new_env(opts)
             end,
         })
         if env.patches[before_key] ~= nil then
+            local raised = false
             for _, cb in pairs(env.patches[before_key]) do
-                cb(instance, ptable)
+                local ok, err = pcall(cb, instance, ptable)
+                if not ok then
+                    env.patch_errors[#env.patch_errors + 1] = tostring(err)
+                    raised = true
+                    break
+                end
                 if ptable.PreventExecution then return nil end
             end
+            if raised then ptable.PreventExecution = false end
         end
         local result = orig_fn()
         ptable.OriginalReturnValue = result
         if env.patches[after_key] ~= nil then
             for _, cb in pairs(env.patches[after_key]) do
-                local packed = table.pack(cb(instance, ptable))
-                if packed.n > 0 then
-                    result = packed[1]
+                local packed = table.pack(pcall(cb, instance, ptable))
+                if not packed[1] then
+                    env.patch_errors[#env.patch_errors + 1] = tostring(packed[2])
+                    break
+                end
+                if packed.n > 1 then
+                    result = packed[2]
                 end
             end
         end
@@ -5876,7 +5902,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     -- OG70: the free-slot slider runs 0 to 10, one step each.
     check("OG70 free slots slider 0 to 10", settings:find('Name="OrganizeFreeSlots" Type="rangeInt" Value="0" Min="0" '
         .. 'Max="10" Steps="11"', 1, true) ~= nil)
-    -- SG: the Suggest keep list offers the three scales, in sell.SUGGEST_SCALES' names.
+    -- SG: the Suggest keep list offers the three scales, in materials.SUGGEST_SCALES' names.
     local keep_block = settings:match('<Setting Name="SellSuggestKeep".-</Setting>') or ""
     local scales = {}
     for v in keep_block:gmatch('<Value Value="([^"]+)"') do scales[#scales + 1] = v end
@@ -12970,8 +12996,8 @@ run_test("OG87 Organize on close reads the contents when the cabinet opens and n
 end)
 
 -- Sell tab ----------------------------------------------------------------------------------------
--- The window's Sell tab (Lua/sell.lua, tablet.lua): sells sub items to the docked outpost's stores through
--- CargoManager.SellItems on the sub tab, steered by store.lua (store.sell_steered).
+-- The window's Sell tab (Lua/sell_tab.lua and sell.lua, in tablet.lua's window): sells sub items to the docked
+-- outpost's stores through CargoManager.SellItems on the sub tab, steered by store.lua (store.sell_steered).
 
 -- Checks allocate's result against what it was given: every line listed, each part positive and at that store's
 -- price, a line's parts its quantity and never above what was asked, asked = allocated + left out, no store paid
@@ -18561,7 +18587,7 @@ run_test("SV1g a quick sale in the narrowed view keeps it", function()
     eq("SV1g still narrowed", tostring(sv_narrowed(view)) .. "|" .. sv_heads(view), "true|" .. SV_VIEW)
 end)
 
-run_test("SL40 the quick buttons are as wide as their labels need at 1920x1080, side by side; an item type's row lines up "
+run_test("SL40b the quick buttons are as wide as their labels need at 1920x1080, side by side; an item type's row lines up "
     .. "with its lines with and without them; the Suggest button keeps its label's case when it changes", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
@@ -18587,18 +18613,18 @@ run_test("SL40 the quick buttons are as wide as their labels need at 1920x1080, 
         end
         return line
     end
-    lined_up("SL40 no quick buttons")
+    lined_up("SL40b no quick buttons")
     env.settings.QuickSell.Value = true
     sl_settle(env, view)
-    local line = lined_up("SL40 quick buttons")
+    local line = lined_up("SL40b quick buttons")
     -- The labels as the game draws them there, measured on a screenshot (pixels), in a list 836 pixels wide.
     local one_x, one_w = place(line, "qm_sell_one")
     local all_x, all_w = place(line, "qm_sell_every")
-    check("SL40 Sell 1 fits", one_w * 836 >= 56 + 8, tostring(one_w * 836))
-    check("SL40 Sell all fits", all_w * 836 >= 70 + 8, tostring(all_w * 836))
-    check("SL40 side by side", one_x + one_w <= all_x + 0.001 and all_x + all_w <= 1.001)
-    eq("SL40 Suggest's label keeps its case", view.sell.suggest.ForceUpperCase, 1)
-    eq("SL40 nothing logged", #qm_tablet_logs(env), 0)
+    check("SL40b Sell 1 fits", one_w * 836 >= 56 + 8, tostring(one_w * 836))
+    check("SL40b Sell all fits", all_w * 836 >= 70 + 8, tostring(all_w * 836))
+    check("SL40b side by side", one_x + one_w <= all_x + 0.001 and all_x + all_w <= 1.001)
+    eq("SL40b Suggest's label keeps its case", view.sell.suggest.ForceUpperCase, 1)
+    eq("SL40b nothing logged", #qm_tablet_logs(env), 0)
 end)
 
 -- Buy tab -----------------------------------------------------------------------------------------------------------
@@ -18643,6 +18669,7 @@ local function buy_tests()
     -- "after" once it has charged and delivered. DeliverItemsToSub: W.no_cargo_spawn returns at once, nothing spawned (no
     -- cargo or human waypoint, no hull: :976-995); W.sub_fail = { entry, delivered } raises at that entry, after its
     -- Delivered is set (delivered true: the game's order, :1006-1008) or before. W.char_fail: DeliverItemsToCharacter raises.
+    -- W.walk_fail: the enumerable DeliverItemsToCharacter's patches are handed raises on its first walk.
     local function bw_world(env, opts)
         opts = opts or {}
         if opts.on ~= false then env.settings.BuyingEnabled.Value = true end
@@ -18780,8 +18807,9 @@ local function buy_tests()
             end
         end
         local function deliver_to_character(items, ch, cm_arg)
+            local walk = W.walk_fail and function() error("simulated walk failure", 0) end or bw_walk_once(items)
             return env.call_patched("Barotrauma.CargoManager", "DeliverItemsToCharacter", nil,
-                { itemsToSpawn = bw_walk_once(items), character = ch, cargoManager = cm_arg, },
+                { itemsToSpawn = walk, character = ch, cargoManager = cm_arg, },
                 function() to_character(items) end)
         end
         function statics.DeliverItemsToCharacter(items, ch, cm_arg)
@@ -19385,7 +19413,8 @@ local function buy_tests()
         bw_row_click(view, "captainscap1", "more")
         bw_settle(env, view)
         box = bw_confirm(env, view)
-        eq("BY7b the box: to the inventory", box.text.SanitizedValue, "Buy 1 items for 67 mk? They go to your inventory now.")
+        eq("BY7b the box: to the player", box.text.SanitizedValue, "Buy 1 items for 67 mk? They are handed to you now; any "
+            .. "that do not fit are put at your feet.")
         env.immediate_allowed = false
         box.Buttons[1].OnClicked()
         eq("BY7b delivery no longer as the box said: nothing bought, said", #W.purchases .. "/" .. W.wallet .. "/"
@@ -19521,20 +19550,10 @@ local function buy_tests()
         eq("BY10 Departure", (buy_with("Departure")), "Buy 2 items for 134 mk? They are put in the sub's cargo room when the "
             .. "next round starts.|merchantcity|captainscap1:2:false|false||"
             .. "Bought 2 items for 134 mk. They arrive in the cargo room when the next round starts.")
-        eq("BY10 Me", (buy_with("Me")), "Buy 2 items for 134 mk? They go to your inventory now.|"
+        eq("BY10 Me", (buy_with("Me")), "Buy 2 items for 134 mk? They are handed to you now; any that do not fit are put at "
+            .. "your feet.|"
             .. "merchantcity|captainscap1:2:true|false|me:captainscap1,me:captainscap1|"
-            .. "Bought 2 items for 134 mk. They are in your inventory.")
-        -- No character controlled: the game itself delivers to the sub (PurchaseItems), and the texts say so.
-        local env0, W0, view0 = bw_ready(nil, nil, function(env2) env2.settings.BuyDelivery.Value = "Me" end)
-        bw_line_click(view0, "captainscap1", "merchantcity", "more")
-        bw_settle(env0, view0)
-        Character.Controlled = nil
-        Quartermaster.buy_tab.state(env0.now + Quartermaster.buy_tab.BUY_STATUS_INTERVAL)
-        local box0 = bw_confirm(env0, view0)
-        box0.Buttons[1].OnClicked()
-        eq("BY10 Me with no character", box0.text.SanitizedValue .. "|" .. bw_spawned(W0) .. "|" .. bw_last_message(env0),
-            "Buy 1 items for 67 mk? They go to the sub's cargo room now.|sub:captainscap1|"
-            .. "Bought 1 items for 67 mk. They are in the sub's cargo room.")
+            .. "Bought 2 items for 134 mk. They were handed to you; any that did not fit are at your feet.")
         local got, env = buy_with("Hold")
         eq("BY10 another value: Cargo", got, "Buy 2 items for 134 mk? They go to the sub's cargo room now.|"
             .. "merchantcity|captainscap1:2:true|false|sub:captainscap1,sub:captainscap1|"
@@ -19568,9 +19587,9 @@ local function buy_tests()
         eq("BY10b Departure", buy_with("Departure"), "Buy 2 items for 107 mk? They are put in the sub's cargo room when the "
             .. "next round starts.|merchantcity|captainscap1:1:false|false;merchantoutpost|clownmask:1:false|false|2||"
             .. sent .. "They arrive in the cargo room when the next round starts.")
-        eq("BY10b Me", buy_with("Me"), "Buy 2 items for 107 mk? They go to your inventory now.|"
-            .. "merchantcity|captainscap1:1:true|false;merchantoutpost|clownmask:1:true|false|2||"
-            .. sent .. "They are in your inventory.")
+        eq("BY10b Me", buy_with("Me"), "Buy 2 items for 107 mk? They are handed to you now; any that do not fit are put at "
+            .. "your feet.|merchantcity|captainscap1:1:true|false;merchantoutpost|clownmask:1:true|false|2||"
+            .. sent .. "They were handed to you; any that did not fit are at your feet.")
         -- A purchase that cannot be sent, and one that raised once it had charged (sent all the same).
         local function failing(edit)
             local env, W, view = bw_ready({ multiplayer = true, })
@@ -19583,8 +19602,8 @@ local function buy_tests()
             return #W.purchases .. "|" .. (#env.all_sends - sends) .. "|" .. bw_last_message(env)
         end
         eq("BY10b not sent", failing(function() Game.Client.SendCampaignState = function() error("no connection", 0) end end),
-            "1|0|Bought 1 items for 67 mk here, but the purchase could not be sent to the server. See the console (F3). "
-            .. "They arrive in the cargo room when the next round starts.")
+            "1|0|Bought 1 items for 67 mk here, but this could not be sent to the server: it may still take them with your "
+            .. "next store action, or drop them. Check your money. See the console (F3).")
         eq("BY10b raised after paying: sent", failing(function(W) W.fail_purchase[1] = "after" end),
             "1|1|Bought 1 items for 67 mk, then the purchase stopped. See the console (F3). They arrive in the cargo room "
             .. "when the next round starts.")
@@ -19629,11 +19648,11 @@ local function buy_tests()
         end
         local me = "me:captainscap1,me:captainscap1,me:clownmask"
         eq("BY11b no cargo spawn point", (cargo_buy(function(W) W.no_cargo_spawn = true end)),
-            me .. "|Bought 3 items for 174 mk. They are in your inventory.|0")
+            me .. "|Bought 3 items for 174 mk. They were handed to you; any that did not fit are at your feet.|0")
         eq("BY11b raised before its first item", (cargo_buy(function(W) W.sub_fail = { entry = 1, delivered = false, } end)),
-            me .. "|Bought 3 items for 174 mk. They are in your inventory.|1")
-        local partial = "Bought 3 items for 174 mk. The cargo room delivery stopped part way, so some may be missing or in "
-            .. "your inventory. See the console (F3)."
+            me .. "|Bought 3 items for 174 mk. They were handed to you; any that did not fit are at your feet.|1")
+        local partial = "Bought 3 items for 174 mk. The cargo room delivery stopped part way, so some may be missing or were "
+            .. "handed to you (any that did not fit are at your feet). See the console (F3)."
         eq("BY11b raised before the second entry", (cargo_buy(function(W) W.sub_fail = { entry = 2, delivered = false, } end)),
             "me:clownmask,sub:captainscap1,sub:captainscap1|" .. partial .. "|1")
         local got, env = cargo_buy(function(W) W.sub_fail = { entry = 2, delivered = true, } end)
@@ -19797,23 +19816,25 @@ local function buy_tests()
         local english = tf:read("*a")
         tf:close()
         local sf = assert(io.open(mod_dir .. "/Lua/buy_tab.lua", "rb"))
-        local src = sf:read("*a")
+        -- A fallback split over lines ("..." .. "...") read as one.
+        local src = sf:read("*a"):gsub('"%s*%.%.%s*"', "")
         sf:close()
         local n = 0
         for tag, fallback in src:gmatch('text%("quartermaster%.(%w+)",%s*"([^"]*)"%)') do
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 52)
+        eq("BY13 every text read", n, 55)
     end)
 
-    run_test("BY14 timing: 4 stores selling 150 item types each: the read spread over frames, a full redraw, worst frame",
-        function()
+    run_test("BY14 timing: 4 stores selling 400 item types each (vanilla merchants list up to about 370): the read spread "
+        .. "over frames, a full redraw, the read every 2 s, worst frame", function()
         local env = new_env({ multiplayer = false, })
         env.load_mod()
         local W = bw_world(env, { empty = true, })
         local sids = { "merchantcity", "merchantclown", "merchantoutpost", "merchantresearch", }
-        for t = 1, 150 do
+        local types = 400
+        for t = 1, types do
             local p = W.prefab(string.format("buyitem%03d", t), string.format("Buy Item %03d", t), QM_CAT.Misc)
             for s, sid in ipairs(sids) do W.stock(sid, p, 5 + s, 50 + (t + s) % 7) end
         end
@@ -19835,28 +19856,44 @@ local function buy_tests()
             until not b.reading and b.result ~= nil and not view.buy.dirty
             return frames, total, worst, reading
         end
+        local buy = Quartermaster.buy_tab.buy
+        -- The read's own worst frame (buy.read_step's), apart from the list's drawing.
+        local real_step, step_worst = buy.read_step, 0
+        buy.read_step = function(...)
+            local s0 = clock()
+            local done = real_step(...)
+            step_worst = math.max(step_worst, (clock() - s0) * 1000)
+            return done
+        end
         view.tab_buttons.buy.OnClicked()
         local f1, t1, w1, r1 = settle_timed()
+        local s1 = step_worst
+        -- The read every READ_INTERVAL while the tab is shown, nothing changed.
+        step_worst = 0
+        env.now = env.now + buy.READ_INTERVAL
+        local f3, t3, w3 = settle_timed()
+        local s3 = step_worst
+        buy.read_step = real_step
         -- A full redraw: every price changed, read again.
         for _, sid in ipairs(sids) do
             local info = W.stores[sid]
             for pid, price in pairs(info._buy) do info._buy[pid] = price + 1 end
         end
-        env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL
+        env.now = env.now + buy.READ_INTERVAL
         local f2, t2, w2 = settle_timed()
         -- One read alone, all at once.
-        local buy = Quartermaster.buy_tab.buy
         local _, ctx = buy.status(false)
         local read = buy.new_read(ctx, function(_, pid) return { name = pid, categories = {}, } end)
         local t0 = clock()
         while not buy.read_step(read, 1e9, nil) do end
         local one = (clock() - t0) * 1000
-        real_print(string.format("BY14 timing: 4 stores x 150 types (600 lines): first read and draw %d frames %.1f ms worst "
-            .. "frame %.2f ms; full redraw after new prices %d frames %.1f ms worst frame %.2f ms; one read alone %.1f ms",
-            f1, t1, w1, f2, t2, w2, one))
-        eq("BY14 every type", #read.result.groups, 150)
-        -- One store a frame, then at most 40 of the 600 entries a frame.
-        check("BY14 the read spread over frames", r1 >= 4 + 600 / 40 - 1, tostring(r1))
+        real_print(string.format("BY14 timing: 4 stores x %d types (%d lines): first read and draw %d frames %.1f ms worst "
+            .. "frame %.2f ms (the read's own %.2f ms); the read every 2 s %d frames %.1f ms worst frame %.2f ms (the "
+            .. "read's own %.2f ms); full redraw after new prices %d frames %.1f ms worst frame %.2f ms; one read alone %.1f "
+            .. "ms", types, 4 * types, f1, t1, w1, s1, f3, t3, w3, s3, f2, t2, w2, one))
+        eq("BY14 every type", #read.result.groups, types)
+        -- At most 40 of the 1,600 entries a frame.
+        check("BY14 the read spread over frames", r1 >= 4 * types / 40, tostring(r1))
     end)
 
     -- Buy Suggest (BS): the Buy tab's Suggest button fills the cart with the crafting materials below their recommended
@@ -20866,10 +20903,675 @@ local function buy_tests()
             check("BS9 short of money", (bw_last_message(env) or ""):find("still short", 1, true) ~= nil, bw_last_message(env))
             check("BS9 a world", W ~= nil)
         end)
+
+        run_test("BS10a items aboard the count could not read: Suggest still fills, and says how many after its other "
+            .. "message, or alone", function()
+            local function unreadable(env, W)
+                qm_unreadable(W.item(W.P.knife, { { _clr_type = QM_COMP .. "MeleeWeapon",
+                    _clr_bases = { [QM_COMP .. "Holdable"] = true, [QM_COMP .. "Pickable"] = true, }, }, },
+                    { hull = W.hulls.cargo, }))
+                check("BS10a a world", env ~= nil)
+            end
+            local env, _, view = bs_ready(nil, { money = 10000, edit = unreadable, })
+            bs_suggest(env, view)
+            eq("BS10a filled", bs_cart(), (bs_expected(bs_default_mats(), 5000)))
+            eq("BS10a said alone", bw_last_message(env), "1 items aboard could not be counted.")
+            env, _, view = bs_ready(nil, { money = 5000, edit = unreadable, })
+            bs_suggest(env, view)
+            eq("BS10a filled within the budget", bs_cart(), (bs_expected(bs_default_mats(), 2500)))
+            eq("BS10a said after the other message", bw_last_message(env), "Suggested up to " .. bs_money(2500)
+                .. " (50% of your money); some are still short. 1 items aboard could not be counted.")
+        end)
+
+        -- A Suggest click whose fill is worked out over frames (buy.clock a tick a call); edit(env, W, view) runs once
+        -- while it fills. Returns env, view and how many fills were planned.
+        local function bs_fill_edited(money, edit)
+            local env, W, view = bs_ready(nil, { money = money, })
+            local buy = Quartermaster.buy_tab.buy
+            local real_clock, real_new, t, plans = buy.clock, buy.new_suggest_fill, 0, 0
+            buy.clock = function()
+                t = t + 1
+                return t
+            end
+            buy.new_suggest_fill = function(...)
+                plans = plans + 1
+                return real_new(...)
+            end
+            view.buy.suggest.OnClicked()
+            local n = 0
+            while view.buy.pending ~= nil and view.buy.pending.fill == nil do
+                qm_frame(env)
+                n = n + 1
+                assert(n < 500, "never filling")
+            end
+            check("BS10 filling", view.buy.pending ~= nil and view.buy.pending.fill.job.done == false)
+            edit(env, W, view)
+            bs_wait(env, view)
+            buy.clock, buy.new_suggest_fill = real_clock, real_new
+            return env, view, plans
+        end
+
+        run_test("BS10b the cart edited while the fill is worked out: planned again from the cart as it is then, within "
+            .. "what the rest of the cart leaves", function()
+            -- 3000: the share is 1500; 6 x 300 of genetic material put in meanwhile leaves 1200.
+            local env, view, plans = bs_fill_edited(3000, function(env2, _, view2)
+                bw_line_click(view2, "geneticmaterial_unresearched", "merchantcity", "all")
+                qm_frame(env2)
+            end)
+            eq("BS10b planned twice", plans, 2)
+            eq("BS10b the genetic material kept", bw_cart():match("genetic[^,]*"), "geneticmaterial_unresearched/merchantcity=6")
+            eq("BS10b the fill within what is left", bs_cart(), (bs_expected(bs_default_mats(), 1200)))
+            eq("BS10b said", bw_last_message(env), "Suggested up to " .. bs_money(1200) .. ", what the rest of the cart "
+                .. "leaves; some are still short.")
+            check("BS10b a view", view ~= nil)
+        end)
+
+        run_test("BS10c a new read pricing the filled lines above the budget while the fill is worked out: planned again "
+            .. "at the new prices, within the budget; a new read that does not is kept", function()
+            local function dearer(factor)
+                return function(env2, W, _)
+                    local buy = Quartermaster.buy_tab.buy
+                    local real_step = buy.suggest_fill_step
+                    buy.suggest_fill_step = function() return false end
+                    for _, info in pairs(W.stores) do
+                        for pid, price in pairs(info._buy) do
+                            if W.mats[pid] ~= nil then info._buy[pid] = math.floor(price * factor) end
+                        end
+                    end
+                    env2.now = env2.now + buy.READ_INTERVAL
+                    for _ = 1, 30 do qm_frame(env2) end
+                    buy.suggest_fill_step = real_step
+                end
+            end
+            local env, _, plans = bs_fill_edited(5000, dearer(2))
+            eq("BS10c planned twice", plans, 2)
+            local quote = Quartermaster.buy_tab.buy.cart_total(bw_get().cart, bw_get().result.lines)
+            check("BS10c within the budget at the new prices", quote.total <= 2500 and quote.total > 2000, tostring(quote.total))
+            eq("BS10c said", bw_last_message(env), "Suggested up to " .. bs_money(2500) .. " (50% of your money); some "
+                .. "are still short.")
+            local _, _, plans2 = bs_fill_edited(5000, dearer(1))
+            eq("BS10c the same prices: planned once", plans2, 1)
+        end)
+
+        run_test("BS10d a quantity of a common material set by hand is replaced by Suggest's: its lines are the fill's",
+            function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            bw_line_click(view, "steel", "merchantoutpost", "more")
+            bw_line_click(view, "steel", "merchantoutpost", "more")
+            bw_line_click(view, "steel", "merchantcity", "more")
+            bw_settle(env, view)
+            eq("BS10d set by hand", bs_cart(), "steel/merchantcity=1,steel/merchantoutpost=2")
+            bs_suggest(env, view)
+            -- 40 aboard, 64 kept: 24, research's 6 at 28 first, then 18 of the city's 20 at 35.
+            eq("BS10d replaced by the fill", bw_cart():match("steel/merchantcity=%d+") .. ","
+                .. tostring(bw_cart():match("steel/merchantoutpost=%d+")) .. "," .. bw_cart():match("steel/merchantresearch=%d+"),
+                "steel/merchantcity=18,nil,steel/merchantresearch=6")
+        end)
+
+        run_test("BS10e a short budget, worked out by hand: 200 mk, 50%: 100 mk; steel 60 of 64 (28 mk), plastic 62 of 64 "
+            .. "(45 mk), rubber 31 of 32 (20 mk), one store each", function()
+            -- Shares: steel 60/64 lowest: +1 (72 left), 61/64 still lowest: +1 (44 left); then steel 62/64, plastic
+            -- 62/64 and rubber 31/32 tie, steel has the most recipes: +1 (16 left), 63/64; then plastic (52 recipes) at
+            -- 45 and rubber at 20 do not fit in 16, nor steel at 28: done, short.
+            local env, _, view = bs_ready(nil, { money = 200, aboard = { steel = 60, plastic = 62, rubber = 31, },
+                stock = { steel = { { "merchantresearch", 6, 28, }, }, plastic = { { "merchantresearch", 12, 45, }, },
+                    rubber = { { "merchantresearch", 7, 20, }, }, }, })
+            bs_suggest(env, view)
+            eq("BS10e the cart", bs_cart(), "steel/merchantresearch=3")
+            eq("BS10e said", bw_last_message(env), "Suggested up to 100 mk (50% of your money); some are still short.")
+        end)
     end
+    -- The review panel's fixes (a function of its own: the main chunk holds at most 200 locals).
+    local function buy_fix_tests()
+        run_test("BY15 no controlled character (single player and multiplayer): the tab greyed with why, and a box "
+            .. "already open buys nothing at Yes", function()
+            for _, mp in ipairs({ false, true, }) do
+                local label = "BY15 " .. (mp and "multiplayer" or "single player")
+                local env, W, view = bw_ready({ multiplayer = mp, })
+                bw_line_click(view, "captainscap1", "merchantcity", "more")
+                bw_settle(env, view)
+                local box = bw_confirm(env, view)
+                local sends = #env.all_sends
+                local captain = Character.Controlled
+                Character.Controlled = nil
+                eq(label .. ": status", (Quartermaster.buy_tab.buy.status(false)), "character")
+                box.Buttons[1].OnClicked()
+                eq(label .. ": Yes buys nothing", bw_purchases(W) .. "|" .. bw_spawned(W) .. "|" .. bw_last_message(env),
+                    "||You control no character.")
+                eq(label .. ": nothing sent", #env.all_sends - sends, 0)
+                -- The window closes with no controlled character; the tab's state as a window would read it.
+                env.now = env.now + Quartermaster.buy_tab.BUY_STATUS_INTERVAL
+                eq(label .. ": greyed with why", table.concat({ Quartermaster.buy_tab.state(env.now), }, "/"),
+                    "greyed/You control no character.")
+                Character.Controlled = captain
+                env.now = env.now + Quartermaster.buy_tab.BUY_STATUS_INTERVAL
+                eq(label .. ": live again", (Quartermaster.buy_tab.state(env.now)), "ok")
+            end
+        end)
+
+        run_test("BY16 multiplayer, the second store's state not sent: the message says what was sent and where it "
+            .. "goes, then what was not, with no word of where", function()
+            local env, W, view = bw_ready({ multiplayer = true, })
+            bw_line_click(view, "captainscap1", "merchantcity", "more")
+            bw_line_click(view, "clownmask", "merchantoutpost", "more")
+            bw_settle(env, view)
+            local real_send, sends = Game.Client.SendCampaignState, 0
+            Game.Client.SendCampaignState = function(...)
+                sends = sends + 1
+                if sends == 2 then error("no connection", 0) end
+                return real_send(...)
+            end
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            eq("BY16 both bought here", #W.purchases, 2)
+            eq("BY16 said", bw_last_message(env), "Purchase sent: 1 items for 67 mk. The server confirms it. They arrive "
+                .. "in the cargo room when the next round starts. Bought 1 items for 40 mk here, but this could not be "
+                .. "sent to the server: it may still take them with your next store action, or drop them. Check your "
+                .. "money. See the console (F3).")
+        end)
+
+        run_test("BY9b multiplayer: the count after PurchaseItems raising still sends the campaign state once, then "
+            .. "stops", function()
+            local env, W, view = bw_ready({ multiplayer = true, })
+            bw_line_click(view, "captainscap1", "merchantcity", "more")
+            bw_line_click(view, "clownmask", "merchantoutpost", "more")
+            bw_settle(env, view)
+            local sends = #env.all_sends
+            local cm_raw = W.w.cm_raw
+            local real_count = cm_raw.GetPurchasedItemCount
+            cm_raw.GetPurchasedItemCount = function(...)
+                if #W.purchases > 0 then error("simulated count failure", 0) end
+                return real_count(...)
+            end
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            eq("BY9b one store bought, its state sent once", #W.purchases .. "|" .. (#env.all_sends - sends), "1|1")
+            eq("BY9b logged once", qm_count_logs(env, "simulated count failure"), 1)
+        end)
+
+        run_test("BY3c an item type one store sells whose price raises: no row for it (the read counts it as skipped), "
+            .. "the others as before", function()
+            local env, W, view = bw_ready(nil, nil, function(_, W2)
+                local odd = W2.prefab("bw_odd", "Odd Thing", QM_CAT.Misc)
+                W2.stock("merchantoutpost", odd, 2, 10)
+                local info = W2.stores.merchantoutpost
+                local real_price = info.GetAdjustedItemBuyPrice
+                function info.GetAdjustedItemBuyPrice(prefab)
+                    if prefab == odd then error("simulated price failure", 0) end
+                    return real_price(prefab)
+                end
+            end)
+            check("BY3c a world", W ~= nil)
+            eq("BY3c no row for it; the note", bw_list(view), "qm_partial," .. BW_ALL)
+            eq("BY3c skipped", bw_get().result.skipped, 1)
+            eq("BY3c no item type without lines", bw_get().result.by_pid.bw_odd, nil)
+            bw_settle(env, view)
+        end)
+
+        run_test("BY11e the redirect under one pcall: raising once the sub's delivery took something hands nothing out "
+            .. "twice; raising before it took anything, or never running, sends the goods to the player, said once",
+            function()
+            local function cargo_buy(edit)
+                local env, W, view = bw_ready()
+                bw_line_click(view, "captainscap1", "merchantcity", "more")
+                bw_line_click(view, "captainscap1", "merchantcity", "more")
+                bw_line_click(view, "clownmask", "merchantcity", "more")
+                bw_settle(env, view)
+                local box = bw_confirm(env, view)
+                edit(W, env)
+                box.Buttons[1].OnClicked()
+                return bw_spawned(W) .. "|" .. bw_last_message(env), env, W
+            end
+            local partial = "Bought 3 items for 174 mk. The cargo room delivery stopped part way, so some may be missing "
+                .. "or were handed to you (any that did not fit are at your feet). See the console (F3)."
+            local me_text = "Bought 3 items for 174 mk. They were handed to you; any that did not fit are at your feet."
+            -- The mask's entry is marked delivered, then the sub's delivery raises; reading its identifier for the
+            -- message raises too (its first read is PurchaseItems' own).
+            local got, env = cargo_buy(function(W, env2)
+                W.sub_fail = { entry = 2, delivered = true, }
+                local real_new = env2.new_purchased_item
+                env2.new_purchased_item = function(prefab, qty)
+                    local pi = real_new(prefab, qty)
+                    if prefab ~= W.mask then return pi end
+                    local id, reads = pi.ItemPrefabIdentifier, 0
+                    pi.ItemPrefabIdentifier = nil
+                    return setmetatable(pi, { __index = function(_, k)
+                        if k ~= "ItemPrefabIdentifier" then return nil end
+                        reads = reads + 1
+                        if reads == 2 then error("simulated identifier failure", 0) end
+                        return id
+                    end, })
+                end
+            end)
+            eq("BY11e raised after the sub's delivery took some: nothing handed out again", got,
+                "sub:captainscap1,sub:captainscap1|" .. partial)
+            eq("BY11e logged once", qm_count_logs(env, "the cargo room delivery raised", "simulated identifier failure"), 1)
+            eq("BY11e LuaCs saw no error", #env.patch_errors, 0)
+            got, env = cargo_buy(function(W) W.walk_fail = true end)
+            eq("BY11e raised before the sub's delivery: to the player", got,
+                "me:captainscap1,me:captainscap1,me:clownmask|" .. me_text)
+            eq("BY11e that logged once", qm_count_logs(env, "the cargo room delivery raised", "simulated walk failure",
+                "went to you instead"), 1)
+            got, env = cargo_buy(function(_, env2) env2.patches[env2.BUY_PATCH_KEY] = nil end)
+            eq("BY11e the redirect never ran: to the player", got,
+                "me:captainscap1,me:captainscap1,me:clownmask|" .. me_text)
+            eq("BY11e that logged once", qm_count_logs(env, "the cargo room delivery did not run"), 1)
+            -- The sub's delivery spawned everything; reading whether an entry was delivered then raises: it counts as
+            -- delivered, so nothing is handed out again.
+            got, env = cargo_buy(function(_, env2)
+                local real_new = env2.new_purchased_item
+                env2.new_purchased_item = function(prefab, qty)
+                    local set = false
+                    return setmetatable(real_new(prefab, qty), {
+                        __newindex = function(pi, k, v)
+                            if k == "Delivered" then set = true else rawset(pi, k, v) end
+                        end,
+                        __index = function(_, k)
+                            if k == "Delivered" and set then error("simulated Delivered failure", 0) end
+                            return nil
+                        end, })
+                end
+            end)
+            eq("BY11e Delivered unreadable after the sub's delivery: nothing handed out again", got,
+                "sub:captainscap1,sub:captainscap1,sub:clownmask|Bought 3 items for 174 mk. They are in the sub's cargo room.")
+            eq("BY11e that logged once too", qm_count_logs(env, "the cargo room delivery raised", "simulated Delivered failure"), 1)
+            -- The sub's delivery stops before the mask, the mask is handed to the player, and that call raises an error
+            -- that cannot be written out: the mask is not handed out a second time.
+            got, env = cargo_buy(function(W, env2)
+                W.sub_fail = { entry = 2, delivered = false, }
+                env2.statics["Barotrauma.CargoManager"].DeliverItemsToCharacter = function(items)
+                    for _, pi in ipairs(items) do
+                        W.spawned[#W.spawned + 1] = "me:" .. tostring(pi.ItemPrefabIdentifier)
+                    end
+                    error(setmetatable({}, { __tostring = function() error("simulated unreadable error", 0) end, }), 0)
+                end
+            end)
+            eq("BY11e raised after the rest went to the player: not handed out twice", got,
+                "me:clownmask,sub:captainscap1,sub:captainscap1|" .. partial)
+            eq("BY11e LuaCs saw no error then either", #env.patch_errors, 0)
+        end)
+
+        run_test("BY17 the Sell tab and the Buy tab in two windows take turns reading, one a frame; a turn that is not its "
+            .. "own drops no read; both reads end", function()
+            local env, W = bw_ready()
+            local second = qm_new_tablet(env, W, 50)
+            W.captain._held = { W.tablet, second, }
+            qm_think(env)
+            local views = Quartermaster.tablet.get_views()
+            local a, b = views[W.tablet.ID], views[second.ID]
+            check("BY17 two windows", a ~= nil and b ~= nil and a ~= b)
+            a.tab_buttons.sell.OnClicked()
+            b.tab_buttons.buy.OnClicked()
+            for _ = 1, 3 do qm_frame(env) end
+            local sell_tab, buy_tab = Quartermaster.sell_tab, Quartermaster.buy_tab
+            local real_entries = buy_tab.buy.ENTRIES_PER_FRAME
+            buy_tab.buy.ENTRIES_PER_FRAME = 1
+            local frame, log = 0, {}
+            local real_sell_read, real_buy_read = sell_tab.read, buy_tab.read
+            sell_tab.read = function(now, shown)
+                log[#log + 1] = { frame = frame, id = "sell", shown = shown, }
+                return real_sell_read(now, shown)
+            end
+            buy_tab.read = function(now, shown)
+                log[#log + 1] = { frame = frame, id = "buy", shown = shown, }
+                return real_buy_read(now, shown)
+            end
+            local sell_before, buy_before = sell_tab.get_sell().result, bw_get().result
+            -- A new price, so the Buy read that ends is a new one.
+            W.stores.merchantcity._buy.captainscap1 = 70
+            env.now = env.now + 10
+            for _ = 1, 80 do
+                frame = frame + 1
+                qm_frame(env)
+            end
+            sell_tab.read, buy_tab.read = real_sell_read, real_buy_read
+            buy_tab.buy.ENTRIES_PER_FRAME = real_entries
+            local per_frame, reads, drops = {}, { sell = 0, buy = 0, }, 0
+            for _, c in ipairs(log) do
+                if c.shown then
+                    per_frame[c.frame] = (per_frame[c.frame] or 0) + 1
+                    reads[c.id] = reads[c.id] + 1
+                else
+                    drops = drops + 1
+                end
+            end
+            local most = 0
+            for _, n in pairs(per_frame) do most = math.max(most, n) end
+            eq("BY17 one reader a frame", most, 1)
+            check("BY17 both read", reads.sell > 5 and reads.buy > 5, reads.sell .. "/" .. reads.buy)
+            eq("BY17 no read dropped", drops, 0)
+            check("BY17 both reads ended", sell_tab.get_sell().result ~= sell_before and bw_get().result ~= buy_before
+                and not bw_get().reading and not sell_tab.get_sell().reading)
+        end)
+
+        run_test("BY18 a yes/no box from before cl_reloadlua: Yes only closes it and says so; nothing bought or sold",
+            function()
+            local env, W, view = bw_ready()
+            bw_line_click(view, "captainscap1", "merchantcity", "more")
+            bw_settle(env, view)
+            local box = bw_confirm(env, view)
+            env.load_mod()
+            box.Buttons[1].OnClicked()
+            eq("BY18 Buy: nothing bought", bw_purchases(W) .. "|" .. bw_last_message(env),
+                "|Quartermaster was reloaded; nothing was bought.")
+            eq("BY18 Buy: the box closed", box.Closed, true)
+            local env2, _, _, _, sell_box, knives = sl_quoted()
+            env2.load_mod()
+            sell_box.Buttons[1].OnClicked()
+            eq("BY18 Sell: nothing sold", sl_removed(knives), 0)
+            eq("BY18 Sell: said", bw_last_message(env2), "Quartermaster was reloaded; nothing was sold.")
+        end)
+
+        run_test("BY19 a tab module may not take the id close_for (the window's own field)", function()
+            local env = new_env({ multiplayer = false, })
+            local stub = md_stub_tab(env, { id = "close_for", })
+            md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
+            eq("BY19 refused, said once", qm_count_logs(env, "qm_stub_tab disabled", "the tab id close_for is taken"), 1)
+        end)
+
+        run_test("BY14b the read a unit of work a frame once past its budget: a store begun or one stock entry walked, an "
+            .. "entry read, an item type's lines sorted; the item types sorted in a frame of their own, by name (lower "
+            .. "case) then identifier", function()
+            local env, W = bw_ready(nil, nil, function(_, W2)
+                local names = { bw_zed = "Zed", bw_apple = "apple", bw_steel = "Steel", bw_steelbar = "Steel Bar",
+                    bw_steel2 = "STEEL", bw_ab1 = "a-b", bw_ab2 = "ab", }
+                for pid, name in pairs(names) do
+                    W2.stock("merchantoutpost", W2.prefab(pid, name, QM_CAT.Misc), 2, 10)
+                end
+            end)
+            check("BY14b a world", W ~= nil and env ~= nil)
+            local buy = Quartermaster.buy_tab.buy
+            local _, ctx = buy.status(false)
+            local real_clock, t = buy.clock, 0
+            buy.clock = function()
+                t = t + 1
+                return t
+            end
+            -- A read with a frame's budget of window clock ticks (each clock read is a tick): its worst frame's units
+            -- in one phase, and whether the frame that sorted did nothing else (no item type's lines).
+            local function read_with(window)
+                local read = buy.new_read(ctx, function(prefab, _pid)
+                    return { name = prefab.Name.Value, categories = {}, }
+                end)
+                local frames, worst = 0, 0
+                local sort_alone, done
+                repeat
+                    frames = frames + 1
+                    local b = { phase = read.phase, si = read.si, sj = read.sj, gi = read.gi, next = read.next, }
+                    done = buy.read_step(read, 40, buy.clock() + window)
+                    local a = { phase = read.phase, si = read.si, sj = read.sj, gi = read.gi, next = read.next, }
+                    -- Every phase the frame worked in: one may finish the entries and start on the lines.
+                    local units = (a.next - b.next) + (a.gi - b.gi)
+                    if b.phase == "stores" then
+                        units = units + (a.si - b.si) + math.max(0, (a.sj or 1) - b.sj)
+                        if a.phase ~= "stores" then units = units - 1 end
+                    end
+                    worst = math.max(worst, units)
+                    sort_alone = b.phase == "sort" or (b.phase == "lines" and units == 0)
+                until done or frames > 2000
+                check("BY14b read with " .. window, done, tostring(frames))
+                return read, worst, sort_alone
+            end
+            local read, worst, sort_alone = read_with(0.5)
+            check("BY14b at most one unit a frame", worst <= 1, tostring(worst))
+            eq("BY14b the sort in a frame of its own", sort_alone, true)
+            for _, window in ipairs({ 1.5, 2.5, 3.5, 4.5, }) do
+                local _, _, alone = read_with(window)
+                eq("BY14b the sort in a frame of its own, " .. window .. " ticks a frame", alone, true)
+            end
+            buy.clock = real_clock
+            local order, want = {}, {}
+            for i, g in ipairs(read.result.groups) do
+                order[i] = g.pid
+                want[i] = g
+            end
+            table.sort(want, function(x, y)
+                if x.lower_name ~= y.lower_name then return x.lower_name < y.lower_name end
+                return x.pid < y.pid
+            end)
+            for i, g in ipairs(want) do want[i] = g.pid end
+            eq("BY14b by name then identifier", table.concat(order, ","), table.concat(want, ","))
+            check("BY14b the same name by identifier", table.concat(order, ","):find("bw_steel,bw_steel2", 1, true) ~= nil,
+                table.concat(order, ","))
+        end)
+
+        run_test("BY1c the Buy switches missing, their lookup raising or their Value raising: BuyingEnabled off, "
+            .. "BuyNeedsMerchant off, BuySuggest on, BuyDelivery Cargo; each said once", function()
+            local function break_setting(env, name, how)
+                if how == "missing" then
+                    env.settings[name] = nil
+                elseif how == "value" then
+                    local kind = env.settings[name]._kind
+                    env.settings[name] = setmetatable({ _kind = kind, }, { __index = function(_, k)
+                        if k == "Value" then error("simulated Value failure", 0) end
+                        return nil
+                    end, })
+                else
+                    local real = ConfigService.TryGetConfig
+                    ConfigService.TryGetConfig = function(kind, package, wanted)
+                        if wanted == name then error("simulated lookup failure", 0) end
+                        return real(kind, package, wanted)
+                    end
+                end
+            end
+            for _, name in ipairs({ "BuyingEnabled", "BuyNeedsMerchant", "BuySuggest", "BuyDelivery", }) do
+                for _, how in ipairs({ "missing", "lookup", "value", }) do
+                    local label = "BY1c " .. name .. " " .. how
+                    local env = new_env({ multiplayer = false, })
+                    break_setting(env, name, how)
+                    env.load_mod()
+                    local W = bw_world(env, { on = name ~= "BuyingEnabled", })
+                    qm_finder_tablet(env, W, W.tablet)
+                    qm_think(env)
+                    local view = sl_view(W)
+                    local tab = Quartermaster.buy_tab
+                    if name == "BuyingEnabled" then
+                        for _ = 1, 3 do bw_after_status(env) end
+                        eq(label .. ": off, the tab hidden", md_look(view.tab_buttons.buy), "hidden")
+                    else
+                        bw_open(env, view)
+                        for _ = 1, 3 do bw_after_status(env) end
+                        if name == "BuyNeedsMerchant" then
+                            eq(label .. ": off, no merchant needed", view.tab, "buy")
+                        elseif name == "BuySuggest" then
+                            eq(label .. ": on, the button shown", view.buy.suggest.Visible, true)
+                        else
+                            eq(label .. ": Cargo", bw_get().delivery.where, "cargo")
+                        end
+                    end
+                    check(label .. ": the tab", tab ~= nil)
+                    eq(label .. ": said once", qm_count_logs(env, name), 1)
+                end
+            end
+        end)
+    end
+
     buy_suggest_tests()
+    buy_fix_tests()
 end
 buy_tests()
+
+-- The review panel's fixes outside the Buy tab (a function of its own: the main chunk holds at most 200 locals).
+local function panel_fix_tests()
+    run_test("QM20b the Features category holds exactly the five master switches (Sell, Buy, the Item Finder tab, Locate, "
+        .. "Organize)", function()
+        local f = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
+        local english = f:read("*a")
+        f:close()
+        local features = {}
+        for name, category in english:gmatch("<Quartermaster%.([%w]+)%.DisplayCategory>([^<]*)</") do
+            if category == "Features" then features[#features + 1] = name end
+        end
+        table.sort(features)
+        eq("QM20b the Features category", table.concat(features, ","),
+            "BuyingEnabled,FinderTab,LocateButton,OrganizeEnabled,SellingEnabled")
+    end)
+
+    run_test("QM79 the module list could not be read: one line says so, nothing is loaded, no hook or patch is added",
+        function()
+        local env = new_env({ multiplayer = false, })
+        local real_dofile = dofile
+        dofile = function(path)
+            if path:find("/Lua/modules.lua", 1, true) then error("simulated module list failure", 0) end
+            return real_dofile(path)
+        end
+        local ok, err = pcall(env.load_mod)
+        dofile = real_dofile
+        check("QM79 the load ran", ok, tostring(err))
+        eq("QM79 one line", table.concat(env.logs, "\n"), "[Quartermaster] nothing loaded (v" .. Quartermaster.VERSION
+            .. "): the module list could not be read: simulated module list failure")
+        eq("QM79 nothing loaded", tostring(Quartermaster.store) .. "/" .. tostring(Quartermaster.tablet) .. "/"
+            .. tostring(Quartermaster.organize), "nil/nil/nil")
+        eq("QM79 no hook", next(env.hooks), nil)
+        eq("QM79 no patch", next(env.patches), nil)
+    end)
+
+    -- A switch made missing ("missing"), its lookup raising ("lookup") or its Value raising ("value") in env.
+    local function break_setting(env, name, how)
+        if how == "missing" then
+            env.settings[name] = nil
+        elseif how == "value" then
+            local kind = env.settings[name]._kind
+            env.settings[name] = setmetatable({ _kind = kind, }, { __index = function(_, k)
+                if k == "Value" then error("simulated Value failure", 0) end
+                return nil
+            end, })
+        else
+            local real = ConfigService.TryGetConfig
+            ConfigService.TryGetConfig = function(kind, package, wanted)
+                if wanted == name then error("simulated lookup failure", 0) end
+                return real(kind, package, wanted)
+            end
+        end
+    end
+
+    run_test("SL39b SellingEnabled missing, its lookup raising or its Value raising: on (the store's quality lines and "
+        .. "the Sell tab), said once by each that reads it (the store and the Sell tab each find their own switches)",
+        function()
+        local said = {
+            missing = "setting not found: SellingEnabled; treated as on.",
+            lookup = "reading the setting SellingEnabled failed (simulated lookup failure); treated as on.",
+        }
+        for _, how in ipairs({ "missing", "lookup", "value", }) do
+            local label = "SL39b " .. how
+            -- The store screen: its quality lines shown.
+            local env = new_env({ multiplayer = false, })
+            break_setting(env, "SellingEnabled", how)
+            env.load_mod()
+            local knife = env.new_prefab("divingknife", 29, false)
+            local w = env.new_world(env.new_store_info("merchant_sl39b", 5000), {
+                env.new_item(knife, { id = 361, quality = 0, condition = 100, }),
+                env.new_item(knife, { id = 362, quality = 3, condition = 95, }),
+            }, {})
+            for _ = 1, 3 do w.store_raw.RefreshStoreSellList() end
+            local row = find_row(w.store_raw.storeSellList.Content, knife)
+            check(label .. ": the store's quality lines", row ~= nil and row.FindChild("sbq_quality_group", false) ~= nil)
+            if how == "value" then
+                eq(label .. ": the store said it once", qm_count_logs(env, "SellingEnabled"), 1)
+                eq(label .. ": with the error", qm_count_logs(env, "error (logged once) in reading SellingEnabled: "
+                    .. "simulated Value failure"), 1)
+            else
+                eq(label .. ": said once by the store and once by the Sell tab", qm_count_logs(env, "SellingEnabled"), 2)
+                eq(label .. ": as", qm_count_logs(env, said[how]), 2)
+            end
+            -- The Sell tab: live.
+            env = new_env({ multiplayer = false, })
+            break_setting(env, "SellingEnabled", how)
+            env.load_mod()
+            local W = sl_world(env)
+            W.sellable(W.P.knife, 0)
+            qm_think(env)
+            local view = sl_view(W)
+            sl_open(env, view)
+            for _ = 1, 3 do
+                env.now = env.now + 1
+                qm_frame(env)
+            end
+            eq(label .. ": the Sell tab live", view.tab .. "/" .. tostring((Quartermaster.sell_tab.state(env.now))), "sell/ok")
+            if how == "value" then
+                eq(label .. ": the Sell tab said it once", qm_count_logs(env, "SellingEnabled"), 1)
+                eq(label .. ": with the error", qm_count_logs(env, "tablet error (logged once) in reading SellingEnabled: "
+                    .. "simulated Value failure"), 1)
+            end
+        end
+    end)
+
+    run_test("SL60 Sell 1 and Sell all as wide as their labels need on the list of a 1920x1080 screen (836 pixels), of a "
+        .. "1280x720 one (557, the font 12 for 14) and a narrower one (400): the name and store columns give the room, the "
+        .. "row still fits and lines up with its lines; at 836 with the window's own font the line as before", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        env.settings.QuickSell.Value = true
+        local W = sl_world(env)
+        for _ = 1, 3 do W.sellable(W.P.knife, 0) end
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        local tab = Quartermaster.sell_tab
+        local real_measure = GUI.Style.Font.MeasureString
+        -- Each child's left edge and width in pixels on a row px wide, as the row lays them out (stretched to fill).
+        local function spans(row, px)
+            local total = 0
+            for _, c in ipairs(row._children) do total = total + c.RectTransform.RelativeSize.X end
+            local out, x = {}, 0
+            for i, c in ipairs(row._children) do
+                local w = c.RectTransform.RelativeSize.X / math.max(total, 1) * px
+                out[i] = { x = x, w = w, comp = c, }
+                x = x + w
+            end
+            return out, total
+        end
+        local function at(row, ud, px)
+            for _, sp in ipairs((spans(row, px))) do
+                if sp.comp.UserData == ud then return sp end
+            end
+        end
+        local function rebuild(px)
+            view.sell.list.Content.Rect = { X = 0, Y = 0, Width = px, Height = 400, }
+            sl_settle(env, view)
+            eq("SL60 built at " .. px, view.sell.width, px)
+            return sl_head(view, "divingknife"), sl_line(view, "divingknife", 0)
+        end
+        -- The window's own font (8 pixels a character) at 836: each share as QUICK_COLUMNS within 0.002.
+        local _, line = rebuild(836)
+        local q = tab.QUICK_COLUMNS
+        for _, c in ipairs({ { "qm_sell_label", q.label, }, { "qm_sell_store", q.store, }, { "qm_sell_one", q.one, },
+            { "qm_sell_every", q.every, }, }) do
+            local sp = at(line, c[1], 836)
+            check("SL60 as before at 836: " .. c[1], math.abs(sp.w / 836 - c[2]) < 0.002, tostring(sp.w / 836))
+        end
+        for _, size in ipairs({ { 836, 1, }, { 557, 12 / 14, }, { 400, 12 / 14, }, }) do
+            local px, scale = size[1], size[2]
+            local at_px = " at " .. px .. ": "
+            -- BY13b's font: capitals wider than small letters (11 and 7 pixels at 1920x1080), as the game's are.
+            GUI.Style.Font.MeasureString = function(loc)
+                local str = type(loc) == "table" and loc.Value or tostring(loc or "")
+                local caps = select(2, str:gsub("%u", ""))
+                return { X = (caps * 11 + (#str - caps) * 7) * scale, Y = 16, }
+            end
+            view.sell.list.Content.Rect = { X = 0, Y = 0, Width = px + 1, Height = 400, }
+            sl_settle(env, view)
+            local head
+            head, line = rebuild(px)
+            for _, case in ipairs({ { "row", head, }, { "line", line, }, }) do
+                local _, total = spans(case[2], px)
+                check("SL60 " .. case[1] .. at_px .. "fits the row, not squeezed", total <= 1 + 1e-9, tostring(total))
+            end
+            for _, b in ipairs({ { "qm_sell_one", "Sell 1", }, { "qm_sell_every", "Sell all", }, }) do
+                local need = GUI.Style.Font.MeasureString(RawLString(string.upper(b[2]))).X + 2 * 10
+                local sp = at(line, b[1], px)
+                check("SL60 " .. b[2] .. at_px .. "its label fits (" .. need .. " of " .. string.format("%.1f", sp.w)
+                    .. " pixels)", sp.w + 1e-6 >= need)
+            end
+            for _, pair in ipairs({ { "qm_sell_row_less", "qm_sell_less", }, { "qm_sell_row_all", "qm_sell_all", },
+                { "qm_sell_row_total", "qm_sell_total", }, }) do
+                local a, b = at(head, pair[1], px), at(line, pair[2], px)
+                check("SL60" .. at_px .. pair[1] .. " over " .. pair[2], math.abs(a.x - b.x) < 1e-6 and math.abs(a.w - b.w) < 1e-6,
+                    string.format("%.3f+%.3f / %.3f+%.3f", a.x, a.w, b.x, b.w))
+            end
+        end
+        GUI.Style.Font.MeasureString = real_measure
+    end)
+end
+panel_fix_tests()
 
 -- Summary -----------------------------------------------------------------------------------------
 

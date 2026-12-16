@@ -34,7 +34,7 @@ Each feature has its own switch in **Settings → Mods**, under Quartermaster; t
 ## Testing status
 
 - The Lua logic has offline tests run under MoonSharp, the Lua engine LuaCs uses.
-- In game: the repo's changelog records that loading, the owned text split, the quality lines and selling the right copies have been seen working, and that the tablet and its category icons have been tried; the Sell tab with Suggest has been tried in single player. The rest is not yet confirmed in game: the tablet's Item Finder tab and Locate, the hotkey, the Buy tab, and Organize with its settings. The checklist is in [TESTING.md](TESTING.md).
+- In game: the repo's changelog records that loading, the owned text split, the quality lines and selling the right copies have been seen working, and that the tablet and its category icons have been tried; the Sell tab with Suggest has been tried in single player. The rest is not yet confirmed in game: quick selling, the tablet's Item Finder tab and Locate, the hotkey, the Buy tab, and Organize with its settings. The checklist is in [TESTING.md](TESTING.md).
 - Multiplayer is not yet confirmed.
 
 ## Compatibility and known limits

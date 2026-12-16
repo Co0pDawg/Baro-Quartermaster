@@ -58,10 +58,12 @@ M.DELIVERY_SETTING = "BuyDelivery"
 -- Seconds between checks whether a purchase may be made now (buy.status) and of the player's money, while a window is
 -- open and buying is on.
 M.BUY_STATUS_INTERVAL = 0.5
--- The pickers' buttons are GUIButtonSmall, which draws its label in capitals (forceuppercase) with 10 pixels of
--- padding each side (Content/UI/style.xml:334-346): each is as wide as its label needs at the game's font
--- (GUIStyle.Font: the style names none), BUY_GAP pixels from its neighbours. The quantity is BUY_QTY_WIDTH of a row; the
--- name column takes what the others leave, BUY_NAME_MIN at least.
+-- The pickers' buttons are GUIButtonSmall, with 10 pixels of padding each side (Content/UI/style.xml:334-346): each is
+-- as wide as its label needs at the game's font (GUIStyle.Font: the style names none, ui.button_px), BUY_GAP pixels from
+-- its neighbours. Their labels are set when they are built, so they keep their case (GUIButton.cs:271-302 builds the
+-- text with no style; only a Text set later takes the style's forceuppercase); the widths are measured in capitals,
+-- which is generous. The quantity is BUY_QTY_WIDTH of a row; the name column takes what the others leave, BUY_NAME_MIN
+-- at least.
 M.BUY_BUTTON_PAD = 10
 M.BUY_GAP = 6
 M.BUY_QTY_WIDTH = 0.05
@@ -148,6 +150,7 @@ local function get_texts()
                 outpost = text("quartermaster.buyoutpost",
                     "Buying works only while the sub is docked at a friendly outpost with a store."),
                 merchant = text("quartermaster.buymerchant", "Stand next to a merchant to buy."),
+                character = text("quartermaster.buycharacter", "You control no character."),
             },
             buy_reading = text("quartermaster.buyreading", "Reading what the stores sell..."),
             buy_read_failed = text("quartermaster.buyreadfailed", "Could not read what the stores sell. See the console (F3)."),
@@ -167,7 +170,7 @@ local function get_texts()
                 cargo = text("quartermaster.buywherecargo", "They go to the sub's cargo room now."),
                 departure = text("quartermaster.buywheredeparture",
                     "They are put in the sub's cargo room when the next round starts."),
-                me = text("quartermaster.buywhereme", "They go to your inventory now."),
+                me = text("quartermaster.buywhereme", "They are handed to you now; any that do not fit are put at your feet."),
             },
             why = {
                 server = text("quartermaster.buywhyserver",
@@ -182,18 +185,22 @@ local function get_texts()
             went = {
                 cargo = text("quartermaster.buywentcargo", "They are in the sub's cargo room."),
                 departure = text("quartermaster.buywentdeparture", "They arrive in the cargo room when the next round starts."),
-                me = text("quartermaster.buywentme", "They are in your inventory."),
+                me = text("quartermaster.buywentme", "They were handed to you; any that did not fit are at your feet."),
                 mixed = text("quartermaster.buywentmixed",
-                    "Some are in the cargo room and the rest in your inventory. See the console (F3)."),
+                    "Some are in the cargo room and the rest were handed to you (any that did not fit are at your feet). "
+                    .. "See the console (F3)."),
                 partial = text("quartermaster.buywentpartial",
-                    "The cargo room delivery stopped part way, so some may be missing or in your inventory. See the console (F3)."),
+                    "The cargo room delivery stopped part way, so some may be missing or were handed to you (any that did "
+                    .. "not fit are at your feet). See the console (F3)."),
             },
             buy_nothing = text("quartermaster.buynothing", "Nothing was bought."),
             buy_failed = text("quartermaster.buyfailed", "The purchase stopped. See the console (F3)."),
             buy_partial = text("quartermaster.buypartial",
                 "Bought [count] items for [money], then the purchase stopped. See the console (F3)."),
             buy_not_sent = text("quartermaster.buynotsent",
-                "Bought [count] items for [money] here, but the purchase could not be sent to the server. See the console (F3)."),
+                "Bought [count] items for [money] here, but this could not be sent to the server: it may still take them "
+                .. "with your next store action, or drop them. Check your money. See the console (F3)."),
+            buy_reloaded = text("quartermaster.buyreloaded", "Quartermaster was reloaded; nothing was bought."),
             buy_changed = text("quartermaster.buychanged", "The cart changed, so nothing was bought. Click Buy again."),
             buy_offer = text("quartermaster.buyoffer", "The offer changed, so nothing was bought. Click Buy again."),
             buy_suggest = text("quartermaster.buysuggest", "Suggest"),
@@ -208,6 +215,7 @@ local function get_texts()
             buy_suggest_count_failed = text("quartermaster.buysuggestcountfailed",
                 "Could not count what is aboard, so nothing was suggested."),
             buy_suggest_none = text("quartermaster.buysuggestnone", "Nothing is below its recommended level."),
+            buy_suggest_skipped = text("quartermaster.buysuggestskipped", "[count] items aboard could not be counted."),
             buy_suggest_short = text("quartermaster.buysuggestshort",
                 "Suggested up to [money] ([percent]% of your money); some are still short."),
             buy_suggest_short_cart = text("quartermaster.buysuggestshortcart",
@@ -365,7 +373,11 @@ local function say_why_unbought(texts)
     end
 end
 
--- The message after a purchase that bought something: how many, for how much, and where they went.
+-- The message after a purchase that bought something: how many, for how much, and where they went. One whose campaign
+-- state could not be sent (multiplayer): what the sends that went through carried and where it goes, then what was not
+-- sent, with no word of where: the purchase stays in the client's list, so the next state sent from anywhere may carry
+-- it (the server charges then, at its price) or the server's next update drops it (server_MultiPlayerCampaign.cs:
+-- 1150-1177; CargoManager.cs:526-537).
 local function bought_text(texts, summary, template)
     local where = "departure"
     if summary.delivery ~= nil then where = summary.delivery.where end
@@ -377,6 +389,12 @@ local function bought_text(texts, summary, template)
         elseif summary.went.me then
             where = "me"
         end
+    end
+    if summary.send_failed then
+        local sent, sent_money = summary.sent_count or 0, summary.sent_money or 0
+        local unsent = fill(texts.buy_not_sent, summary.count - sent, format_money(summary.money - sent_money))
+        if sent <= 0 then return unsent end
+        return fill(texts.buy_sent, sent, format_money(sent_money)) .. " " .. texts.went[where] .. " " .. unsent
     end
     return fill(template, summary.count, format_money(summary.money)) .. " " .. texts.went[where]
 end
@@ -426,7 +444,7 @@ local function do_buy(sale_cart, quote)
             say(texts.buy_failed)
             return
         end
-        say(bought_text(texts, summary, summary.send_failed and texts.buy_not_sent or texts.buy_partial))
+        say(bought_text(texts, summary, texts.buy_partial))
         return
     end
     if summary.count <= 0 then
@@ -448,7 +466,8 @@ end
 
 -- Buy: the game's yes/no box, naming the count, the total and where the goods go (with why, when that is not what the
 -- setting asks), one open at a time. Yes buys what the box quoted, only if the stores at Yes still offer it (buy.buy);
--- a cart changed since only closes the box and says so.
+-- a cart changed since only closes the box and says so. A box built before cl_reloadlua (init.lua builds the
+-- Quartermaster table again, as store.lua checks) only closes and says so: its load's purchase and redirect are gone.
 local function confirm_buy()
     if buy_box ~= nil then
         local open, readable = ui.box_open(buy_box.box)
@@ -482,6 +501,10 @@ local function confirm_buy()
     pending.close = close
     ui.box_button(box, 1).OnClicked = function()
         close()
+        if Quartermaster ~= SBQ or SBQ.buy_tab ~= M then
+            say(texts.buy_reloaded)
+            return true
+        end
         win.try("buy.Yes", function()
             if same_cart(sale_cart, cart) then
                 do_buy(sale_cart, quote)
@@ -500,11 +523,23 @@ end
 -- Suggest -----------------------------------------------------------------------------------------------------------
 -- The Suggest button: a click asks the window for a fresh count of what is aboard (window.request_count; the button
 -- greyed, "Counting what is aboard...", until it ends), then waits for a read of the stores that starts after it, then
--- fills the cart and narrows the panel's list (suggest_fill). Aboard is the count's copies of the type (the sub, docked
+-- works out the fill (suggest_plan, then buy.new_suggest_fill and buy.suggest_fill_step over frames) and puts it in the
+-- cart and narrows the panel's list (suggest_apply). Aboard is the count's copies of the type (the sub, docked
 -- same-team craft and the crew; inside crates too) and those bought for the next round at any store here
 -- (buy.pending_departure). A count or read that fails says so and changes nothing; the window closed, the tab left, the
 -- round ended or the switch turned off drops the click, and so does a Clear or a purchase made while it waits: the
--- count took its list of what is aboard before the goods came.
+-- count took its list of what is aboard before the goods came. A count that could not read some items still fills, and
+-- says how many (after its other message, or alone): one broken modded item must not turn Suggest off for good.
+
+-- Suggest's message (nil: none), then how many items aboard the click's count could not read, or that alone.
+local function say_suggest(pending, message)
+    local skipped = tonumber(pending.request.skipped) or 0
+    if skipped > 0 then
+        local note = fill(get_texts().buy_suggest_skipped, skipped)
+        message = message ~= nil and (message .. " " .. note) or note
+    end
+    if message ~= nil then say(message) end
+end
 
 -- The fill for the click waiting in bv (pending), from the count and the read now shown: each common material (used by
 -- materials.COMMON_RECIPES recipes or more) below its level that a store here sells with the reputation met gets copies
@@ -556,7 +591,7 @@ local function suggest_plan(bv, pending)
     end
     if not any then
         bv.pending = nil
-        say(texts.buy_suggest_none)
+        say_suggest(pending, texts.buy_suggest_none)
         return
     end
     local rest = 0
@@ -568,15 +603,31 @@ local function suggest_plan(bv, pending)
     local share = math.floor(balance * percent / 100)
     local budget = math.max(0, math.min(share, balance - rest))
     pending.fill = { job = buy.new_suggest_fill(wants, line_max, budget), wants = wants, info = info, missing = missing,
-        budget = budget, percent = budget == share and percent or nil, }
+        budget = budget, percent = budget == share and percent or nil, cart = cart_version, result = buy_result, }
+end
+
+-- Whether a fill worked out over frames is out of date once done: the cart was changed since it was planned (a click,
+-- or a new read cutting it), or a new read prices the lines it fills above its budget. It is then planned again from
+-- what is shown now; each new plan needs a new edit or a new dearer read, so this never loops by itself.
+local function suggest_stale(fill_plan)
+    if fill_plan.cart ~= cart_version then return true end
+    if fill_plan.result == buy_result then return false end
+    local lines = buy_result ~= nil and buy_result.lines or {}
+    local cost = 0
+    for key, q in pairs(fill_plan.job.result.alloc) do
+        local line = lines[key]
+        if line ~= nil then cost = cost + math.min(q, line_max(line)) * line.price end
+    end
+    return cost > fill_plan.budget
 end
 
 -- The fill worked out (pending.fill): the lines of the materials it fills set to it, every other cart line as it is;
 -- then the list shows only the materials below their level sold here (the rarer ones at the quantity they have), the
 -- cart's other types, and a greyed row for each common one below its level no store here sells, with the search and
 -- the category cleared, from the top.
-local function suggest_apply(view, bv, fill_plan)
+local function suggest_apply(view, bv, pending)
     local texts = get_texts()
+    local fill_plan = pending.fill
     local result, wants, info, missing = fill_plan.job.result, fill_plan.wants, fill_plan.info, fill_plan.missing
     local lines = buy_result ~= nil and buy_result.lines or {}
     for _, w in ipairs(wants) do
@@ -611,11 +662,13 @@ local function suggest_apply(view, bv, fill_plan)
     view.search.Text = ""
     view.query, view.category = "", nil
     bv.list.BarScroll = 0
+    local message = nil
     if result.short then
         -- percent is nil when the rest of the cart left less than the share.
         local template = fill_plan.percent ~= nil and texts.buy_suggest_short or texts.buy_suggest_short_cart
-        say(fill_tag(fill(template, 0, format_money(fill_plan.budget)), "percent", fill_plan.percent))
+        message = fill_tag(fill(template, 0, format_money(fill_plan.budget)), "percent", fill_plan.percent)
     end
+    say_suggest(pending, message)
 end
 
 -- The Suggest button's click on a view's panel (bv): narrowed, Show all brings the whole list back (the cart kept);
@@ -631,8 +684,9 @@ function suggest_click(view, bv)
 end
 
 -- One frame of a click waiting in view's panel bv: once its count is done, a read of the stores is started at once and
--- waited for; then the fill, worked out over frames (suggest_plan), and put in the cart (suggest_apply). A failed count
--- or read says so; a dropped one ends quietly; one that throws is logged once and ends.
+-- waited for; then the fill, worked out over frames (suggest_plan), and put in the cart (suggest_apply), or planned
+-- again when it is out of date by then (suggest_stale). A failed count or read says so; a dropped one ends quietly; one
+-- that throws is logged once and ends.
 local function suggest_step(view, bv)
     local pending = bv.pending
     local state = pending.request.state
@@ -666,8 +720,12 @@ local function suggest_step(view, bv)
         return buy.suggest_fill_step(pending.fill.job, buy.clock() + M.BUY_SUGGEST_BUDGET)
     end)
     if done == false then return end
+    if done == true and win.try("Buy.suggest", function() return suggest_stale(pending.fill) end) == true then
+        pending.fill = nil
+        return
+    end
     bv.pending = nil
-    if done == true then win.try("Buy.suggest", function() suggest_apply(view, bv, pending.fill) end) end
+    if done == true then win.try("Buy.suggest", function() suggest_apply(view, bv, pending) end) end
 end
 
 -- The panel ---------------------------------------------------------------------------------------------------------
@@ -722,13 +780,9 @@ end
 -- picker (buy_columns) and the total.
 local AVAIL_WIDTH, PRICE_WIDTH, NOTE_WIDTH, TOTAL_WIDTH = 0.07, 0.1, 0.15, 0.1
 
--- A label's width in pixels on a GUIButtonSmall: its text in capitals at GUIStyle.Font, and the padding. A font that
--- cannot measure counts 10 pixels a character.
+-- A label's width in pixels on a GUIButtonSmall (ui.button_px), BUY_BUTTON_PAD each side.
 local function button_px(label)
-    local caps = string.upper(label)
-    local ok, x = pcall(function() return GUI.Style.Font.MeasureString(make_raw_lstring(caps)).X end)
-    if not ok or type(x) ~= "number" then x = 10 * #caps end
-    return x + 2 * M.BUY_BUTTON_PAD
+    return ui.button_px(label, M.BUY_BUTTON_PAD)
 end
 
 -- The columns' shares of a row width pixels wide (the same for a row and a line, so their columns line up): { name,
