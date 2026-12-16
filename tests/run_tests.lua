@@ -1114,6 +1114,7 @@ local function new_env(opts)
     env.health_window_open = false
     env.command_interface_open = false
     Keys = { Escape = { _clr_type = "Microsoft.Xna.Framework.Input.Keys", name = "Escape", }, }
+    InputType = { Deselect = { _clr_type = "Barotrauma.InputType", name = "Deselect", }, }
     PlayerInput = {
         KeyHit = function(key)
             if key == nil then error("KeyHit(nil)") end
@@ -21945,6 +21946,16 @@ local function outpost_tests()
         end
         local env = new_env({ multiplayer = false, })
         env.load_mod()
+        local W = op_world(env)
+        W.add_place()
+        W.place.sub = function() return nil end
+        for _ = 1, 2 do qm_think(env) end
+        local no_sub = op_button(qm_tablet_view(W), "outpost")
+        eq("OP3 no sub to list: its button not shown", no_sub == nil or no_sub.Visible == false, true)
+        eq("OP3 no sub to list: nothing logged", #qm_tablet_logs(env), 0)
+
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
         local function f() end
         eq("OP3 the submarine's id is taken", (pcall(Quartermaster.tablet.add_place,
             { id = "sub", label = f, state = f, sub = f, })), false)
@@ -22077,7 +22088,9 @@ local function outpost_tests()
         eq("OP6 the outpost listed: ready", qm_locate_look(view, "divingknife"), "ready")
         qm_click_locate(env, view, "divingknife")
         eq("OP6 searched on the tablet's finder", #W.mm.searches, 1)
+        eq("OP6 the row located", Quartermaster.tablet.locate.located_pid(), "divingknife")
         op_pick(env, view, "sub")
+        eq("OP6 back on the submarine: the located row dropped", Quartermaster.tablet.locate.located_pid(), nil)
         eq("OP6 back on the submarine: greyed again", qm_tip(qm_locate_button(view, "revolver")),
             "The Item Finder only shows the place the tablet is in.")
         eq("OP6 nothing logged", #qm_tablet_logs(env), 0)
@@ -22287,6 +22300,40 @@ local function outpost_tests()
         eq("OP9 selected: the hotkey's window closed", qm_hotkey_open(), false)
         eq("OP9 the hotkey's tablet is the tablet", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
         eq("OP9 nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    run_test("OP11 a held tablet's window closed by its button stays closed after a device was selected and deselected; "
+        .. "closing a device's window tells the server in multiplayer, not in single player", function()
+        for _, mp in ipairs({ false, true, }) do
+            local label = mp and "OP11 multiplayer" or "OP11 single player"
+            local env = new_env({ multiplayer = mp, })
+            env.load_mod()
+            local W = op_world(env)
+            local term = op_terminal(env, W, W.sub, function() return W.sub_items end)
+            Quartermaster.tablet.add_device("quartermasterterminal")
+            -- Character.EmulateInput (Character.cs:3100): each input sent, and whether the device was still selected.
+            local sent = {}
+            W.captain.EmulateInput = function(input)
+                sent[#sent + 1] = { input = input, selected = W.captain.SelectedItem == term, }
+            end
+            qm_think(env)
+            qm_tablet_view(W).close_button.OnClicked()
+            eq(label .. ": the tablet's window closed", W.frame.Visible, false)
+            W.captain.SelectedItem = term
+            qm_think(env)
+            local view = Quartermaster.tablet.get_views()[term.ID]
+            check(label .. ": the device's window", view ~= nil and view.frame.Visible == true)
+            view.close_button.OnClicked()
+            eq(label .. ": deselected", W.captain.SelectedItem, nil)
+            eq(label .. ": inputs sent", #sent, mp and 1 or 0)
+            if mp then
+                eq(label .. ": the Deselect input", sent[1] ~= nil and sent[1].input, InputType.Deselect)
+                eq(label .. ": sent before it is cleared", sent[1] ~= nil and sent[1].selected, true)
+            end
+            qm_frame(env)
+            eq(label .. ": the tablet's window still closed", W.frame.Visible, false)
+            eq(label .. ": nothing logged", #qm_tablet_logs(env), 0)
+        end
     end)
 
     run_test("OP10 a device at the outpost: its finder counts as a tablet's, so with the outpost listed its window's "

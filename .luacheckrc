@@ -36,6 +36,8 @@ local luacs_globals = {
     -- PlayerInput.KeyHit and Keys.Escape (LuaCs's Lua/DefaultLib/LibClient.lua): Escape closes the tablet's window.
     "PlayerInput",
     "Keys",
+    -- InputType.Deselect (LuaCs's Lua/DefaultLib/LibShared.lua): tells the server a fixed device was deselected.
+    "InputType",
 }
 
 -- core.lua is pure logic and must not touch any game globals.
@@ -98,6 +100,7 @@ files["tests/run_tests.lua"] = {
         "SettingRangeBase",
         "SettingList",
         "PlayerInput",
+        "InputType",
         "Keys",
         "print",
     },

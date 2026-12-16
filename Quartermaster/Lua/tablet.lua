@@ -95,10 +95,11 @@
 -- its own frame (the item's first component with a GuiFrame that is not its MiniMap: selectable, not
 -- drawhudwhenequipped), its MiniMap as its finder, the same tabs; deselected (the game's keys, walking away), it closes
 -- as a tablet put away does. Its close button, Escape and the hotkey close it by deselecting it (Character.Controlled.
--- SelectedItem = nil, as the game's client does, CharacterHealth.cs:380), so selecting it again opens it again. A
--- selected device's window is the one window: a held tablet's is hidden meanwhile and the hotkey's closes; the held
--- window's HUD rule (is_held_window_hidden) is not its. Its finder counts as a tablet's (manifest.FINDER_IDS: the Item
--- Finder switch and Locate's own-sub rule) but it is never the hotkey's tablet. No device added: one nil check a frame.
+-- SelectedItem = nil, after the Deselect input in multiplayer, as the game's client does, Character.cs:3068-3075), so
+-- selecting it again opens it again. A selected device's window is the one window: a held tablet's is hidden meanwhile
+-- and the hotkey's closes; the held window's HUD rule (is_held_window_hidden) is not its. Its finder counts as a
+-- tablet's (manifest.FINDER_IDS: the Item Finder switch and Locate's own-sub rule) but it is never the hotkey's tablet.
+-- No device added: one nil check a frame.
 
 local SBQ = Quartermaster
 local core = SBQ.core
@@ -966,12 +967,16 @@ close_view = function(view)
     view.closed = true
     view.frame.Visible = false
     if view.is_device then
-        -- Deselected, as the game's client deselects (CharacterHealth.cs:380): its screen goes with the window, and
-        -- selecting it again opens it again.
+        -- Deselected, as the game's client deselects (Character.cs:3068-3075): its screen goes with the window, and
+        -- selecting it again opens it again. In multiplayer the server is told with the Deselect input; without it the
+        -- server's next state would select the device again.
         try("device.deselect", function()
             local ctl = Character ~= nil and Character.Controlled or nil
             local selected = ctl ~= nil and ctl.SelectedItem or nil
-            if selected ~= nil and selected.ID == view.item.ID then ctl.SelectedItem = nil end
+            if selected ~= nil and selected.ID == view.item.ID then
+                if Game.IsMultiplayer == true then ctl.EmulateInput(InputType.Deselect) end
+                ctl.SelectedItem = nil
+            end
         end)
     end
 end
