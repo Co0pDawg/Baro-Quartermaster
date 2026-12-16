@@ -490,6 +490,7 @@ local function new_env(opts)
         ["Barotrauma.Location"] = {},
         ["Barotrauma.ItemPrefab"] = {},
         -- The Suggest button's recipe scan (materials.new_recipe_scan).
+        ["Barotrauma.DeconstructItem"] = {},
         ["Barotrauma.FabricationRecipe"] = {},
         ["Barotrauma.FabricationRecipe+RequiredItemByIdentifier"] = {},
         ["Barotrauma.FabricationRecipe+RequiredItemByTag"] = {},
@@ -710,6 +711,7 @@ local function new_env(opts)
                     ItemPrefabIdentifier = "qm_env_material", }, }, },
         }, }, { __index = function(_, k)
             if k == "Tags" then return make_iter({}) end
+            if k == "DeconstructItems" then return {} end
             return nil
         end, }),
     }
@@ -16225,8 +16227,10 @@ local function sg_prefab(env, prefab, tags, recipes)
     for i, r in ipairs(recipes or {}) do by_hash[7000 + i] = sg_recipe(r) end
     prefab.FabricationRecipes = by_hash
     local list = tags or {}
+    local no_parts = {} -- ItemPrefab.DeconstructItems: nothing unless the test gives it some
     setmetatable(prefab, { __index = function(_, k)
         if k == "Tags" then return make_iter(list) end
+        if k == "DeconstructItems" then return no_parts end
         return nil
     end, })
     env.item_prefabs[#env.item_prefabs + 1] = prefab
@@ -16411,6 +16415,54 @@ run_test("SG2 the recipe scan: N counts each recipe once per type, by identifier
     scan = sell.new_recipe_scan(function(p) return math.floor(p.Category / QM_CAT.Material) % 2 == 1 end)
     sell.recipe_scan_step(scan, nil)
     eq("SG2 case ignored", scan.counts.lead, 2)
+end)
+
+run_test("SG2b a material meant to be broken down has no level: it breaks down into another item, no recipe makes it from "
+    .. "items, and fewer than 9 recipes use it", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sl_world(env)
+    local materials = Quartermaster.materials
+    -- recipes: those that make it; into: what it breaks down into (ItemPrefab.DeconstructItems).
+    local function material(pid, tags, recipes, into)
+        local p = sg_prefab(env, W.prefab(pid, pid, QM_CAT.Material), tags, recipes)
+        if type(into) == "table" then
+            p.DeconstructItems = {}
+            for i, id in ipairs(into) do p.DeconstructItems[i] = { ItemIdentifier = id, Amount = 1, } end
+        end
+        return p
+    end
+    local recipes = { { "tag:biofuelprocessable", }, { "id:gland", "id:gland", }, }
+    for _ = 1, 8 do recipes[#recipes + 1] = { "id:shard8", "id:powder", "id:bar", "id:gene", } end
+    for _ = 1, 9 do recipes[#recipes + 1] = { "id:shard9", } end
+    sg_prefab(env, W.prefab("product", "Product", QM_CAT.Weapon), {}, recipes)
+    material("FiberPlant", { "plant", "biofuelprocessable", }, {}, { "organicfiber", "organicfiber", })
+    material("gland", {}, {}, { "adrenaline", })
+    -- A vending machine's recipe takes only money: not made from items.
+    material("orange", { "biofuelprocessable", }, { {}, }, { "carbon", })
+    material("shard8", {}, {}, { "acid", })
+    material("shard9", {}, {}, { "acid", })
+    -- Made from items: a material in its own right.
+    material("powder", {}, { { "id:magnesium", }, }, { "magnesium", })
+    -- Breaks down into nothing, or only into itself.
+    material("bar", {}, {}, {})
+    material("gene", {}, {}, { "GENE", })
+    -- What it breaks down into cannot be read: not a source, said once.
+    local odd = material("odd", { "biofuelprocessable", }, {})
+    local real = getmetatable(odd).__index
+    getmetatable(odd).__index = function(t, k)
+        if k == "DeconstructItems" then error("simulated deconstruct failure", 0) end
+        return real(t, k)
+    end
+    local scan = materials.new_recipe_scan(function(p) return math.floor(p.Category / QM_CAT.Material) % 2 == 1 end)
+    materials.recipe_scan_step(scan, nil)
+    local out = {}
+    for pid, n in pairs(scan.counts) do out[#out + 1] = pid .. "=" .. n end
+    table.sort(out)
+    eq("SG2b the counts", table.concat(out, ","),
+        "bar=8,fiberplant=0,gene=8,gland=0,odd=1,orange=0,powder=8,shard8=0,shard9=9")
+    eq("SG2b the unreadable one said once", qm_count_logs(env, "Suggest.deconstruct", "simulated deconstruct failure"), 1)
+    check("SG2b registered", env.registered_types["Barotrauma.DeconstructItem"] == true)
 end)
 
 run_test("SG3 the recipe scan is spread over frames: at most SCAN_PER_FRAME types a frame, one a frame once the budget "

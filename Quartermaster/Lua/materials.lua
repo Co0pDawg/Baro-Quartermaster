@@ -2,11 +2,12 @@
 -- a level is offered for sale) and the Buy tab's (what is below it is bought). Of each item type with the Material
 -- category that the game's fabrication recipes use, N, the recipes that use it (by its identifier or by a tag it has,
 -- each recipe counted once per type), sets the level: N >= 40 keeps 64, 20 to 39 keeps 32, 9 to 19 keeps 16, 1 to 8
--- keeps 8; a type no recipe uses has none. The SellSuggestKeep setting scales it (Less: half, More: double, rounded
--- up). The recipes are read once per load, a frame at a time, by whichever tab asks first (step); the scan's state is
--- this file's, so it works with either tab alone. Loaded by each tab with dofile; the first load of a mod load is kept
--- on the Quartermaster table (Quartermaster.materials) and every later dofile gives that one, so both tabs share one
--- scan (init.lua builds the table afresh on each load). Client-side only.
+-- keeps 8; a type no recipe uses has none, and neither has a source: a type meant to be broken down for what it gives
+-- (an ore, a plant, a gland; count_material), which counts as used by none. The SellSuggestKeep setting scales it
+-- (Less: half, More: double, rounded up). The recipes are read once per load, a frame at a time, by whichever tab asks
+-- first (step); the scan's state is this file's, so it works with either tab alone. Loaded by each tab with dofile; the
+-- first load of a mod load is kept on the Quartermaster table (Quartermaster.materials) and every later dofile gives
+-- that one, so both tabs share one scan (init.lua builds the table afresh on each load). Client-side only.
 -- luacheck: globals Quartermaster
 -- luacheck: read globals LuaUserData ItemPrefab ConfigService SettingBase SettingList
 
@@ -23,6 +24,10 @@ M.SUGGEST_SCALES = { Less = 0.5, Normal = 1, More = 2, }
 M.KEEP_SETTING = "SellSuggestKeep"
 -- A material used by this many recipes or more is a common one (the Buy tab's Suggest fills only those).
 M.COMMON_RECIPES = 20
+-- A material that breaks down into other items and that no recipe makes is a source when fewer recipes than this use it
+-- (the lowest tier). Such a use is often a recipe that takes any plant (biofuel), or a mod's that packs many copies into
+-- one, and says nothing of a need for it.
+M.SOURCE_RECIPES = 9
 -- Item types one frame of the recipe scan reads at most, and the mod's time one frame of it may take (seconds, on
 -- M.clock): a frame stops once it has passed, after one item type at least.
 M.SCAN_PER_FRAME = 50
@@ -34,6 +39,8 @@ M.clock = os.clock
 M.RECIPE_CLASS = "Barotrauma.FabricationRecipe"
 M.BY_IDENTIFIER_CLASS = "Barotrauma.FabricationRecipe+RequiredItemByIdentifier"
 M.BY_TAG_CLASS = "Barotrauma.FabricationRecipe+RequiredItemByTag"
+-- What an item type breaks down into (DeconstructItem.cs), a struct LuaCs does not register.
+M.DECONSTRUCT_CLASS = "Barotrauma.DeconstructItem"
 
 -- Module state (one per mod load) ----------------------------------------------------------------------------------
 
@@ -72,7 +79,9 @@ end
 -- no registered type, which MoonSharp hands over as a callable iterator (ClrToScriptConversions.EnumerationToDynValue,
 -- EnumerableWrapper's __call), so the scan takes one type per call, a frame at a time.
 function M.new_recipe_scan(is_material)
-    for _, name in ipairs({ M.RECIPE_CLASS, M.BY_IDENTIFIER_CLASS, M.BY_TAG_CLASS, }) do LuaUserData.RegisterType(name) end
+    for _, name in ipairs({ M.RECIPE_CLASS, M.BY_IDENTIFIER_CLASS, M.BY_TAG_CLASS, M.DECONSTRUCT_CLASS, }) do
+        LuaUserData.RegisterType(name)
+    end
     return {
         next_prefab = ItemPrefab.Prefabs.GetEnumerator(),
         is_material = is_material,
@@ -80,15 +89,16 @@ function M.new_recipe_scan(is_material)
         recipes = 0,
         by_id = {}, -- lower-case identifier -> { recipe numbers }
         by_tag = {}, -- lower-case tag -> { recipe numbers }
-        materials = {}, -- { { pid (lower case), tags = { lower-case tags }, prefab } }
+        materials = {}, -- { { pid (lower case), tags = { lower-case tags }, prefab, raw (read_prefab) } }
         mi = 1,
-        counts = {}, -- lower-case identifier -> N, for every Material type
+        counts = {}, -- lower-case identifier -> N (0 for a source), for every Material type
         prefab_of = {}, -- lower-case identifier -> ItemPrefab, for every Material type
         prefabs = 0, -- item types read
         done = false,
     }
 end
 
+-- Adds a recipe to the index; returns whether it needs any item (a vending machine's takes only money).
 local function index_recipe(s, recipe)
     -- FabricationRecipe.RequiredItems (FabricationRecipe.cs:178), an ImmutableArray of no registered type: an IList,
     -- which MoonSharp turns into a table from 1 (TableConversions.ConvertIListToTable). A required item names a type
@@ -117,23 +127,47 @@ local function index_recipe(s, recipe)
         list[#list + 1] = r
         s.by_tag[tag] = list
     end
+    return next(ids) ~= nil or next(tags) ~= nil
+end
+
+-- Whether an item type breaks down into another one: ItemPrefab.DeconstructItems (ItemPrefab.cs:238), an ImmutableArray,
+-- a table in Lua as RequiredItems above. One that cannot be read does not, said once in the console.
+local function breaks_down(prefab, pid)
+    local ok, found = pcall(function()
+        for _, d in ipairs(prefab.DeconstructItems) do
+            if lower_id(d.ItemIdentifier) ~= pid then return true end
+        end
+        return false
+    end)
+    if not ok then
+        win.log_error_once("Suggest.deconstruct", found)
+        return false
+    end
+    return found
 end
 
 local function read_prefab(s, prefab)
     s.prefabs = s.prefabs + 1
     -- ItemPrefab.FabricationRecipes (ItemPrefab.cs:240), an ImmutableDictionary of no registered type: an IDictionary,
     -- which MoonSharp turns into a table keyed by recipe hash (ClrToScriptConversions.cs:135-137).
-    for _, recipe in pairs(prefab.FabricationRecipes) do index_recipe(s, recipe) end
+    local made = false
+    for _, recipe in pairs(prefab.FabricationRecipes) do
+        if index_recipe(s, recipe) then made = true end
+    end
     if s.is_material(prefab) then
         -- ItemPrefab.Tags (ItemPrefab.cs:280; the tags attribute, ItemPrefab.cs:1055-1064), an ImmutableHashSet: a
         -- callable iterator, as above. A recipe's tag matches a type that has it (RequiredItemByTag.ItemPrefabs,
         -- FabricationRecipe.cs:146).
         local tags = {}
         for tag in iter_clr(prefab.Tags) do tags[#tags + 1] = lower_id(tag) end
-        s.materials[#s.materials + 1] = { pid = lower_id(prefab.Identifier), tags = tags, prefab = prefab, }
+        -- raw: it breaks down and no recipe makes it from other items.
+        local pid = lower_id(prefab.Identifier)
+        s.materials[#s.materials + 1] = { pid = pid, tags = tags, prefab = prefab,
+            raw = not made and breaks_down(prefab, pid), }
     end
 end
 
+-- A Material type's N; 0 for a source (raw and used by fewer than SOURCE_RECIPES recipes).
 local function count_material(s, m)
     local seen, n = {}, 0
     local function add(list)
@@ -146,6 +180,7 @@ local function count_material(s, m)
     end
     add(s.by_id[m.pid])
     for _, tag in ipairs(m.tags) do add(s.by_tag[tag]) end
+    if m.raw and n < M.SOURCE_RECIPES then n = 0 end
     s.counts[m.pid] = n
     s.prefab_of[m.pid] = m.prefab
 end
