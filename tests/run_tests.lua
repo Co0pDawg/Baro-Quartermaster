@@ -20966,8 +20966,9 @@ local function buy_tests()
             check("BS10b a view", view ~= nil)
         end)
 
-        run_test("BS10c a new read pricing the filled lines above the budget while the fill is worked out: planned again "
-            .. "at the new prices, within the budget; a new read that does not is kept", function()
+        run_test("BS10c a new read with other prices, less money or another share while the fill is worked out: planned again "
+            .. "from what is shown then, within the budget and cheapest store first; a read with the same offer is kept",
+            function()
             local function dearer(factor)
                 return function(env2, W, _)
                     local buy = Quartermaster.buy_tab.buy
@@ -20991,6 +20992,29 @@ local function buy_tests()
                 .. "are still short.")
             local _, _, plans2 = bs_fill_edited(5000, dearer(1))
             eq("BS10c the same prices: planned once", plans2, 1)
+            -- Cheaper prices fit the old budget, but the fill must be the cheapest as they are now.
+            local _, _, plans3 = bs_fill_edited(5000, dearer(0.5))
+            eq("BS10c cheaper: planned twice", plans3, 2)
+            local function while_filling(change)
+                return function(env2, W, _)
+                    local buy = Quartermaster.buy_tab.buy
+                    local real_step = buy.suggest_fill_step
+                    buy.suggest_fill_step = function() return false end
+                    change(env2, W)
+                    qm_frame(env2)
+                    buy.suggest_fill_step = real_step
+                end
+            end
+            for _, case in ipairs({
+                { "less money", function(_, W2) W2.wallet = 3000 end, 1500, 50, },
+                { "a smaller share", function(env2) env2.settings.BuySuggestSpend.Value = 20 end, 1000, 20, },
+            }) do
+                local env4, _, plans4 = bs_fill_edited(5000, while_filling(case[2]))
+                eq("BS10c " .. case[1] .. ": planned twice", plans4, 2)
+                eq("BS10c " .. case[1] .. ": the fill within it", bs_cart(), (bs_expected(bs_default_mats(), case[3])))
+                eq("BS10c " .. case[1] .. ": said", bw_last_message(env4), "Suggested up to " .. bs_money(case[3]) .. " ("
+                    .. case[4] .. "% of your money); some are still short.")
+            end
         end)
 
         run_test("BS10d a quantity of a common material set by hand is replaced by Suggest's: its lines are the fill's",

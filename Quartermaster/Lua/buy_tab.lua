@@ -603,22 +603,17 @@ local function suggest_plan(bv, pending)
     local share = math.floor(balance * percent / 100)
     local budget = math.max(0, math.min(share, balance - rest))
     pending.fill = { job = buy.new_suggest_fill(wants, line_max, budget), wants = wants, info = info, missing = missing,
-        budget = budget, percent = budget == share and percent or nil, cart = cart_version, result = buy_result, }
+        budget = budget, percent = budget == share and percent or nil, cart = cart_version, result = buy_result,
+        money = balance, spend = percent, }
 end
 
--- Whether a fill worked out over frames is out of date once done: the cart was changed since it was planned (a click,
--- or a new read cutting it), or a new read prices the lines it fills above its budget. It is then planned again from
--- what is shown now; each new plan needs a new edit or a new dearer read, so this never loops by itself.
+-- Whether a fill worked out over frames is out of date once done: since it was planned the cart was changed (a click, or
+-- a new read cutting it), a read brought another offer (step_buy_read keeps the old result when nothing changed), or the
+-- money or the BuySuggestSpend percent did. It is then planned again from what is shown now; each new plan needs a new
+-- change, so this never loops by itself.
 local function suggest_stale(fill_plan)
-    if fill_plan.cart ~= cart_version then return true end
-    if fill_plan.result == buy_result then return false end
-    local lines = buy_result ~= nil and buy_result.lines or {}
-    local cost = 0
-    for key, q in pairs(fill_plan.job.result.alloc) do
-        local line = lines[key]
-        if line ~= nil then cost = cost + math.min(q, line_max(line)) * line.price end
-    end
-    return cost > fill_plan.budget
+    return fill_plan.cart ~= cart_version or fill_plan.result ~= buy_result or fill_plan.spend ~= spend_percent()
+        or fill_plan.money ~= buy.balance(buy_ctx.campaign)
 end
 
 -- The fill worked out (pending.fill): the lines of the materials it fills set to it, every other cart line as it is;
