@@ -132,6 +132,8 @@ local function get_texts()
                 "Transfer stopped: the round ended. Taken: [taken], sent: [sent]."),
             stopped_undocked = text("qmoutpost.stoppedundocked",
                 "Transfer stopped: the submarine undocked. Taken: [taken], sent: [sent]."),
+            stopped_failed = text("qmoutpost.stoppedfailed",
+                "Transfer stopped: an error, see the console (F3). Taken: [taken], sent: [sent]."),
             stopped_reloaded = text("qmoutpost.stoppedreloaded",
                 "Transfer stopped: the mod was reloaded. Taken: [taken], sent: [sent]."),
             changed = text("qmoutpost.changed", "The cart changed, so nothing was moved."),
@@ -508,6 +510,7 @@ local function start_transfer()
     end
     local job = move.begin(build_plan())
     if job == nil then return end
+    read_job = nil -- a read in progress would show what was there before
     cart, split = { take = {}, send = {}, }, { take = {}, send = {}, }
     cart_version = cart_version + 1
     narrow_epoch = narrow_epoch + 1
@@ -605,18 +608,23 @@ local function restore_locate()
     end)
 end
 
--- The tab is not shown: Locate goes back to the submarine, but not while an outpost item is located and its search may
--- be what the player is looking at: in a window on the Item Finder tab (where a Locate click leads), or with no window
--- open (an outpost status monitor). The next window opened, or one back on the Manifest, ends it, as the window's own
--- place switch does.
+-- Whether a window shows a tab (one put away or closed is back on the Manifest).
+local function a_window_shows(tab)
+    for _, view in pairs(win.get_views()) do
+        if view.tab == tab then return true end
+    end
+    local hotkey_view = win.get_hotkey_view()
+    return hotkey_view ~= nil and hotkey_view.tab == tab
+end
+
+-- Every frame: once no window shows the tab, Locate goes back to the submarine, but not while an outpost item is located
+-- and its search may be what the player is looking at: in a window on the Item Finder tab (where a Locate click leads),
+-- or with no window open (an outpost status monitor). The next window opened, or one back on the Manifest, ends it, as
+-- the window's own place switch does.
 local function release_locate(any_open)
-    if locate_side == nil then return end
+    if locate_side == nil or a_window_shows(M.id) then return end
     if locate_side == M.SIDE_TAKE and locate.located_pid() ~= nil then
-        local held = not any_open
-        for _, view in pairs(win.get_views()) do held = held or view.tab == win.TAB_FINDER end
-        local hotkey_view = win.get_hotkey_view()
-        held = held or (hotkey_view ~= nil and hotkey_view.tab == win.TAB_FINDER)
-        if held then
+        if not any_open or a_window_shows(win.TAB_FINDER) then
             -- The window's own count may hand Locate the sub's finders meanwhile: pointed again when the tab is back.
             locate_version = nil
             return
@@ -900,13 +908,11 @@ function M.state(now)
     return "greyed", f.outpost and texts.missing_sub or texts.missing_outpost
 end
 
--- Shown: reads (when due) within its budget, else steps the recipe scan. Not shown: the read in progress is dropped and
--- Locate goes back to the submarine (release_locate).
+-- Shown: reads (when due) within its budget, else steps the recipe scan. Not shown: the read in progress is dropped.
 function M.read(now, shown)
     if not shown then
         read_job = nil
         want_read = true
-        release_locate(true)
         return
     end
     if read_job == nil and not move.running()
@@ -944,7 +950,7 @@ function M.count(flag, view)
 end
 
 -- Every frame: a transfer in progress takes its frame (and says how it ended); an open yes/no box closes as No once
--- the tab is no longer usable; with no window open a read in progress is dropped and Locate goes back.
+-- the tab is no longer usable; with no window open a read in progress is dropped; Locate goes back once the tab is left.
 function M.tick(any_open)
     local done = move.tick(function() return site.where() end)
     if done ~= nil then
@@ -952,10 +958,8 @@ function M.tick(any_open)
         want_read = true
     end
     if box ~= nil and (not frame_ok or win.is_tab_broken(M.id)) then close_box_now() end
-    if not any_open then
-        read_job = nil
-        release_locate(false)
-    end
+    if not any_open then read_job = nil end
+    release_locate(any_open)
 end
 
 function M.on_open()

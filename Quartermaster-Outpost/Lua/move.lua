@@ -17,7 +17,10 @@
 -- Item.cs:4677) its primary preferred containers, then its secondary ones, then crates, then any other plain storage;
 -- within a rank a container already holding the type first; in a container its stacks before empty slots
 -- (Inventory.TryPutItem's slot overload, as Quartermaster's organize.lua puts items: no user, so no stealing alarm,
--- and item.Submarine follows the container, ItemContainer.cs:1938). What finds no room stays where it is. The work
+-- and item.Submarine follows the container, ItemContainer.cs:1938). A destination is checked again before each put (a
+-- bot may have carried a crate off), and a container that is itself to move never takes an item, since what it holds
+-- goes with it; such containers move last, after the items picked from them. What finds no room stays where it is; so
+-- does an item whose move raises an error (logged once). The work
 -- runs over frames within BUDGET seconds a frame, one item at least. Marks: an item moved with mark gets
 -- Quartermaster's sell mark (sell_tab.MARK_TAG, Item.AddTag(string), Item.cs:5266), any other has it removed
 -- (Item.RemoveTag(Identifier), Item.cs:5279). Never in multiplayer.
@@ -123,12 +126,19 @@ end
 
 -- Moving ------------------------------------------------------------------------------------------------------------
 
--- Whether an item is on side ("outpost": the outpost sub; "sub": any other sub, the main sub and those docked to it).
+-- Whether a sub is of the outpost's side: the outpost, or a part of its type docked to it (GetItems(true) lists those
+-- parts' items with the outpost's, Submarine.cs:2540-2565).
+local function is_outpost_side(sub, outpost)
+    if sub.ID == outpost.ID then return true end
+    local info, outpost_info = sub.Info, outpost.Info
+    return info ~= nil and outpost_info ~= nil and tostring(info.Type) == tostring(outpost_info.Type)
+end
+
+-- Whether an item is on side ("outpost", or "sub": any other sub, the main sub and those docked to it).
 local function on_side(item, side, outpost)
     local sub = item.Submarine
     if sub == nil then return false end
-    if side == "outpost" then return sub.ID == outpost.ID end
-    return sub.ID ~= outpost.ID
+    return is_outpost_side(sub, outpost) == (side == "outpost")
 end
 
 local function sub_of(side, outpost)
@@ -142,15 +152,27 @@ function M.running()
 end
 
 -- Starts a transfer. plan: { outpost (the Submarine), items = { { item, pid, q, from ("outpost" or "sub"), mark }, ... }
--- in the order they move, holds = { outpost = { [pid] = { [container ID] = true } }, sub = ... } (the containers each
--- side's last read found holding each type) }. Refused (nil and why) in multiplayer or while one runs.
+-- in the order they move, plain storage containers after the rest, holds = { outpost = { [pid] = { [container ID] =
+-- true } }, sub = ... } (the containers each side's last read found holding each type) }. Refused (nil and why) in multiplayer or while one runs.
 function M.begin(plan)
     if Game ~= nil and Game.IsMultiplayer == true then return nil, "multiplayer" end
     if job ~= nil then return nil, "running" end
-    local need = {}
-    for _, m in ipairs(plan.items) do need[m.from == "outpost" and "sub" or "outpost"] = true end
+    local need, cache = {}, M.new_cache()
+    local items, containers, planned = {}, {}, {}
+    for _, m in ipairs(plan.items) do
+        need[m.from == "outpost" and "sub" or "outpost"] = true
+        local item = m.item
+        if item ~= nil and item.Removed ~= true and item.OwnInventory ~= nil and M.storage(cache, item).ok then
+            containers[#containers + 1] = m
+            planned[item.ID] = true
+        else
+            items[#items + 1] = m
+        end
+    end
+    for _, m in ipairs(containers) do items[#items + 1] = m end
     job = {
-        plan = plan, cache = M.new_cache(), stage = "dests", sides = {}, next_side = 1, list = nil,
+        plan = plan, items = items, planned = planned, cache = cache,
+        stage = "dests", sides = {}, next_side = 1, list = nil,
         dests = { outpost = {}, sub = {}, }, ranked = {}, full = {}, i = 1, ranking = nil,
         taken = 0, sent = 0, no_room = 0, stopped = nil, window = win, addon = QO, quartermaster = qm,
     }
@@ -247,6 +269,21 @@ local function put_at(inv, item, i)
     return inv.TryPutItem(item, i, false, false, nil, false, false, true, false, false) == true
 end
 
+-- Whether a destination can still take items: there, on the side to, still plain storage, and neither it nor a container
+-- around it is one this transfer moves.
+local function still_dest(j, dest, to)
+    local item = dest.item
+    if item.Removed == true or not on_side(item, to, j.plan.outpost) or not storage_chain(j.cache, item) then
+        return false
+    end
+    local c = item
+    while c ~= nil do
+        if j.planned[c.ID] then return false end
+        c = c.Container
+    end
+    return true
+end
+
 -- Puts an item into a destination: its stacks of the type and quality first, then empty slots. Returns whether it went.
 local function put_into(dest, item, pid, q)
     local inv = dest.inv
@@ -298,7 +335,7 @@ local function move_one(j, m, deadline)
     local full_key = m.pid .. "|" .. tostring(m.q) .. "|" .. tostring(item.ConditionPercentage)
     for _, r in ipairs(ranked) do
         local fk = r.dest.id .. "|" .. full_key
-        if not j.full[fk] then
+        if not j.full[fk] and still_dest(j, r.dest, to) then
             if put_into(r.dest, item, m.pid, m.q) then
                 set_mark(item, m.mark == true)
                 if to == "sub" then j.taken = j.taken + 1 else j.sent = j.sent + 1 end
@@ -313,7 +350,7 @@ end
 
 -- One frame of the transfer, checked first: the window's mod (Quartermaster or this add-on) reloaded, or the sub no
 -- longer docked at the outpost (still_docked() false), stops it. Returns the finished transfer once it has ended
--- (stopped set when it was stopped: "reloaded", "undocked"), else nil.
+-- (stopped set when it was stopped: "reloaded", "undocked", or "failed": the destinations could not be read), else nil.
 function M.tick(still_docked)
     local j = job
     if j == nil then return nil end
@@ -323,14 +360,18 @@ function M.tick(still_docked)
     if not still_docked() then return M.stop("undocked") end
     local deadline = M.clock() + M.BUDGET
     if j.stage == "dests" then
-        if not step_dests(j, deadline) then return nil end
+        local done = win.try("Outpost.destinations", function() return step_dests(j, deadline) end)
+        if done == nil then return M.stop("failed") end
+        if not done then return nil end
         j.stage = "move"
     end
-    local items = j.plan.items
+    local items = j.items
     local moved = 0
     while j.i <= #items do
         if moved > 0 and M.clock() >= deadline then return nil end
-        if not move_one(j, items[j.i], deadline) then return nil end
+        local done = win.try("Outpost.move", function() return move_one(j, items[j.i], deadline) end)
+        if done == false then return nil end
+        if done == nil then j.no_room = j.no_room + 1 end
         moved = moved + 1
         j.i = j.i + 1
     end

@@ -39,6 +39,7 @@
   <qmoutpost.done>Taken: [taken], sent: [sent], no room: [noroom].</qmoutpost.done>
   <qmoutpost.stoppedround>Transfer stopped: the round ended. Taken: [taken], sent: [sent].</qmoutpost.stoppedround>
   <qmoutpost.stoppedundocked>Transfer stopped: the submarine undocked. Taken: [taken], sent: [sent].</qmoutpost.stoppedundocked>
+  <qmoutpost.stoppedfailed>Transfer stopped: an error, see the console (F3). Taken: [taken], sent: [sent].</qmoutpost.stoppedfailed>
   <qmoutpost.stoppedreloaded>Transfer stopped: the mod was reloaded. Taken: [taken], sent: [sent].</qmoutpost.stoppedreloaded>
   <qmoutpost.changed>The cart changed, so nothing was moved.</qmoutpost.changed>
   <qmoutpost.reloaded>The mod was reloaded, so nothing was moved.</qmoutpost.reloaded>

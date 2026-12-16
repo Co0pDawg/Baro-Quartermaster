@@ -512,12 +512,17 @@ return function(h)
     end
 
     -- Moves an item (and what it holds) to sub's item list, as item.Submarine follows its container.
-    local function relocate(W, it, sub)
+    local relocate
+    function relocate(W, it, sub)
         remove_from(W.sub_items, it)
         remove_from(W.outpost_items, it)
         local list = side_list(W, sub)
         list[#list + 1] = it
         it.Submarine = sub
+        local inv = rawget(it, "OwnInventory")
+        for _, slot in ipairs(inv ~= nil and inv._slots or {}) do
+            for _, x in ipairs(slot) do relocate(W, x, sub) end
+        end
     end
 
     -- Item tags (Item.cs:1549, 5266-5295): Tags the prefab's and the item's own, comma-separated; AddTag takes a string
@@ -1328,6 +1333,21 @@ return function(h)
         qm_frame(W.env)
         eq("OA11 on the Manifest: cleared", locate.located_pid(), nil)
         check("OA11 on the Manifest: its search too", mm.searchedPrefab == nil)
+        -- The same with frames on the Item Finder tab in between, and the submarine's rows work again back aboard.
+        ox_open(W)
+        click()
+        frames(3)
+        eq("OA11 held on the Item Finder", locate.located_pid(), "oxygentank")
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        frames(3)
+        eq("OA11 on the Manifest later: cleared", locate.located_pid(), nil)
+        W.captain.Submarine = W.main
+        relocate(W, W.tablet, W.main)
+        frames(60)
+        eq("OA11 back aboard: a submarine row's Locate is ready", locate.row_state("steel"), "ready")
+        W.captain.Submarine = W.outpost
+        relocate(W, W.tablet, W.outpost)
+        ox_settle(W)
         -- The window closed with an item located: kept, as the window's own, until a window opens.
         ox_open(W)
         click()
@@ -1337,6 +1357,206 @@ return function(h)
         W.captain._held = { W.tablet, }
         frames(2)
         eq("OA11 the next window: cleared", locate.located_pid(), nil)
+        -- The hotkey's window, the tablet carried, not in hand.
+        W.put_away(W.captain)
+        W.give(W.captain, W.tablet)
+        frames(2)
+        h.qm_press(W.env)
+        ox_settle(W)
+        local hv, hotkey_open = Quartermaster.tablet.get_hotkey_view()
+        eq("OA11 the hotkey's window", hotkey_open, true)
+        qm_find(hv.root, "qm_tab:outpost_transfer").OnClicked()
+        ox_settle(W)
+        sv = hv.outpost_transfer
+        click()
+        eq("OA11 the hotkey's window shows the Item Finder", hv.tab, Quartermaster.tablet.TAB_FINDER)
+        frames(20)
+        eq("OA11 the hotkey's window: still located", locate.located_pid(), "oxygentank")
+        hv.tab_buttons.manifest.OnClicked()
+        frames(3)
+        eq("OA11 the hotkey's window on the Manifest: cleared", locate.located_pid(), nil)
         eq("OA11 nothing logged", #h.qm_tablet_logs(W.env), 0)
+    end)
+
+    run_test("OA12 destinations are checked before each put: never a container the transfer moves (nor one inside it), one "
+        .. "carried off, removed or gone to the other side; containers move last", function()
+        local function station()
+            local W = ox_station()
+            W.pill = ox_type(W, "antibiotics", "Antibiotics", QM_CAT.Medical)
+            ox_cab(W, W.main, { name = "shelf", tags = "container,cargocontainer", slots = 4, hull = W.hold, })
+            ox_cab(W, W.outpost, { name = "oshelf", tags = "container,cargocontainer", slots = 4, })
+            return W
+        end
+        -- A crate aboard is sent: a pill taken in the same transfer would rank it first.
+        local W = station()
+        local crate = ox_cab(W, W.main, { name = "metalcrate", tags = "crate", slots = 20, hull = W.hold, })
+        local inner = ox_cab(W, W.main, { name = "innercrate", tags = "crate", slots = 2, into = crate, })
+        local pill = ox_add(W, W.pill, W.outpost, { into = W.out_cab, })
+        local done = ox_move(W, { ox_item_plan(pill, "outpost"), ox_item_plan(crate, "sub"), })
+        eq("OA12 counts", done.taken .. "/" .. done.sent .. "/" .. done.no_room, "1/1/0")
+        eq("OA12 the crate was sent", crate.Submarine, W.outpost)
+        check("OA12 the pill is not in it, nor in the crate inside", pill.Container ~= crate and pill.Container ~= inner)
+        eq("OA12 the pill is aboard", pill.Submarine, W.main)
+
+        -- The other way: a crate taken, a pill sent.
+        W = station()
+        crate = ox_cab(W, W.outpost, { name = "metalcrate", tags = "crate", slots = 20, })
+        pill = ox_add(W, W.pill, W.main, { into = W.sub_cab, })
+        done = ox_move(W, { ox_item_plan(crate, "outpost"), ox_item_plan(pill, "sub"), })
+        eq("OA12 other way: counts", done.taken .. "/" .. done.sent, "1/1")
+        eq("OA12 other way: the crate aboard", crate.Submarine, W.main)
+        check("OA12 other way: the pill at the outpost, not in the crate", pill.Submarine == W.outpost and pill.Container ~= crate)
+
+        -- A crate and an item in it, the crate first in the plan: both counted.
+        W = station()
+        crate = ox_cab(W, W.outpost, { name = "metalcrate", tags = "crate", slots = 20, })
+        pill = ox_add(W, W.pill, W.outpost, { into = crate, })
+        done = ox_move(W, { ox_item_plan(crate, "outpost"), ox_item_plan(pill, "outpost"), })
+        eq("OA12 a crate and its content: both taken", done.taken .. "/" .. (done.gone or 0), "2/0")
+
+        -- A crate found as a destination, then changed before the first put.
+        local function changed(name, change)
+            W = station()
+            crate = ox_cab(W, W.main, { name = "metalcrate", tags = "crate", slots = 20, hull = W.hold, })
+            pill = ox_add(W, W.pill, W.outpost, { into = W.out_cab, })
+            local move = QuartermasterOutpost.move
+            move.begin({ outpost = W.outpost, items = { ox_item_plan(pill, "outpost"), },
+                holds = { outpost = {}, sub = {}, }, })
+            local docked_asked = 0
+            move.clock = slow_clock()
+            local ended = nil
+            for _ = 1, 300 do
+                ended = move.tick(function()
+                    docked_asked = docked_asked + 1
+                    return true
+                end)
+                if ended ~= nil then break end
+                -- One item or one ranking a frame: the crate, the last of the five aboard, is listed by now.
+                if docked_asked == 6 then change() end
+            end
+            move.clock = os.clock
+            check("OA12 " .. name .. ": ended", ended ~= nil and docked_asked > 6, tostring(docked_asked))
+            eq("OA12 " .. name .. ": another container took it", pill.Container ~= crate and pill.Submarine == W.main, true)
+        end
+        changed("carried off", function()
+            rawset(crate, "ParentInventory", { _clr_type = "Barotrauma.CharacterInventory", Owner = W.captain, })
+        end)
+        changed("removed", function() crate.Removed = true end)
+        changed("gone to the outpost", function() relocate(W, crate, W.outpost) end)
+    end)
+
+    run_test("OA13 moving: an error on one item is logged and the rest move; a container full for a part-used copy still "
+        .. "takes full ones; an item on a part docked to the outpost moves; the destinations unreadable: stopped", function()
+        local W = ox_station()
+        local P = W.P
+        local tanks = {}
+        for i = 1, 3 do tanks[i] = ox_add(W, P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        rawset(tanks[2], "Container", nil)
+        local real = W.sub_cab.OwnInventory.TryPutItem
+        W.sub_cab.OwnInventory.TryPutItem = function(x, ...)
+            if x == tanks[1] then error("put failed") end
+            return real(x, ...)
+        end
+        tanks[2].Container = W.out_cab
+        local done = ox_move(W, { ox_item_plan(tanks[1], "outpost"), ox_item_plan(tanks[2], "outpost"),
+            ox_item_plan(tanks[3], "outpost"), })
+        eq("OA13 the other two moved", done.taken .. "/" .. done.no_room, "2/1")
+        eq("OA13 the failed one stays", tanks[1].Container, W.out_cab)
+        eq("OA13 logged", #logs_with(W.env, "put failed"), 1)
+
+        -- One slot with room for full copies only (a stack holds full or part-used ones, never both).
+        W = ox_station()
+        local pill = ox_type(W, "antibiotics", "Antibiotics", QM_CAT.Medical, { stack = 8, })
+        W.sub_cab = nil
+        for i = #W.sub_items, 1, -1 do
+            if W.sub_items[i].OwnInventory ~= nil and W.sub_items[i] ~= W.tablet then table.remove(W.sub_items, i) end
+        end
+        local one = ox_cab(W, W.main, { name = "one", slots = 1, hull = W.hold, })
+        ox_add(W, pill, W.main, { into = one, })
+        local part = ox_add(W, pill, W.outpost, { into = W.out_cab, cond = 50, })
+        local full = ox_add(W, pill, W.outpost, { into = W.out_cab, })
+        done = ox_move(W, { ox_item_plan(part, "outpost"), ox_item_plan(full, "outpost"), })
+        eq("OA13 the part-used one has no room, the full one goes", done.taken .. "/" .. done.no_room, "1/1")
+        eq("OA13 the full one", full.Container, one)
+
+        W = ox_station()
+        local dock = { _clr_type = "Barotrauma.Submarine", ID = 901, TeamID = "Team1", Info = { Type = "Outpost", }, }
+        local tank = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        tank.Submarine, W.out_cab.Submarine = dock, dock
+        done = ox_move(W, { ox_item_plan(tank, "outpost"), })
+        eq("OA13 from a docked part of the outpost", done.taken .. "/" .. (done.gone or 0), "1/0")
+
+        W = ox_station()
+        tank = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        W.main.GetItems = function() error("no items") end
+        done = ox_move(W, { ox_item_plan(tank, "outpost"), })
+        eq("OA13 unreadable destinations: stopped", done.stopped, "failed")
+        eq("OA13 nothing runs on", QuartermasterOutpost.move.running(), false)
+    end)
+
+    run_test("OA14 full copies go before part-used ones; a cut line keeps its split right; the box closes as No on "
+        .. "undocking; a transfer drops the read in progress; animals are no residents; the walk's item cap", function()
+        local W = ox_station()
+        local part = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, cond = 50, })
+        local full = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        local view, sv = ox_open(W)
+        local tab = QuartermasterOutpost.transfer_tab
+        local function boxed()
+            sv.transfer.OnClicked()
+            return W.env.message_boxes[#W.env.message_boxes]
+        end
+        qm_find(view.root, "qm_xfer_more"):OnClicked()
+        -- A read starting as Yes is clicked: dropped, so the one after the transfer is fresh.
+        W.env.advance(W.env.now + 4)
+        local clock = Quartermaster.tablet.clock
+        Quartermaster.tablet.clock = slow_clock()
+        local box = boxed()
+        qm_frame(W.env)
+        eq("OA14 a read in progress", tab.get_state().reading, true)
+        box.Buttons[1].OnClicked()
+        eq("OA14 dropped by the transfer", tab.get_state().reading, false)
+        Quartermaster.tablet.clock = clock
+        ox_settle(W)
+        eq("OA14 the full one went", full.Submarine, W.main)
+        eq("OA14 the part-used one stayed", part.Submarine, W.outpost)
+
+        local more = {}
+        for i = 1, 3 do more[i] = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        W.env.advance(W.env.now + 4)
+        ox_settle(W)
+        for _ = 1, 4 do qm_find(view.root, "qm_xfer_more"):OnClicked() end
+        tab.get_state().split.take["oxygentank|0"] = { for_you = 2, to_sell = 2, }
+        W.out_cab.OwnInventory._remove(more[1])
+        remove_from(W.outpost_items, more[1])
+        more[1].Removed = true
+        W.env.advance(W.env.now + 4)
+        ox_settle(W)
+        local s = tab.get_state().split.take["oxygentank|0"]
+        eq("OA14 cut to 3: to sell kept, for you the rest", s.for_you .. "/" .. s.to_sell, "1/2")
+
+        box = boxed()
+        W.docked = false
+        qm_frame(W.env)
+        qm_frame(W.env)
+        eq("OA14 undocked: the box closed", box.Closed, true)
+        W.docked = true
+
+        ox_residents(W, 2)
+        Character.CharacterList[#Character.CharacterList + 1] = { _clr_type = "Barotrauma.Character", ID = 5990,
+            Name = "Pet", DisplayName = "Pet", TeamID = 3, IsHuman = false, IsDead = false, Submarine = W.outpost, }
+        local site = QuartermasterOutpost.site
+        eq("OA14 two residents, the animal not counted", site.population(W.outpost), 2)
+
+        -- The walk reads SCAN_PER_FRAME items a frame at most, however fast.
+        site.clock = function() return 0 end
+        site.SCAN_PER_FRAME = 1
+        site.round_end()
+        local frames, here = 0, #W.outpost_items
+        while not site.found().sub and frames < 500 do
+            frames = frames + 1
+            site.frame(1000 + frames * 0.001, "tab")
+        end
+        site.clock, site.SCAN_PER_FRAME = os.clock, 100
+        check("OA14 an item a frame", frames > here and frames < 500, frames .. " frames, " .. here .. " items")
     end)
 end
