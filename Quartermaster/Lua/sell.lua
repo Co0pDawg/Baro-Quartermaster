@@ -506,8 +506,11 @@ end
 -- call of CargoManager.GetSellableItemsFromSub, with the same variant split as the store's lines (store.item_record),
 -- each type's ItemPrefab, the records read (for the order's dry run before SellItems; each with its index in the
 -- list), and the list as read ({ list (the items in order), n, skipped = { [pid] = true } for a type in pids with an
--- item item_record left out }), which the store's patch compares with the list SellItems gets (sell_part).
-local function count_now(cm, pids)
+-- item item_record left out }), which the store's patch compares with the list SellItems gets (sell_part). mark
+-- (optional, marks on: the sell mark's Identifier): each record read is asked Item.HasTag(mark) once and carries marked
+-- (a HasTag that throws is logged once and counts as not marked), so the sale takes marked copies first
+-- (core.order_items_for_sale).
+local function count_now(cm, pids, mark)
     local counts, prefabs, records, n_records = {}, {}, {}, 0
     local seen = { list = {}, n = 0, skipped = {}, }
     local list, n = seen.list, 0
@@ -527,6 +530,11 @@ local function count_now(cm, pids)
                 by_variant[rec.variant] = (by_variant[rec.variant] or 0) + 1
                 prefabs[pid] = prefab
                 rec.index = n
+                if mark ~= nil then
+                    local ok, has = pcall(item.HasTag, mark)
+                    if not ok then try("Sell.mark", function() error(has, 0) end) end
+                    rec.marked = ok and has == true
+                end
                 n_records = n_records + 1
                 records[n_records] = rec
             else
@@ -687,8 +695,8 @@ end
 -- be sent to the server) }; status raising raises (nothing sold). The caller logs an error once and sells nothing more.
 -- quote (optional, the yes/no box's: { count, total }): the cart spread over the stores as they are now (the first
 -- read, before any sale or send) must cover quote.count copies for quote.total or more, else nothing is sold and state
--- is "offer".
-function M.sell(order, cart, needs_merchant, quote)
+-- is "offer". mark (optional): the sell mark's Identifier while marks are on (count_now).
+function M.sell(order, cart, needs_merchant, quote, mark)
     local state, ctx = M.status(needs_merchant)
     local summary = { count = 0, money = 0, sold = {}, multiplayer = Game.IsMultiplayer == true, state = state,
         error = nil, }
@@ -704,7 +712,7 @@ function M.sell(order, cart, needs_merchant, quote)
             end
         end
         if next(pids) == nil then return end
-        local counts, prefabs, records, seen = count_now(cm, pids)
+        local counts, prefabs, records, seen = count_now(cm, pids, mark)
         local lines = M.clamp_lines(order, cart, counts)
         local stores = {}
         for i, info in ipairs(ctx.stores) do
@@ -728,7 +736,7 @@ function M.sell(order, cart, needs_merchant, quote)
         for _, s in ipairs(stores) do by_id[s.id] = s end
         for n, store_id in ipairs(plan.store_order) do
             local s = by_id[store_id]
-            if n > 1 then counts, prefabs, records, seen = count_now(cm, pids) end
+            if n > 1 then counts, prefabs, records, seen = count_now(cm, pids, mark) end
             local balance = tonumber(s.info.Balance) or 0
             local parts, kept = M.store_part(plan.by_store[store_id], variants, counts, s.prices, balance)
             if #kept > 0 then sell_part(cm, s, parts, kept, prefabs, pids, records, seen, balance, summary) end

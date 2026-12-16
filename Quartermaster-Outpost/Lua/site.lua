@@ -4,9 +4,9 @@
 -- docked_to_outpost). There it looks for attached Quartermaster Terminals: on the outpost, and on the main sub or a
 -- same-type sub docked to it. The walk (each side's GetItems(true), Submarine.cs:2482-2565) runs while a window is
 -- open, at most once a second and at once when a window opens, spread over frames (at most SCAN_PER_FRAME items and
--- SCAN_BUDGET seconds a frame), and notes too the outpost's workstations and reactors (needs.lua's rules). Away from
--- the own outpost nothing is walked. Also counts the outpost's population. Loaded by Lua/Autorun/init.lua via dofile.
--- Client-side only.
+-- SCAN_BUDGET seconds a frame), and notes too the outpost's workstations and reactors (needs.lua's rules); an item
+-- that throws is logged once and skipped. Away from the own outpost nothing is walked. Also counts the outpost's
+-- population. Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
 -- luacheck: read globals LuaUserData Submarine Character
 
 local M = {}
@@ -19,6 +19,7 @@ M.SCAN_INTERVAL = 1
 -- has passed, after one item at least.
 M.SCAN_PER_FRAME = 100
 M.SCAN_BUDGET = 0.001
+-- The Holdable component's class: Quartermaster's (tablet.HOLDABLE_CLASS) once installed, else this.
 M.HOLDABLE_CLASS = "Barotrauma.Items.Components.Holdable"
 -- CharacterTeamType.FriendlyNPC (CharacterTeamType.cs:3-9): an enum LuaCs hands over as its number.
 M.FRIENDLY_NPC = 3
@@ -51,6 +52,7 @@ end
 function M.install(quartermaster, addon)
     qm, QO = quartermaster, addon
     iter_clr = qm.shared.iter_clr
+    if type(qm.tablet.HOLDABLE_CLASS) == "string" then M.HOLDABLE_CLASS = qm.tablet.HOLDABLE_CLASS end
     outpost = dofile(qm.Path .. "/Lua/outpost.lua")
     outpost.install()
     Level = LuaUserData.CreateStatic("Barotrauma.Level")
@@ -101,10 +103,7 @@ end
 local function is_reactor(item, pid)
     local r = reactor_pids[pid]
     if r == nil then
-        r = false
-        for tag in string.gmatch(string.lower(tostring(item.Tags or "")), "[^,%s]+") do
-            if tag == QO.needs.REACTOR_TAG then r = true end
-        end
+        r = QO.move.tags_of(item)[QO.needs.REACTOR_TAG] == true
         reactor_pids[pid] = r
     end
     return r
@@ -130,7 +129,7 @@ local function scan_item(s, item, side)
 end
 
 -- One frame of the walk: the outpost's items, then the main sub's (and its same-type docked subs'). Returns whether
--- it is done.
+-- it is done. An item that throws is logged once and skipped; a GetItems that throws raises (M.frame ends the walk).
 local function scan_step(s)
     local deadline = M.clock() + M.SCAN_BUDGET
     local read = 0
@@ -153,7 +152,8 @@ local function scan_step(s)
             s.stage = s.stage == "outpost" and "sub" or "done"
         else
             read = read + 1
-            scan_item(s, item, s.stage)
+            local ok, err = pcall(scan_item, s, item, s.stage)
+            if not ok then qm.tablet.log_error_once("Outpost.terminal item", err) end
         end
     end
 end

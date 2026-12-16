@@ -472,7 +472,11 @@ end
 
 -- Sale selection and ordering (B5, F2, F4, S2) ----------------------------------------------------
 
+-- Marked copies first (a record's marked: a tablet sale with marks on, sell.lua's count_now; nil counts as not
+-- marked), then lowest condition.
 local function compare_condition_asc(a, b)
+    local a_marked, b_marked = a.marked == true, b.marked == true
+    if a_marked ~= b_marked then return a_marked end
     local a_pct = a.condition_pct or 100
     local b_pct = b.condition_pct or 100
     if a_pct ~= b_pct then return a_pct < b_pct end
@@ -483,14 +487,14 @@ local function compare_condition_asc(a, b)
 end
 
 -- Orders vanilla-sellable item records for a sale.
--- * items: array of { item, id, prefab_id, quality, condition_pct, condition }
+-- * items: array of { item, id, prefab_id, quality, condition_pct, condition, marked (optional) }
 -- * target_quantities: map { [prefab_id] = qty } for prefabs in itemsToSell
 -- * choices_for_tab_store: map { [prefab_id] = { [q] = count } } (may be nil)
 -- Never excludes items by prior SoldItems/SoldEntities (F1/F2); only skips a duplicate non-zero ID
 -- appearing twice within the same call so the same ID never enters two SoldItems of one sale (F4).
 -- Returns:
---   reordered_items: array of rec.item (chosen items first for each sold prefab, lowest condition
---     first within each quality, followed by all remaining items)
+--   reordered_items: array of rec.item (chosen items first for each sold prefab, within each quality the
+--     marked ones first, then lowest condition first, followed by all remaining items)
 --   chosen_by_prefab: map { [prefab_id] = { rec, ... } } of chosen candidates in pick order (for S2)
 -- Every list is filled with its own counter: on MoonSharp, t[#t + 1] = x costs about 10 us or more a call once t
 -- grows (measured on the game's MoonSharp.Interpreter.dll), against well under 1 us with a counter.

@@ -451,7 +451,12 @@ local function get_finder(item)
         if child ~= nil and child.UserData == TABS_TAG then stale[#stale + 1] = child end
     end
     for _, child in ipairs(stale) do frame.RemoveChild(child) end
-    f = { item = item, id = id, comp = comp, frame = frame, dev = { item = item, comp = comp, id = id, tablet = true, }, }
+    -- A fixed device's window (M.add_device) shows the device's own finder: Locate holds it to a status monitor's rule.
+    local prefab = item.Prefab
+    local fixed = device_ids ~= nil and prefab ~= nil and prefab.Identifier ~= nil
+        and device_ids[tostring(prefab.Identifier)] == true
+    f = { item = item, id = id, comp = comp, frame = frame,
+        dev = { item = item, comp = comp, id = id, tablet = true, fixed = fixed, }, }
     finders[id] = f
     return f
 end

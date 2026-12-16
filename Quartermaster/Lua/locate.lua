@@ -73,8 +73,9 @@ end
 -- A device the search can run on for ctl, as the plugin also demands (on a sub, EnableItemFinder, HasPower,
 -- IsPortableItemAllowed), on ctl's sub or a same-team sub docked to it (Submarine.IsEntityFoundOnThisSub). A
 -- tablet's finder instead follows its own-sub rule alone (M.is_tablet_finder_allowed), wherever ctl stands: the
--- hotkey's window shows it from a docked outpost or the water too. EnableItemFinder is read from the item: a sub's
--- editor can change it per instance.
+-- hotkey's window shows it from a docked outpost or the water too. A fixed device's finder (dev.fixed: an add-on's
+-- terminal, counted as a tablet's) follows both rules: players see only the one where they are. EnableItemFinder is
+-- read from the item: a sub's editor can change it per instance.
 -- The Item Finder only shows the sub or outpost the device is on: a device counts only when its sub is of the listed
 -- place's sub's type (Submarine.Info.Type: the main sub's for the submarine, so a tablet held at the outpost does not
 -- search the outpost for a submarine row). The test is skipped when either type is unknown. Returns false (the device
@@ -97,7 +98,7 @@ local function is_usable(dev, ctl)
     if comp.EnableItemFinder ~= true or comp.HasPower ~= true or comp.IsPortableItemAllowed ~= true then
         return false
     end
-    if not dev.tablet then
+    if not dev.tablet or dev.fixed then
         local ctl_sub = ctl.Submarine
         if ctl_sub == nil or ctl_sub.IsEntityFoundOnThisSub(item, true) ~= true then return false end
     end
@@ -418,7 +419,7 @@ function M.click(pid, prefab, first)
                 end
                 if try("Locate.search", function() return search(dev.comp, prefab) end) == true then
                     located = { pid = pid, comp = dev.comp, item = dev.item, id = dev.id, tablet = dev.tablet == true,
-                        char_id = ctl.ID, }
+                        fixed = dev.fixed == true, char_id = ctl.ID, }
                     try("Locate.tab", function() show_finder_tab(dev.comp) end)
                 end
                 bump()

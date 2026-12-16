@@ -679,8 +679,9 @@ local function is_nested_gene(item, info)
 end
 
 -- Notes a finder device (an item with a MiniMap component, listed or not: a status monitor is a fixture) in
--- pass.finders, once per item: { item, comp (its MiniMap), id, tablet (a Quartermaster Tablet's finder) }. The
--- component is found by its position, with no type check.
+-- pass.finders, once per item: { item, comp (its MiniMap), id, tablet (a Quartermaster Tablet's finder, or a fixed
+-- device's: FINDER_IDS), fixed (a fixed device's, tablet.add_device: Locate also holds it to a status monitor's rule) }.
+-- The component is found by its position, with no type check.
 local function note_finder(pass, item, slot, pid)
     local id = item.ID
     if id ~= nil and pass.finder_ids[id] then return end
@@ -689,7 +690,9 @@ local function note_finder(pass, item, slot, pid)
         i = i + 1
         if i == slot then
             if id ~= nil then pass.finder_ids[id] = true end
-            pass.finders[#pass.finders + 1] = { item = item, comp = comp, id = id, tablet = M.FINDER_IDS[pid] == true, }
+            local tablet = M.FINDER_IDS[pid] == true
+            pass.finders[#pass.finders + 1] = { item = item, comp = comp, id = id, tablet = tablet,
+                fixed = tablet and pid ~= M.TABLET_ID, }
             return
         end
     end

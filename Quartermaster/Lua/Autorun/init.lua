@@ -87,6 +87,9 @@ for _, entry in ipairs(modules) do
         end
     end
 end
+-- Which modules work, for add-ons ({ [module name] = true or false }; a module skipped because its parent did not load
+-- is absent).
+SBQ.works = works
 if #disabled == 0 then
     SBQ.log("loaded (v" .. SBQ.VERSION .. ").")
 elseif #loaded == 0 then

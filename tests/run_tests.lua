@@ -21791,12 +21791,20 @@ local function outpost_tests()
         function()
         local env = new_env({ multiplayer = false, })
         local seen = {}
+        local works_seen = nil
         Hook.Add("Quartermaster.loaded", "addon", function()
             seen[#seen + 1] = tostring(Quartermaster.loaded) .. "/" .. tostring(Quartermaster.tablet ~= nil) .. "/"
                 .. env.logs[#env.logs]
+            local names = {}
+            for name, ok in pairs(Quartermaster.works or {}) do names[#names + 1] = name .. "=" .. tostring(ok) end
+            table.sort(names)
+            works_seen = table.concat(names, ",")
         end)
         env.load_mod()
         eq("OP1 the flag", Quartermaster.loaded, true)
+        check("OP1 works set before the hook: the window and the Sell tab work", works_seen ~= nil
+            and works_seen:find("tablet=true", 1, true) ~= nil and works_seen:find("sell_tab=true", 1, true) ~= nil,
+            tostring(works_seen))
         eq("OP1 the hook once, after the load line, the window there", table.concat(seen, " | "),
             "true/true/[Quartermaster] loaded (v0.3.0).")
         eq("OP1 called once", env.hook_calls["Quartermaster.loaded"], 1)
@@ -21819,6 +21827,19 @@ local function outpost_tests()
         eq("OP1 nothing loaded: said", env.logs[#env.logs]:find("nothing loaded", 1, true) ~= nil, true)
         eq("OP1 nothing loaded: no flag", Quartermaster.loaded, nil)
         eq("OP1 nothing loaded: no hook call", (env.hook_calls or {})["Quartermaster.loaded"], nil)
+
+        -- The window fails to load: works says so (its tab modules, skipped, are not in it), and the signal still comes.
+        env = new_env({ multiplayer = false, })
+        dofile = function(path)
+            if path:find("/Lua/tablet.lua", 1, true) then error("simulated window failure", 0) end
+            return real_dofile(path)
+        end
+        ok, err = pcall(env.load_mod)
+        dofile = real_dofile
+        check("OP1 the window failed: the load ran", ok, tostring(err))
+        eq("OP1 the window failed: works", tostring(Quartermaster.works.tablet) .. "/" .. tostring(Quartermaster.works.sell_tab)
+            .. "/" .. tostring(Quartermaster.works.organize), "false/nil/true")
+        eq("OP1 the window failed: the flag", Quartermaster.loaded, true)
 
         env = new_env({ multiplayer = false, })
         Hook.Add("Quartermaster.loaded", "addon", function() error("simulated add-on failure", 0) end)
@@ -22104,6 +22125,18 @@ local function outpost_tests()
         qm_think(env)
         eq("OP6 the main sub's type unknown: the tablet's finder counts", qm_locate_look(qm_tablet_view(W), "revolver"),
             "ready")
+
+        -- The tablet in hand aboard, the outpost listed: an outpost row greyed with why (its finder shows the submarine).
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
+        W = op_world(env)
+        W.add_place()
+        qm_think(env)
+        view = qm_tablet_view(W)
+        op_pick(env, view, "outpost")
+        local knife = qm_locate_button(view, "divingknife")
+        eq("OP6 aboard, the outpost listed: an outpost row greyed", knife.Enabled, false)
+        eq("OP6 aboard: the tooltip says why", qm_tip(knife), "The Item Finder only shows the place the tablet is in.")
     end)
 
     run_test("OP7 marks for sale: off, no HasTag call; on, one HasTag per item read with one Identifier, Suggest puts the "
@@ -22162,6 +22195,14 @@ local function outpost_tests()
         sg_next_read(env, view)
         eq("OP7 the next read asks again", calls, 2 * read)
         eq("OP7 the Identifier built once", env.identifiers_made, 1)
+        -- Suggestions hidden (SellSuggest off), the recipes read: a type with no keep level still says how many are
+        -- marked; one with a keep level never does.
+        env.settings.SellSuggest.Value = false
+        sl_settle(env, view)
+        eq("OP7 Suggest off: the knife's tooltip", sg_name_tip(view, "divingknife"), "2 marked for sale.")
+        eq("OP7 Suggest off: copper (a keep level) says nothing", sg_name_tip(view, "copper"), "")
+        env.settings.SellSuggest.Value = true
+        sl_settle(env, view)
 
         Quartermaster.sell_tab.use_marks(false)
         local at = calls
@@ -22170,6 +22211,91 @@ local function outpost_tests()
         eq("OP7 off again: no HasTag call", calls, at)
         eq("OP7 off again: no marked tooltip", sg_name_tip(view, "divingknife"), "")
         eq("OP7 nothing logged", qm_count_logs(env, "Sell"), 0)
+
+        -- The recipes never read (SellSuggest off from the start): no marked tooltip, as a type's keep level is unknown.
+        env = new_env({ multiplayer = false, })
+        env.settings.SellSuggest.Value = false
+        env.load_mod()
+        W = sg_world(env)
+        for _, it in ipairs(W.sub) do
+            it.HasTag = function(tag) return tag.Value == "qm_for_sale" and tostring(it.Prefab.Identifier) == "divingknife" end
+        end
+        Quartermaster.sell_tab.use_marks(true)
+        qm_think(env)
+        view = sl_view(W)
+        sl_open(env, view)
+        eq("OP7 recipes not read: idle", Quartermaster.sell_tab.get_sell().suggest, "idle")
+        eq("OP7 recipes not read: the knives counted", Quartermaster.sell_tab.get_sell().result.by_pid.divingknife.marked_total, 3)
+        eq("OP7 recipes not read: no marked tooltip", sg_name_tip(view, "divingknife"), "")
+    end)
+
+    -- A Sell world of two stores (the city pays 60 for 2 at most, the armory 40) and six Normal knives: three worn
+    -- (condition 95: still sellable, CargoManager.cs:860-891) and unmarked, three full and marked (Item.HasTag with
+    -- the mark's Identifier; opts.throw: the first full one's HasTag throws). Sells 3 with marks on or off; returns
+    -- the env, what was sold of the worn and full knives, the HasTag calls the sale made, the sales and the first
+    -- store's count.
+    local function op_marked_sale(opts)
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = sl_world(env, { balance = 130, })
+        local armory = env.new_store_info("merchantarmory", 1000)
+        armory.DisplayName = RawLString("Armory")
+        armory._prices = { divingknife = 40, }
+        env.add_store(armory)
+        W.info._prices = { divingknife = 60, }
+        local worn, full, is_marked = {}, {}, {}
+        for i = 1, 3 do worn[i] = W.sellable(W.P.knife, 0, { ConditionPercentage = 95, Condition = 95, }) end
+        for i = 1, 3 do
+            full[i] = W.sellable(W.P.knife, 0)
+            is_marked[full[i]] = true
+        end
+        local calls = 0
+        for _, it in ipairs(W.sub) do
+            it.HasTag = function(tag)
+                calls = calls + 1
+                assert(type(tag) == "table" and tag._clr_type == "Barotrauma.Identifier", "HasTag: an Identifier")
+                if opts.throw and it == full[1] then error("simulated HasTag failure", 0) end
+                return tag.Value == "qm_for_sale" and is_marked[it] == true
+            end
+        end
+        if opts.marks then Quartermaster.sell_tab.use_marks(true) end
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        for _ = 1, 3 do sl_click(view, "divingknife", 0, "qm_sell_more") end
+        sl_settle(env, view)
+        local before = calls
+        view.sell.confirm.OnClicked()
+        env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+        local function sold(list)
+            local out = {}
+            for _, it in ipairs(list) do out[#out + 1] = it.Removed and "S" or "-" end
+            return table.concat(out)
+        end
+        local first = W.sales[1] ~= nil and tonumber(W.sales[1].items:match(":(%d+)$")) or 0
+        return env, "worn " .. sold(worn) .. " full " .. sold(full), calls - before, #W.sales, first
+    end
+
+    run_test("OP12 a sale with marks on takes a quality's marked copies first, then the lowest condition, at both stores "
+        .. "(each read once); marks off: the lowest condition and no HasTag call; a HasTag that throws: logged once, not "
+        .. "marked", function()
+        local env, sold, calls, sales, first = op_marked_sale({ marks = true, })
+        eq("OP12 on: two stores sold", sales, 2)
+        eq("OP12 on: the marked full ones sold, the worn kept", sold, "worn --- full SSS")
+        -- One HasTag per knife at the first store's read and one per knife left at the second's.
+        eq("OP12 on: one HasTag per copy per store read", calls, 6 + (6 - first))
+        eq("OP12 on: nothing logged", qm_count_logs(env, "Sell"), 0)
+
+        local _
+        _, sold, calls, sales = op_marked_sale({ marks = false, })
+        eq("OP12 off: two stores sold", sales, 2)
+        eq("OP12 off: the worn ones sold first, as before", sold, "worn SSS full ---")
+        eq("OP12 off: no HasTag call", calls, 0)
+
+        env, sold = op_marked_sale({ marks = true, throw = true, })
+        eq("OP12 a HasTag that throws: that copy not marked (the two marked sold, then the lowest condition)", sold,
+            "worn S-- full -SS")
+        eq("OP12 a HasTag that throws: logged once", qm_count_logs(env, "simulated HasTag failure"), 1)
     end)
 
     run_test("OP8 five tab modules' worth on both rows (Manifest, Item Finder, Sell, Buy, Transfer): each laid out, the "
@@ -22363,6 +22489,44 @@ local function outpost_tests()
         eq("OP10 the Item Finder tab off: not a Locate device", qm_locate_look(view, "divingknife"), "none")
         eq("OP10 nothing logged", #qm_tablet_logs(env), 0)
     end)
+
+    run_test("OP13 a fixed device's finder counts for Locate only where the player is (the status monitor's rule as well "
+        .. "as its team's): at the outpost with a terminal on both sides a submarine row is greyed; a row located on the "
+        .. "sub's terminal is dropped once the player is ashore", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = op_world(env)
+        qm_unlist(W, W.tablet)
+        local sub_term = op_terminal(env, W, W.sub, function() return W.sub_items end)
+        local out_term = op_terminal(env, W, W.outpost_sub, function() return W.outpost_items end)
+        Quartermaster.tablet.add_device("quartermasterterminal")
+        W.add_place()
+        local locate = Quartermaster.tablet.locate
+        -- Aboard, the sub's terminal selected: a submarine row located on it.
+        W.captain.SelectedItem = sub_term
+        qm_think(env)
+        local view = Quartermaster.tablet.get_views()[sub_term.ID]
+        eq("OP13 aboard: ready", qm_locate_look(view, "revolver"), "ready")
+        qm_click_locate(env, view, "revolver")
+        eq("OP13 aboard: located", locate.located_pid(), "revolver")
+        -- Ashore at the outpost's terminal: the sub's is out of sight, so the located row goes after the grace time.
+        W.captain.Submarine = W.outpost_sub
+        W.captain.SelectedItem = out_term
+        for _ = 1, 10 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("OP13 ashore: the located row dropped", locate.located_pid(), nil)
+        -- The submarine listed, at the next count: a submarine row greyed, no device found for it (the sub's terminal
+        -- is out of sight, the outpost's shows the outpost).
+        env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL)
+        qm_think(env)
+        view = Quartermaster.tablet.get_views()[out_term.ID]
+        eq("OP13 ashore: a submarine row greyed", qm_locate_look(view, "revolver"), "none")
+        op_pick(env, view, "outpost")
+        eq("OP13 ashore, the outpost listed: ready on its terminal", qm_locate_look(view, "divingknife"), "ready")
+        eq("OP13 nothing logged", #qm_tablet_logs(env), 0)
+    end)
 end
 outpost_tests()
 
@@ -22371,7 +22535,8 @@ dofile(script_dir .. "/outpost_addon.lua")({
     run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, qm_world = qm_world,
     qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_view = qm_tablet_view,
     qm_tablet_logs = qm_tablet_logs, qm_finder_tablet = qm_finder_tablet, qm_press = qm_press, QM_COMP = QM_COMP, QM_CAT = QM_CAT,
-    addon_dir = script_dir .. "/../Quartermaster-Outpost",
+    qm_count_logs = qm_count_logs, sg_prefab = sg_prefab, addon_dir = script_dir .. "/../Quartermaster-Outpost",
+    mod_dir = mod_dir,
 })
 
 -- Summary -----------------------------------------------------------------------------------------

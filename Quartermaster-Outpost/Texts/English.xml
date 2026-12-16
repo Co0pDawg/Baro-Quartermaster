@@ -37,6 +37,7 @@
   <qmoutpost.readfailed>Could not read the items. See the console (F3).</qmoutpost.readfailed>
   <qmoutpost.empty>Nothing here can be moved.</qmoutpost.empty>
   <qmoutpost.done>Taken: [taken], sent: [sent], no room: [noroom].</qmoutpost.done>
+  <qmoutpost.gone>Changed or gone: [gone].</qmoutpost.gone>
   <qmoutpost.stoppedround>Transfer stopped: the round ended. Taken: [taken], sent: [sent].</qmoutpost.stoppedround>
   <qmoutpost.stoppedundocked>Transfer stopped: the submarine undocked. Taken: [taken], sent: [sent].</qmoutpost.stoppedundocked>
   <qmoutpost.stoppedfailed>Transfer stopped: an error, see the console (F3). Taken: [taken], sent: [sent].</qmoutpost.stoppedfailed>

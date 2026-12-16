@@ -23,9 +23,10 @@
 -- does an item whose move raises an error (logged once; one whose mark does has moved, and counts as moved). The work
 -- runs over frames within BUDGET seconds a frame, one item at least. Marks: an item moved with mark gets
 -- Quartermaster's sell mark (sell_tab.MARK_TAG, Item.AddTag(string), Item.cs:5266), any other has it removed
--- (Item.RemoveTag(Identifier), Item.cs:5279). Never in multiplayer.
+-- (Item.RemoveTag(Identifier), Item.cs:5279), and every item a moved item holds (its own inventory, all levels) has it
+-- removed. Never in multiplayer.
 -- Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
--- luacheck: read globals Quartermaster QuartermasterOutpost LuaUserData Submarine Game
+-- luacheck: read globals Quartermaster QuartermasterOutpost Submarine Game
 
 local M = {}
 
@@ -52,6 +53,7 @@ local STORAGE, SKIP = set_of(M.STORAGE_TAGS), set_of(M.SKIP_TAGS)
 local qm, QO, win = nil, nil, nil
 local iter_clr = nil
 local mark_tag, mark_id = nil, nil -- the sell mark and its Identifier (built once, the first time one is removed)
+local identifier = nil -- Quartermaster's Identifier builder (sell_tab.sell.identifier)
 local job = nil -- the transfer in progress (M.begin)
 
 function M.install(quartermaster, addon)
@@ -59,6 +61,7 @@ function M.install(quartermaster, addon)
     win = qm.tablet
     iter_clr = qm.shared.iter_clr
     mark_tag = qm.sell_tab.MARK_TAG
+    identifier = qm.sell_tab.sell.identifier
     mark_id = nil
     job = nil
     return true
@@ -71,15 +74,16 @@ function M.new_cache()
     return { containers = {}, }
 end
 
--- The lower-case tags of an item (Item.Tags, Item.cs:1549: the prefab's and the item's own, comma-separated).
+-- The lower-case tags of an item (Item.Tags, Item.cs:1549: the prefab's and the item's own, comma-separated), as a set.
 local function tags_of(item)
     local set = {}
     for tag in string.gmatch(string.lower(tostring(item.Tags or "")), "[^,%s]+") do set[tag] = true end
     return set
 end
+M.tags_of = tags_of
 
 -- Whether a container item is plain storage (the rules above); { ok, inv, crate } once per container per cache. Its
--- lock is read again each time (it can change while a transfer runs).
+-- lock and whether it is hidden are read again each time (either can change while a transfer runs).
 function M.storage(cache, c)
     local id = c.ID
     local info = id ~= nil and cache.containers[id] or nil
@@ -100,7 +104,7 @@ function M.storage(cache, c)
         end
         if id ~= nil then cache.containers[id] = info end
     end
-    if info.ok and info.inv.Locked == true then return { ok = false, } end
+    if info.ok and (info.inv.Locked == true or c.IsHidden == true) then return { ok = false, } end
     return info
 end
 
@@ -182,7 +186,8 @@ function M.begin(plan)
     return job
 end
 
--- Stops the transfer in progress (why: "round", "undocked" or "reloaded"); returns it, or nil when none ran.
+-- Stops the transfer in progress (why: "round", "undocked", or "reloaded": Quartermaster's or this add-on's table
+-- replaced, their autorun run again in this Lua state); returns it, or nil when none ran.
 function M.stop(why)
     local j = job
     if j == nil then return nil end
@@ -311,14 +316,22 @@ local function set_mark(item, mark)
     if mark then
         item.AddTag(mark_tag)
     else
-        if mark_id == nil then
-            -- Identifier(string) (Identifier.cs), built once: RemoveTag takes an Identifier, not a string.
-            LuaUserData.RegisterType("Barotrauma.Identifier")
-            local static = LuaUserData.CreateStatic("Barotrauma.Identifier")
-            if static == nil then error("the Identifier type was not found", 0) end
-            mark_id = static.__new(mark_tag)
-        end
+        -- Built once by Quartermaster's sell.identifier (Identifier(string)): RemoveTag takes an Identifier.
+        if mark_id == nil then mark_id = identifier(mark_tag) end
         item.RemoveTag(mark_id)
+    end
+end
+
+-- The sell mark removed from every item a moved item holds: its own inventory's items (Inventory.AllItems,
+-- Inventory.cs:676 and 2382: each slot's items, a stack's one by one), and theirs.
+local function unmark_contents(item)
+    local inv = item.OwnInventory
+    if inv == nil then return end
+    for x in iter_clr(inv.AllItems) do
+        if x ~= nil then
+            set_mark(x, false)
+            unmark_contents(x)
+        end
     end
 end
 
@@ -341,7 +354,10 @@ local function move_one(j, m, deadline)
             if put_into(r.dest, item, m.pid, m.q) then
                 -- Counted before its mark, so that a mark that raises does not count the moved item as left behind.
                 if to == "sub" then j.taken = j.taken + 1 else j.sent = j.sent + 1 end
-                win.try("Outpost.mark", function() set_mark(item, m.mark == true) end)
+                win.try("Outpost.mark", function()
+                    set_mark(item, m.mark == true)
+                    unmark_contents(item)
+                end)
                 return true
             end
             j.full[fk] = true
@@ -351,9 +367,10 @@ local function move_one(j, m, deadline)
     return true
 end
 
--- One frame of the transfer, checked first: the window's mod (Quartermaster or this add-on) reloaded, or the sub no
--- longer docked at the outpost (still_docked() false), stops it. Returns the finished transfer once it has ended
+-- One frame of the transfer, checked first: the window's mod table (Quartermaster or this add-on) replaced, or the sub
+-- no longer docked at the outpost (still_docked() false), stops it. Returns the finished transfer once it has ended
 -- (stopped set when it was stopped: "reloaded", "undocked", or "failed": the destinations could not be read), else nil.
+-- A cl_reloadlua drops this Lua state with the transfer in it: that transfer simply ends, with no message.
 function M.tick(still_docked)
     local j = job
     if j == nil then return nil end

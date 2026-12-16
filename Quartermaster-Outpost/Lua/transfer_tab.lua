@@ -9,9 +9,11 @@
 --
 -- Reading: both sides with Quartermaster's manifest.new_pass (the outpost, then the main sub, each sub.GetItems(true)),
 -- then each record sorted into lines and the counts needs.lua takes, all within READ_BUDGET seconds a frame; a read
--- starts when the tab is shown, after a transfer, and READ_INTERVAL seconds after the last one ended. A read that fails
--- keeps the last list and says so once. After each read the cart is cut to what is there. The recipe scan that gives
--- the keep levels (Quartermaster's materials.lua) runs in the frames that read nothing.
+-- starts when the tab is shown, after a transfer, and READ_INTERVAL seconds after the last one ended (or failed). A
+-- read that fails keeps the last list and says so once per run of failures. Items the read could not read are left out
+-- with the window's partial note above the list. After each read the cart is cut to what is there. The recipe scan
+-- that gives the keep levels (Quartermaster's materials.lua) runs in the frames that read nothing; while it has failed,
+-- Suggest is greyed with the Sell tab's text.
 --
 -- Locate: on the Take side the window's Locate (tablet.locate) is pointed at the outpost and its finders (the outpost
 -- read's, the terminal there among them); on the Send side, and once the tab is left, back at the submarine and the
@@ -114,6 +116,8 @@ local function get_texts()
                 "Leave the outpost what it needs, send it what it lacks, and take its surplus."),
             suggest_working = text("qmoutpost.suggestworking", "Reading the game's recipes..."),
             suggest_none = text("qmoutpost.suggestnone", "Nothing to suggest."),
+            -- The Sell tab's own text for a recipe scan that failed (Quartermaster's English.xml).
+            suggest_failed = text("quartermaster.sellsuggestfailed", "Could not read the recipes. See the console (F3)."),
             show_all = text("qmoutpost.showall", "Show all"),
             show_all_tip = text("qmoutpost.showalltip", "Show every line again."),
             clear = text("qmoutpost.clear", "Clear"),
@@ -128,6 +132,8 @@ local function get_texts()
             read_failed = text("qmoutpost.readfailed", "Could not read the items. See the console (F3)."),
             empty = text("qmoutpost.empty", "Nothing here can be moved."),
             done = text("qmoutpost.done", "Taken: [taken], sent: [sent], no room: [noroom]."),
+            gone = text("qmoutpost.gone", "Changed or gone: [gone]."),
+            partial = win.get_texts().partial,
             stopped_round = text("qmoutpost.stoppedround",
                 "Transfer stopped: the round ended. Taken: [taken], sent: [sent]."),
             stopped_undocked = text("qmoutpost.stoppedundocked",
@@ -190,12 +196,6 @@ end
 
 -- Reading -----------------------------------------------------------------------------------------------------------
 
-local function tags_of(item)
-    local set = {}
-    for tag in string.gmatch(string.lower(tostring(item.Tags or "")), "[^,%s]+") do set[tag] = true end
-    return set
-end
-
 local function new_side()
     return { all = 0, cond = 0, full = {}, }
 end
@@ -220,7 +220,7 @@ local function add_record(r, from, pass, rec)
     local pid = string.lower(rec.pid)
     local t = r.types[pid]
     if t == nil then
-        t = { tags = tags_of(item), outpost = new_side(), sub = new_side(), }
+        t = { tags = move.tags_of(item), outpost = new_side(), sub = new_side(), }
         t.rule = needs.classify(pid, t.tags)
         r.types[pid] = t
     end
@@ -338,6 +338,7 @@ local function finish_read(r)
         skipped = r.passes.outpost.skipped + r.passes.sub.skipped,
     }
     result_version = result_version + 1
+    read_failed_said = false
     clamp_cart()
 end
 
@@ -352,7 +353,8 @@ local function step_read(now)
         if r.stage == "outpost" or r.stage == "sub" then
             if manifest.step(r.pass, M.PASS_CHUNK) then
                 if not r.pass.complete then
-                    read_job, read_at = nil, now
+                    -- Tried again READ_INTERVAL from now (M.read), not at once.
+                    read_job, read_at, want_read = nil, now, false
                     if not read_failed_said then
                         read_failed_said = true
                         say(get_texts().read_failed, M.WARN_COLOR)
@@ -560,14 +562,15 @@ local function confirm()
     end
 end
 
--- A finished transfer's message.
+-- A finished transfer's message, naming the items found changed or gone at their re-check when there are any.
 local function report(job)
     local texts = get_texts()
     local values = { taken = job.taken, sent = job.sent, noroom = job.no_room, }
+    local gone = (job.gone or 0) > 0 and (" " .. fill(texts.gone, { gone = job.gone, })) or ""
     if job.stopped ~= nil then
-        say(fill(texts["stopped_" .. job.stopped] or texts.stopped_round, values), M.WARN_COLOR)
+        say(fill(texts["stopped_" .. job.stopped] or texts.stopped_round, values) .. gone, M.WARN_COLOR)
     else
-        say(fill(texts.done, values))
+        say(fill(texts.done, values) .. gone)
     end
 end
 
@@ -812,12 +815,13 @@ local function render(view, sv)
         sv.transfer.ToolTip = shared.make_rich_string(transfer_tip, false)
     end
     local mstate = materials.state()
-    local suggest_shown = sv.narrow ~= nil and "narrow" or (result == nil or mstate == "idle" or mstate == "working")
-        and "working" or "on"
+    local suggest_shown = sv.narrow ~= nil and "narrow" or mstate == "failed" and "failed"
+        or (result == nil or mstate == "idle" or mstate == "working") and "working" or "on"
     if sv.suggest_shown ~= suggest_shown then
         sv.suggest.Text = shared.make_raw_lstring(suggest_shown == "narrow" and texts.show_all or texts.suggest)
-        sv.suggest.Enabled = suggest_shown ~= "working"
+        sv.suggest.Enabled = suggest_shown == "on" or suggest_shown == "narrow"
         sv.suggest.ToolTip = shared.make_rich_string(suggest_shown == "narrow" and texts.show_all_tip
+            or suggest_shown == "failed" and texts.suggest_failed
             or suggest_shown == "working" and texts.suggest_working or texts.suggest_tip, false)
         sv.suggest_shown = suggest_shown
     end
@@ -853,7 +857,12 @@ local function render(view, sv)
             walk.next = walk.next + 1
         end
         local placed, keys = walk.placed, walk.keys
-        if #placed == 0 then
+        -- Items that could not be read: the window's note above the lines, and never "nothing here can be moved".
+        local skipped = result ~= nil and result.skipped or 0
+        if skipped > 0 then
+            table.insert(placed, 1, ui.note(sv, ui.fill(texts.partial, skipped), width))
+            table.insert(keys, 1, "\3qm_partial")
+        elseif #placed == 0 then
             local tag, message = "qm_xfer_empty", texts.empty
             if result == nil then
                 tag, message = "qm_xfer_reading", texts.reading
@@ -908,7 +917,8 @@ function M.state(now)
     return "greyed", f.outpost and texts.missing_sub or texts.missing_outpost
 end
 
--- Shown: reads (when due) within its budget, else steps the recipe scan. Not shown: the read in progress is dropped.
+-- Shown: reads (when due: the tab shown, a window opened or a transfer ended, the first read, or READ_INTERVAL after the
+-- last read ended or failed) within its budget, else steps the recipe scan. Not shown: the read in progress is dropped.
 function M.read(now, shown)
     if not shown then
         read_job = nil
@@ -916,7 +926,7 @@ function M.read(now, shown)
         return
     end
     if read_job == nil and not move.running()
-        and (want_read or result == nil or read_at == nil or now - read_at >= M.READ_INTERVAL) then
+        and (want_read or read_at == nil or now - read_at >= M.READ_INTERVAL) then
         start_read()
     end
     if read_job ~= nil then

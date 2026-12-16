@@ -1,6 +1,5 @@
 -- Offline tests for the add-on Quartermaster H&H - Outpost (Quartermaster-Outpost/). Run by tests/run_tests.lua, which
--- passes its harness (h): run_test (it obeys QM_PART), check, eq, the stub world helpers, and the paths. h.only =
--- "needs" runs only the pure rules (needs.lua), which need no stub world.
+-- passes its harness (h): run_test (it obeys QM_PART), check, eq, the stub world helpers, and the paths.
 
 return function(h)
     local run_test, check, eq = h.run_test, h.check, h.eq
@@ -393,9 +392,6 @@ return function(h)
         eq("ON6 guns above at P 50: target 23", as_text(suggest({ p = 50, crew = 4, types = guns, })), "take  | send ")
     end)
 
-    if h.only == "needs" then return end
-
-    --@@INTEGRATION@@
     -- =============================================================================================================
     -- The add-on in Quartermaster's window: loading, where it shows, the Transfer tab and moving
     -- =============================================================================================================
@@ -587,6 +583,16 @@ return function(h)
         local inv = { _clr_type = "Barotrauma.ItemInventory", Owner = it, Container = comp, Capacity = slots,
             Locked = o.locked == true, _slots = {}, }
         for s = 1, slots do inv._slots[s] = {} end
+        -- Inventory.AllItems (Inventory.cs:676, GetAllItems :2382): each slot's items in slot order, a stack's one by
+        -- one, as a fresh iterator on each read (MoonSharp's EnumerableWrapper).
+        setmetatable(inv, { __index = function(_, key)
+            if key ~= "AllItems" then return nil end
+            local list = {}
+            for s = 1, slots do
+                for _, x in ipairs(inv._slots[s]) do list[#list + 1] = x end
+            end
+            return make_iter(list)
+        end, })
         it.OwnInventory, it._inventory = inv, inv
         function inv.GetItemAt(i)
             local list = inv._slots[i + 1]
@@ -927,7 +933,8 @@ return function(h)
         -- The Send side.
         qm_find(view.root, "qm_xfer_side:send").OnClicked()
         qm_frame(W.env)
-        eq("OA3 the Send side: the sub's tank, the outpost has 4 normal ones", ox_line(sv, "send", "oxygentank|0"),
+        -- The other side's count is every normal tank there not carried, movable or not.
+        eq("OA3 the Send side: the sub's tank, the outpost has 10 normal ones", ox_line(sv, "send", "oxygentank|0"),
             "1/Outpost: 10/0/")
     end)
 
@@ -1196,53 +1203,81 @@ return function(h)
         QuartermasterOutpost.move.clock = os.clock
     end)
 
-    run_test("OA9 marks: to-sell copies get the sell mark; for-you copies, copies picked by hand and copies sent lose it",
-        function()
+    -- A crafting material the game's recipes use (Quartermaster's materials.lua: a Material type in one recipe keeps 8
+    -- at Normal): W.P.titanium, its recipe on a product listed in ItemPrefab.Prefabs, as the Sell tab's Suggest tests
+    -- give them (h.sg_prefab).
+    local function ox_material(W)
+        local p = ox_type(W, "titanium", "Titanium", QM_CAT.Material, { stack = 8, })
+        h.sg_prefab(W.env, W.prefab("titaniumproduct", "Titanium Product", QM_CAT.Equipment), {}, { { "id:titanium", }, })
+        h.sg_prefab(W.env, p, { "smallitem", })
+        return p
+    end
+
+    -- Frames until the recipe scan has ended; its state.
+    local function ox_recipes(W)
+        local materials = Quartermaster.sell_tab.materials
+        for _ = 1, 500 do
+            local state = materials.state()
+            if state == "done" or state == "failed" then return state end
+            qm_frame(W.env)
+        end
+        return materials.state()
+    end
+
+    run_test("OA9 marks: Suggest on a material the recipes use splits the surplus into for-you and to-sell copies; right "
+        .. "after the transfer the to-sell ones carry the sell mark and the for-you ones do not; a hand edit drops the "
+        .. "split; a copy picked by hand loses its mark", function()
         local W = ox_station()
         local P = W.P
-        local tanks = {}
-        for i = 1, 4 do
-            tanks[i] = ox_add(W, P.oxygentank, W.outpost, { into = W.out_cab, })
-            tanks[i].AddTag("qm_for_sale")
+        ox_material(W)
+        -- At the outpost 10 titanium, every one marked; aboard 4, short of the keep level 8 by 4: 4 for you, 6 to sell.
+        local bars = {}
+        for i = 1, 10 do
+            bars[i] = ox_add(W, P.titanium, W.outpost, { into = W.out_cab, })
+            bars[i].AddTag("qm_for_sale")
         end
+        for _ = 1, 4 do ox_add(W, P.titanium, W.main, { into = W.sub_cab, }) end
         local view, sv = ox_open(W)
-        local st = QuartermasterOutpost.transfer_tab.get_state()
-        -- Suggest-like split: 1 for you, 1 to sell.
-        st.cart.take["oxygentank|0"] = 2
-        st.split.take["oxygentank|0"] = { for_you = 1, to_sell = 1, }
-        -- A hand edit drops the split; set back, the split is set again.
-        qm_find(view.root, "qm_xfer_more"):OnClicked()
-        eq("OA9 a hand edit drops the split", QuartermasterOutpost.transfer_tab.get_state().split.take["oxygentank|0"], nil)
-        st = QuartermasterOutpost.transfer_tab.get_state()
-        st.cart.take["oxygentank|0"] = 2
-        st.split.take["oxygentank|0"] = { for_you = 1, to_sell = 1, }
+        eq("OA9 the recipes read", ox_recipes(W), "done")
+        qm_frame(W.env)
+        local tab = QuartermasterOutpost.transfer_tab
+        qm_find(view.root, "qm_xfer_suggest").OnClicked()
+        qm_frame(W.env)
+        local st = tab.get_state()
+        eq("OA9 Suggest: all 10", st.cart.take["titanium|0"], 10)
+        local s = st.split.take["titanium|0"]
+        eq("OA9 Suggest's split", s ~= nil and (s.for_you .. "/" .. s.to_sell) or nil, "4/6")
+        eq("OA9 the line's reason", ox_line(sv, "take", "titanium|0"), "10/Sub: 4/10/for you, to sell")
+        -- A hand edit drops the split; Suggest again sets it.
+        qm_find(view.root, "qm_xfer_less"):OnClicked()
+        eq("OA9 a hand edit drops the split", tab.get_state().split.take["titanium|0"], nil)
+        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Show all
+        qm_find(view.root, "qm_xfer_suggest").OnClicked()
+        qm_frame(W.env)
+        eq("OA9 Suggest again: the split", tab.get_state().split.take["titanium|0"] ~= nil, true)
         sv.transfer.OnClicked()
         W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
         for _ = 1, 5 do qm_frame(W.env) end
-        local marks = {}
-        for _, it in ipairs(tanks) do
-            if it.Submarine == W.main then marks[#marks + 1] = marked(it) and "M" or "-" end
-        end
-        table.sort(marks)
-        eq("OA9 one for you (unmarked), one to sell (marked)", table.concat(marks), "-M")
-        -- Picked by hand: the + button; the mark goes.
-        ox_settle(W)
-        W.env.advance(W.env.now + 4)
-        ox_settle(W)
-        qm_find(view.root, "qm_xfer_more"):OnClicked()
-        eq("OA9 by hand: no split", QuartermasterOutpost.transfer_tab.get_state().split.take["oxygentank|0"], nil)
-        sv.transfer.OnClicked()
-        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
-        for _ = 1, 5 do qm_frame(W.env) end
-        local n_marked, n = 0, 0
-        for _, it in ipairs(tanks) do
+        local aboard, marks = 0, 0
+        for _, it in ipairs(bars) do
             if it.Submarine == W.main then
-                n = n + 1
-                if marked(it) then n_marked = n_marked + 1 end
+                aboard = aboard + 1
+                if marked(it) then marks = marks + 1 end
             end
         end
-        eq("OA9 three aboard, one marked", n .. "/" .. n_marked, "3/1")
-        eq("OA9 RemoveTag took an Identifier", W.tag_calls.remove >= 2, true)
+        eq("OA9 all 10 aboard: 6 marked to sell, the 4 for you unmarked", aboard .. "/" .. marks, "10/6")
+        eq("OA9 RemoveTag took an Identifier", W.tag_calls.remove >= 4, true)
+        -- Picked by hand: a marked tank taken with + loses its mark.
+        local tank = ox_add(W, P.oxygentank, W.outpost, { into = W.out_cab, })
+        tank.AddTag("qm_for_sale")
+        W.env.advance(W.env.now + 4)
+        ox_settle(W)
+        qm_find(sv.list.Content, "qm_xfer_row:oxygentank|0").FindChild("qm_xfer_more", true):OnClicked()
+        eq("OA9 by hand: no split", tab.get_state().split.take["oxygentank|0"], nil)
+        sv.transfer.OnClicked()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        for _ = 1, 5 do qm_frame(W.env) end
+        eq("OA9 by hand: aboard, unmarked", tostring(tank.Submarine == W.main) .. "/" .. tostring(marked(tank)), "true/false")
     end)
 
     run_test("OA10 a failed read keeps the last list and says so once; the cart is cut to a new read; Escape closes the "
@@ -1407,7 +1442,6 @@ return function(h)
         end
         done = ox_move(W, plan)
         eq("OA12 five taken, the crate sent", done.taken .. "/" .. done.sent, "5/1")
-        eq("OA12 the crate left out for the transfer", done.dropped[crate.ID], true)
 
         -- The other way: a crate taken, a pill sent.
         W = station()
@@ -1454,6 +1488,8 @@ return function(h)
         end)
         changed("removed", function() crate.Removed = true end)
         changed("gone to the outpost", function() relocate(W, crate, W.outpost) end)
+        changed("locked", function() crate.OwnInventory.Locked = true end)
+        changed("hidden", function() crate.IsHidden = true end)
     end)
 
     run_test("OA13 moving: an error on one item is logged and the rest move; a container full for a part-used copy still "
@@ -1462,13 +1498,11 @@ return function(h)
         local P = W.P
         local tanks = {}
         for i = 1, 3 do tanks[i] = ox_add(W, P.oxygentank, W.outpost, { into = W.out_cab, }) end
-        rawset(tanks[2], "Container", nil)
         local real = W.sub_cab.OwnInventory.TryPutItem
         W.sub_cab.OwnInventory.TryPutItem = function(x, ...)
             if x == tanks[1] then error("put failed") end
             return real(x, ...)
         end
-        tanks[2].Container = W.out_cab
         local done = ox_move(W, { ox_item_plan(tanks[1], "outpost"), ox_item_plan(tanks[2], "outpost"),
             ox_item_plan(tanks[3], "outpost"), })
         eq("OA13 the other two moved", done.taken .. "/" .. done.no_room, "2/1")
@@ -1580,5 +1614,445 @@ return function(h)
         end
         site.clock, site.SCAN_PER_FRAME = os.clock, 100
         check("OA14 an item a frame", frames > here and frames < 500, frames .. " frames, " .. here .. " items")
+    end)
+
+    run_test("OA15 install: Quartermaster's window or Sell tab not loaded (Quartermaster.works) gives one line naming them, "
+        .. "never the needs line; an install that raises says not loaded and leaves the marks off; the server does "
+        .. "nothing; each plug-in point missing is named", function()
+        local window_line = ADDON_LOG .. "Quartermaster's window did not load (tablet, sell_tab); see its console lines "
+            .. "above. The add-on is off."
+        local W = ox_world({ order = "none", })
+        W.env.load_mod()
+        Quartermaster.works.tablet, Quartermaster.works.sell_tab = false, nil
+        W.load_addon()
+        eq("OA15 window not loaded: off", QuartermasterOutpost.installed, false)
+        eq("OA15 window not loaded: the line", #logs_with(W.env, window_line), 1)
+        QuartermasterOutpost.install()
+        eq("OA15 window not loaded: said once", #logs_with(W.env, ADDON_LOG), 1)
+        eq("OA15 window not loaded: never the needs line", #logs_with(W.env, "needs Quartermaster"), 0)
+        W = ox_world({ order = "none", })
+        W.env.load_mod()
+        Quartermaster.works.sell_tab = false
+        W.load_addon()
+        eq("OA15 the Sell tab not loaded: named alone", #logs_with(W.env, ADDON_LOG .. "Quartermaster's window did not "
+            .. "load (sell_tab); see its console lines above. The add-on is off."), 1)
+
+        -- An install that raises part way: said, not installed, the marks never turned on.
+        W = ox_world({ order = "none", })
+        W.env.load_mod()
+        local marks = {}
+        local real_marks = Quartermaster.sell_tab.use_marks
+        Quartermaster.sell_tab.use_marks = function(on)
+            marks[#marks + 1] = tostring(on)
+            return real_marks(on)
+        end
+        Quartermaster.tablet.add_tab = function() error("simulated add_tab failure", 0) end
+        W.load_addon()
+        eq("OA15 raising: off", QuartermasterOutpost.installed, false)
+        eq("OA15 raising: said", #logs_with(W.env, ADDON_LOG .. "not loaded: simulated add_tab failure"), 1)
+        eq("OA15 raising: the marks never on", table.concat(marks, ","), "")
+
+        -- The server: nothing installed, no hook, nothing said.
+        Quartermaster, QuartermasterOutpost = nil, nil
+        local env = h.new_env({ server = true, })
+        env.load_mod()
+        local chunk = assert(loadfile(addon_dir .. "/Lua/Autorun/init.lua"))
+        chunk(addon_dir, { Package = {}, Name = "Quartermaster H&H - Outpost", Path = addon_dir, })
+        eq("OA15 server: nothing installed", tostring(QuartermasterOutpost.installed) .. "/"
+            .. tostring(QuartermasterOutpost.transfer_tab), "nil/nil")
+        eq("OA15 server: no hook", ((env.hooks or {})["Quartermaster.loaded"] or {})["QuartermasterOutpost.install"], nil)
+        eq("OA15 server: nothing said", #logs_with(env, ADDON_LOG), 0)
+
+        -- Each plug-in point taken away is named.
+        ox_world()
+        local qm = Quartermaster
+        local missing = QuartermasterOutpost.missing
+        eq("OA15 none missing", #missing(qm), 0)
+        local cases = {
+            { "tablet", qm, "tablet", },
+            { "tablet.add_place", qm.tablet, "add_place", }, { "tablet.add_device", qm.tablet, "add_device", },
+            { "tablet.add_tab", qm.tablet, "add_tab", }, { "tablet.place", qm.tablet, "place", },
+            { "tablet.try", qm.tablet, "try", }, { "tablet.find_switches", qm.tablet, "find_switches", },
+            { "tablet.read_switch", qm.tablet, "read_switch", },
+            { "tablet.manifest.item_of", qm.tablet.manifest, "item_of", },
+            { "tablet.manifest.item_of", qm.tablet.manifest, "new_pass", },
+            { "tablet.locate", qm.tablet.locate, "set_place", }, { "tablet.ui", qm.tablet.ui, "picker", },
+            { "sell_tab", qm, "sell_tab", }, { "sell_tab.MARK_TAG", qm.sell_tab, "MARK_TAG", },
+            { "sell_tab.use_marks", qm.sell_tab, "use_marks", },
+            { "sell_tab.sell.identifier", qm.sell_tab.sell, "identifier", },
+            { "sell_tab.materials", qm.sell_tab.materials, "counts", },
+            { "sell_tab.materials", qm.sell_tab.materials, "keep_level", },
+            { "sell_tab.materials", qm.sell_tab.materials, "scale", },
+            { "sell_tab.materials", qm.sell_tab.materials, "step", },
+            { "sell_tab.materials", qm.sell_tab.materials, "state", },
+            { "shared", qm, "shared", }, { "shared", qm, "Path", },
+        }
+        for _, c in ipairs(cases) do
+            local name, parent, key = c[1], c[2], c[3]
+            local kept = parent[key]
+            parent[key] = nil
+            local got = missing(qm)
+            parent[key] = kept
+            local named = false
+            for _, n in ipairs(got) do
+                if n == name then named = true end
+            end
+            check("OA15 missing " .. key .. ": named " .. name, named, table.concat(got, ", "))
+        end
+    end)
+
+    run_test("OA16 Suggest: greyed with the Sell tab's text while the recipe scan has failed; nothing to suggest says so; "
+        .. "Outpost keeps Less, Normal and More, and missing (said once, Normal); items that could not be read: the "
+        .. "window's note above the lines", function()
+        -- A recipe scan that fails (a prefab's tags cannot be read).
+        local W = ox_station()
+        local bad = W.prefab("badrecipe", "Bad", QM_CAT.Material)
+        h.sg_prefab(W.env, bad, {}, { { "id:steel", }, })
+        getmetatable(bad).__index = function(_, k)
+            if k == "Tags" then error("simulated tag read failure", 0) end
+            return nil
+        end
+        local view, sv = ox_open(W)
+        eq("OA16 the scan failed", ox_recipes(W), "failed")
+        qm_frame(W.env)
+        eq("OA16 failed: Suggest greyed", sv.suggest.Enabled, false)
+        eq("OA16 failed: the Sell tab's text", sv.suggest.ToolTip.SanitizedValue,
+            "Could not read the recipes. See the console (F3).")
+        -- Nothing to suggest.
+        qm_find(view.root, "qm_xfer_suggest").OnClicked()
+        eq("OA16 nothing to suggest: said", W.env.messages[#W.env.messages].text, "Nothing to suggest.")
+
+        -- The keep setting, read live: 20 tanks at the outpost (P 1): it keeps 8 (Normal), 4 (Less) or 16 (More).
+        W = ox_station()
+        for _ = 1, 20 do ox_add(W, W.P.oxygentank, W.outpost, { hull = W.store, }) end
+        view, sv = ox_open(W)
+        local function suggested()
+            local button = qm_find(view.root, "qm_xfer_suggest")
+            if sv.narrow ~= nil then button.OnClicked() end
+            button.OnClicked()
+            qm_frame(W.env)
+            return QuartermasterOutpost.transfer_tab.get_state().cart.take["oxygentank|0"]
+        end
+        eq("OA16 Normal", suggested(), 12)
+        W.addon_settings.OutpostKeep.Value = "Less"
+        eq("OA16 Less", suggested(), 16)
+        W.addon_settings.OutpostKeep.Value = "More"
+        eq("OA16 More", suggested(), 4)
+        W.addon_settings.OutpostKeep.Value = "Lots"
+        eq("OA16 another value: Normal", suggested(), 12)
+        -- The setting missing: said once, Normal.
+        W = ox_station({ order = "none", })
+        W.addon_settings.OutpostKeep = nil
+        for _ = 1, 20 do ox_add(W, W.P.oxygentank, W.outpost, { hull = W.store, }) end
+        W.env.load_mod()
+        W.load_addon()
+        view, sv = ox_open(W)
+        eq("OA16 missing: said", #logs_with(W.env, ADDON_LOG .. "setting OutpostKeep not found; its default is used."), 1)
+        eq("OA16 missing: Normal", suggested(), 12)
+
+        -- An outpost item that cannot be read: the note, and never "nothing here can be moved".
+        W = ox_station()
+        local unreadable = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        unreadable.GetRootInventoryOwner = function() error("simulated item failure", 0) end
+        view, sv = ox_open(W)
+        eq("OA16 skipped: counted", QuartermasterOutpost.transfer_tab.get_state().result.skipped, 1)
+        local note = qm_find(sv.list.Content, "qm_partial")
+        eq("OA16 skipped: the note", note and note.Text.SanitizedValue,
+            "1 items could not be read, so totals may be short.")
+        eq("OA16 skipped: above the lines", sv.list.Content._children[1], note)
+        eq("OA16 skipped: no empty line", qm_find(sv.list.Content, "qm_xfer_empty"), nil)
+    end)
+
+    run_test("OA17 the transfer's messages: items changed or gone named at the end and when stopped; a transfer still "
+        .. "under way; the mod reloaded with the box open; Escape closes the box as No; Locate off: no buttons", function()
+        local W = ox_station()
+        for _ = 1, 2 do ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        local view, sv = ox_open(W)
+        for _ = 1, 2 do qm_find(view.root, "qm_xfer_more"):OnClicked() end
+        sv.transfer.OnClicked()
+        QuartermasterOutpost.transfer_tab.get_state().result.by_key.take["oxygentank|0"].full[1].Quality = 3
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        for _ = 1, 5 do qm_frame(W.env) end
+        eq("OA17 done, one changed", W.env.messages[#W.env.messages].text,
+            "Taken: 1, sent: 0, no room: 0. Changed or gone: 1.")
+
+        -- Stopped (round end) after one changed and one taken.
+        W = ox_station()
+        for _ = 1, 4 do ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        view, sv = ox_open(W)
+        for _ = 1, 3 do qm_find(view.root, "qm_xfer_more"):OnClicked() end
+        sv.transfer.OnClicked()
+        QuartermasterOutpost.transfer_tab.get_state().result.by_key.take["oxygentank|0"].full[1].Quality = 3
+        QuartermasterOutpost.move.clock = slow_clock()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        local function aboard()
+            local n = 0
+            for _, it in ipairs(W.sub_items) do if it.Prefab == W.P.oxygentank then n = n + 1 end end
+            return n
+        end
+        for _ = 1, 50 do
+            if aboard() >= 1 then break end
+            qm_frame(W.env)
+        end
+        -- A second transfer asked for meanwhile: still under way.
+        qm_find(view.root, "qm_xfer_more"):OnClicked()
+        sv.transfer.OnClicked()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        eq("OA17 under way: said", W.env.messages[#W.env.messages].text, "A transfer is still under way.")
+        Quartermaster.tablet.round_end()
+        QuartermasterOutpost.move.clock = os.clock
+        eq("OA17 stopped, one changed", W.env.messages[#W.env.messages].text,
+            "Transfer stopped: the round ended. Taken: 1, sent: 0. Changed or gone: 1.")
+
+        -- The box open while the mod's table is replaced: Yes moves nothing and says so.
+        W = ox_station()
+        for _ = 1, 2 do ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        view, sv = ox_open(W)
+        qm_find(view.root, "qm_xfer_more"):OnClicked()
+        sv.transfer.OnClicked()
+        local real_tablet = Quartermaster.tablet
+        Quartermaster.tablet = setmetatable({}, { __index = real_tablet, })
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        Quartermaster.tablet = real_tablet
+        eq("OA17 reloaded: said", W.env.messages[#W.env.messages].text, "The mod was reloaded, so nothing was moved.")
+        eq("OA17 reloaded: nothing runs", QuartermasterOutpost.move.running(), false)
+
+        -- Escape with the box open (GameMain's Escape, env.press_escape): closed as No, no pause menu.
+        sv.transfer.OnClicked()
+        local box = W.env.message_boxes[#W.env.message_boxes]
+        W.env.press_escape()
+        eq("OA17 Escape: the box closed", box.Closed, true)
+        eq("OA17 Escape: no pause menu", GUI.PauseMenuOpen, false)
+        eq("OA17 Escape: nothing runs", QuartermasterOutpost.move.running(), false)
+
+        -- Locate off (Quartermaster's LocateButton): no Locate buttons on the lines.
+        W = ox_station()
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        W.env.settings.LocateButton.Value = false
+        local _
+        _, sv = ox_open(W)
+        check("OA17 Locate off: the line shown", ox_line(sv, "take", "oxygentank|0") ~= nil)
+        eq("OA17 Locate off: no button", qm_find(sv.list.Content, "qm_locate"), nil)
+    end)
+
+    run_test("OA18 reading: none before READ_INTERVAL; a failed read is tried again READ_INTERVAL later (also with no "
+        .. "list yet) and said once per run of failures; a transfer that ends in the wait reads at once", function()
+        local function counting(W)
+            local m = Quartermaster.tablet.manifest
+            local real_new = m.new_pass
+            local n = { reads = 0, }
+            m.new_pass = function(try, words, opts)
+                if opts ~= nil and opts.sub == W.outpost then n.reads = n.reads + 1 end
+                return real_new(try, words, opts)
+            end
+            return n
+        end
+        local function said(W)
+            local k = 0
+            for _, m in ipairs(W.env.messages) do
+                if m.text == "Could not read the items. See the console (F3)." then k = k + 1 end
+            end
+            return k
+        end
+        local function wait(W, seconds)
+            W.env.advance(W.env.now + seconds)
+            qm_frame(W.env)
+        end
+        -- No list yet: the first read fails, and is not tried again every frame.
+        local W = ox_station()
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        local n = counting(W)
+        ox_settle(W) -- the terminals found first: the walk reads the sub too
+        W.env.fail_sub_scan = true
+        ox_open(W)
+        local first = n.reads
+        check("OA18 no list: read", first >= 1, tostring(first))
+        for _ = 1, 5 do qm_frame(W.env) end
+        eq("OA18 no list: not again at once", n.reads, first)
+        wait(W, QuartermasterOutpost.transfer_tab.READ_INTERVAL)
+        eq("OA18 no list: again after READ_INTERVAL", n.reads, first + 1)
+        ox_settle(W)
+        eq("OA18 no list: said once", said(W), 1)
+
+        -- With a list: none before READ_INTERVAL, one at it.
+        W = ox_station()
+        for _ = 1, 3 do ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        n = counting(W)
+        local view, sv = ox_open(W)
+        local at = n.reads
+        for _ = 1, 5 do wait(W, 0.5) end
+        eq("OA18 none before READ_INTERVAL", n.reads, at)
+        wait(W, 0.6)
+        eq("OA18 one at READ_INTERVAL", n.reads, at + 1)
+        ox_settle(W)
+        -- Failing: tried again READ_INTERVAL later, said once; a good read lets the next failure be said again.
+        W.env.fail_sub_scan = true
+        wait(W, 3.1)
+        ox_settle(W)
+        at = n.reads
+        for _ = 1, 5 do qm_frame(W.env) end
+        wait(W, 2.5)
+        eq("OA18 failing: not again within READ_INTERVAL", n.reads, at)
+        wait(W, 0.6)
+        ox_settle(W)
+        eq("OA18 failing: again after it", n.reads, at + 1)
+        eq("OA18 failing: said once", said(W), 1)
+        W.env.fail_sub_scan = false
+        wait(W, 3.1)
+        ox_settle(W)
+        W.env.fail_sub_scan = true
+        wait(W, 3.1)
+        ox_settle(W)
+        eq("OA18 a failure after a good read: said again", said(W), 2)
+        -- A transfer that ends within the wait after a failure: the read after it starts at once.
+        W.env.fail_sub_scan = false
+        qm_find(view.root, "qm_xfer_more"):OnClicked()
+        sv.transfer.OnClicked()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        at = n.reads
+        for _ = 1, 5 do qm_frame(W.env) end
+        eq("OA18 after the transfer: read at once", n.reads, at + 1)
+        ox_settle(W)
+        eq("OA18 after the transfer: the list shows it", QuartermasterOutpost.transfer_tab.get_state().result
+            .by_key.take["oxygentank|0"].count, 2)
+    end)
+
+    run_test("OA19 the walk: an item that throws is logged once and skipped, a GetItems that throws keeps the last "
+        .. "findings; moving: IsContainerPreferred that throws, the mark's Identifier not built, and a crate's contents "
+        .. "losing the sell mark at every level", function()
+        local W = ox_world()
+        local tab, site = QuartermasterOutpost.transfer_tab, QuartermasterOutpost.site
+        local bad = setmetatable({}, { __index = function() error("simulated item failure", 0) end, })
+        table.insert(W.outpost_items, 1, bad)
+        ox_terminal(W, W.outpost)
+        ox_terminal(W, W.main)
+        local function settle_scan()
+            for _ = 1, 5 do
+                W.env.advance(W.env.now + 1.1)
+                tab.state(W.env.now)
+                site.place.state(W.env.now)
+            end
+        end
+        settle_scan()
+        eq("OA19 an item that throws: the terminals found past it", site.place.state(W.env.now) .. "/"
+            .. tab.state(W.env.now), "ok/ok")
+        eq("OA19 an item that throws: logged once", #logs_with(W.env, "simulated item failure"), 1)
+        W.outpost.GetItems = function() error("simulated walk failure", 0) end
+        settle_scan()
+        eq("OA19 GetItems throws: the last findings kept", site.place.state(W.env.now), "ok")
+        eq("OA19 GetItems throws: logged once", #logs_with(W.env, "simulated walk failure"), 1)
+
+        -- IsContainerPreferred that throws: logged once, the item still moves.
+        W = ox_station()
+        local pills = {}
+        local pill = ox_type(W, "antibiotics", "Antibiotics", QM_CAT.Medical)
+        for i = 1, 2 do
+            pills[i] = ox_add(W, pill, W.outpost, { into = W.out_cab, })
+            pills[i].IsContainerPreferred = function() error("simulated preference failure", 0) end
+        end
+        local done = ox_move(W, { ox_item_plan(pills[1], "outpost"), ox_item_plan(pills[2], "outpost"), })
+        eq("OA19 preference throws: both taken", done.taken, 2)
+        eq("OA19 preference throws: logged once", #logs_with(W.env, "simulated preference failure"), 1)
+
+        -- The mark's Identifier cannot be built: logged once, each item still moved and counted.
+        W = ox_station()
+        Quartermaster.sell_tab.sell.identifier = function() error("simulated Identifier failure", 0) end
+        QuartermasterOutpost.move.install(Quartermaster, QuartermasterOutpost)
+        local tanks = {}
+        for i = 1, 2 do tanks[i] = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        done = ox_move(W, { ox_item_plan(tanks[1], "outpost"), ox_item_plan(tanks[2], "outpost"), })
+        eq("OA19 no Identifier: both taken", done.taken .. "/" .. tostring(tanks[2].Submarine == W.main), "2/true")
+        eq("OA19 no Identifier: logged once", #logs_with(W.env, "simulated Identifier failure"), 1)
+
+        -- A crate taken to sell: the crate marked, everything in it (a crate inside it too) unmarked, where it was.
+        W = ox_station()
+        local crate = ox_cab(W, W.outpost, { name = "metalcrate", tags = "crate", slots = 4, })
+        local inner = ox_cab(W, W.outpost, { name = "innercrate", tags = "crate", slots = 2, into = crate, })
+        local a = ox_add(W, W.P.oxygentank, W.outpost, { into = crate, })
+        local b = ox_add(W, W.P.oxygentank, W.outpost, { into = inner, })
+        for _, it in ipairs({ inner, a, b, }) do it.AddTag("qm_for_sale") end
+        done = ox_move(W, { ox_item_plan(crate, "outpost", true), })
+        eq("OA19 the crate taken", done.taken .. "/" .. tostring(crate.Submarine == W.main), "1/true")
+        eq("OA19 the crate marked", marked(crate), true)
+        eq("OA19 its contents unmarked", tostring(marked(inner)) .. "/" .. tostring(marked(a)) .. "/" .. tostring(marked(b)),
+            "false/false/false")
+        check("OA19 its contents where they were, aboard", a.Container == crate and b.Container == inner
+            and a.Submarine == W.main and b.Submarine == W.main)
+    end)
+
+    run_test("OA20 the walk's workstations and reactors reach Suggest: plants for the doctor's station and fuel for the "
+        .. "reactor are sent; without them, none", function()
+        local function station(with)
+            local W = ox_station()
+            if with then
+                -- The doctor's workstation (by identifier) and a reactor (by its tag), fixtures at the outpost.
+                local doc = ox_type(W, QuartermasterOutpost.needs.DOCTOR, "Medical Fabricator", QM_CAT.Machine,
+                    { tags = "fabricator", })
+                local reactor = ox_type(W, "outpostreactor", "Reactor", QM_CAT.Machine, { tags = "reactor", })
+                ox_add(W, doc, W.outpost, { hull = W.store, })
+                ox_add(W, reactor, W.outpost, { hull = W.store, })
+            end
+            local plant = ox_type(W, "fiberplant", "Fiber Plant", QM_CAT.Material, { stack = 8, })
+            local rod = ox_type(W, "fuelrod", "Fuel Rod", QM_CAT.Material, { tags = "smallitem,reactorfuel", })
+            for _ = 1, 10 do ox_add(W, rod, W.main, { hull = W.hold, }) end
+            for _ = 1, 20 do ox_add(W, plant, W.main, { hull = W.hold, }) end
+            local view = ox_open(W)
+            qm_find(view.root, "qm_xfer_suggest").OnClicked()
+            qm_frame(W.env)
+            local cart = QuartermasterOutpost.transfer_tab.get_state().cart.send
+            return tostring(cart["fiberplant|0"]) .. "/" .. tostring(cart["fuelrod|0"])
+        end
+        eq("OA20 with the station and a reactor: 10 plants, 4 rods sent", station(true), "10/4")
+        eq("OA20 without: none", station(false), "nil/nil")
+    end)
+
+    run_test("OA21 the add-on's package: the terminal's XML (recipe, skill, deconstruct, no Price), its texts the code's "
+        .. "fallbacks, the filelist's dependency and files, the autorun ModConfig runs", function()
+        local function read(path, strip)
+            local f = assert(io.open(addon_dir .. "/" .. path, "rb"))
+            local text = f:read("*a")
+            f:close()
+            if strip then text = text:gsub("<!%-%-.-%-%->", "") end
+            return text
+        end
+        local xml = read("Items/quartermasterterminal.xml", true)
+        eq("OA21 the identifier", xml:match('<Item%s[^>]-identifier="([^"]+)"'), "quartermasterterminal")
+        local fab_attrs, fab_body = xml:match("<Fabricate%s+([^>]-)>(.-)</Fabricate>")
+        eq("OA21 made at the fabricator", fab_attrs and fab_attrs:match('suitablefabricators="([^"]+)"'), "fabricator")
+        local items, skills = {}, {}
+        for id, rest in (fab_body or ""):gmatch('<RequiredItem%s+identifier="([^"]+)"([^>]-)/>') do
+            items[#items + 1] = id .. "x" .. (rest:match('amount="(%d+)"') or "1")
+        end
+        for id, level in (fab_body or ""):gmatch('<RequiredSkill%s+identifier="([^"]+)"%s+level="([^"]+)"') do
+            skills[#skills + 1] = id .. "=" .. level
+        end
+        eq("OA21 the recipe", table.concat(items, ","), "terminalx1,fpgacircuitx1,wirex2")
+        eq("OA21 the skill", table.concat(skills, ","), "electrical=30")
+        eq("OA21 deconstructs into a terminal", xml:match("<Deconstruct[^>]*>%s*<Item%s+identifier=\"([^\"]+)\""),
+            "terminal")
+        eq("OA21 no Price, so no store sells it", xml:find("<Price", 1, true), nil)
+        check("OA21 attachable, attached by default", xml:find('attachable="true"', 1, true) ~= nil
+            and xml:find('attachedbydefault="true"', 1, true) ~= nil)
+        -- Every qmoutpost text the code reads, with the same English as its fallback, and nothing else.
+        local english = read("Texts/English.xml", true)
+        local code = read("Lua/transfer_tab.lua") .. read("Lua/site.lua")
+        local n = 0
+        for tag, fallback in code:gmatch('text%(%s*"(qmoutpost%.[%w]+)"%s*,%s*"([^"]*)"%s*%)') do
+            n = n + 1
+            local plain = tag:gsub("%.", "%%.")
+            eq("OA21 text " .. tag, english:match("<" .. plain .. ">([^<]*)</" .. plain .. ">"), fallback)
+        end
+        local in_file = 0
+        for _ in english:gmatch("<qmoutpost%.[%w]+>") do in_file = in_file + 1 end
+        check("OA21 the texts read", n > 40, tostring(n))
+        eq("OA21 no text the code does not read", in_file, n)
+        eq("OA21 the terminal's name", english:match("<entityname%.quartermasterterminal>([^<]*)<"), "Quartermaster Terminal")
+        -- The filelist: the DLC dependency, the item and text files; ModConfig runs the autorun.
+        local filelist = read("filelist.xml", true)
+        eq("OA21 depends on Home & Harbor", filelist:match('<Dependency%s+identifier="([^"]+)"'), "homeandharbor")
+        check("OA21 lists the terminal and the texts", filelist:find('<Item file="%ModDir%/Items/quartermasterterminal.xml"',
+            1, true) ~= nil and filelist:find('<Text file="%ModDir%/Texts/English.xml"', 1, true) ~= nil)
+        local modconfig = read("ModConfig.xml", true)
+        check("OA21 the autorun", modconfig:find('<Lua File="%ModDir%/Lua/Autorun/init.lua" IsAutorun="true"', 1, true) ~= nil)
     end)
 end

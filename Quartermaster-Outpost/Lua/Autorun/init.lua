@@ -8,7 +8,9 @@
 -- Loading works whichever of the two autoruns runs first (all mods share one Lua state and their autoruns run one after
 -- another): Quartermaster sets Quartermaster.loaded and calls the hook "Quartermaster.loaded" once it has loaded. Found
 -- loaded: installed now; else installed when the hook comes. An older Quartermaster (no signal, or a plug-in point
--- missing) gets one console line naming 0.3.0 and the add-on stays off; with no Quartermaster nothing happens.
+-- missing) gets one console line naming 0.3.0 and the add-on stays off; with no Quartermaster nothing happens. A
+-- Quartermaster new enough whose window or Sell tab did not load (Quartermaster.works) gets one line naming those,
+-- and the add-on stays off.
 --
 -- Lua/Autorun (STANDARDS.md): runs only while the mod is enabled. Safe to re-run on cl_reloadlua.
 -- luacheck: globals QuartermasterOutpost
@@ -75,6 +77,8 @@ function QO.missing(qm)
     if type(sell_tab) == "table" then
         need(type(sell_tab.MARK_TAG) == "string", "sell_tab.MARK_TAG")
         need(type(sell_tab.use_marks) == "function", "sell_tab.use_marks")
+        local sell = sell_tab.sell
+        need(type(sell) == "table" and type(sell.identifier) == "function", "sell_tab.sell.identifier")
         local materials = sell_tab.materials
         need(type(materials) == "table" and type(materials.counts) == "function"
             and type(materials.keep_level) == "function" and type(materials.scale) == "function"
@@ -94,6 +98,26 @@ local function say_old(qm, missing)
     QO.log("needs Quartermaster " .. QO.NEEDS .. " or later (found " .. found .. what .. "); the add-on is off.")
 end
 
+-- The window's modules (Quartermaster.works) that did not load, by name; none when works is not a table.
+local WINDOW_MODULES = { "tablet", "sell_tab", }
+local function not_working(qm)
+    local out = {}
+    if type(qm.works) ~= "table" then return out end
+    for _, name in ipairs(WINDOW_MODULES) do
+        if qm.works[name] ~= true then out[#out + 1] = name end
+    end
+    return out
+end
+
+-- Says once that Quartermaster's window did not load (names: the modules).
+local said_window = false
+local function say_window(names)
+    if said_window then return end
+    said_window = true
+    QO.log("Quartermaster's window did not load (" .. table.concat(names, ", ")
+        .. "); see its console lines above. The add-on is off.")
+end
+
 -- An older Quartermaster never sends the loaded signal: one found loaded without it says so. A 0.3.0 or later one that
 -- is not loaded has said why itself (nothing loaded), so nothing more is said.
 function QO.check_old()
@@ -109,6 +133,13 @@ function QO.install()
     if QO.installed then return true end
     local qm = Quartermaster
     if type(qm) ~= "table" or qm.loaded ~= true then return false end
+    if not older(qm.VERSION, QO.NEEDS) then
+        local broken = not_working(qm)
+        if #broken > 0 then
+            say_window(broken)
+            return false
+        end
+    end
     local missing = QO.missing(qm)
     if #missing > 0 then
         say_old(qm, missing)
