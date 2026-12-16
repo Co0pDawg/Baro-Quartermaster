@@ -188,9 +188,9 @@ end
 local ceil = math.ceil
 
 -- Rounds up, with a hair of slack so a product such as 0.5 * 6 that lands a rounding error above a whole number stays
--- that number.
+-- that number; + 0 turns MoonSharp's -0 for nothing needed into 0.
 local function up(x)
-    return ceil(x - 1e-9)
+    return ceil(x - 1e-9) + 0
 end
 
 -- The military rows' multiplier: max(1, P / 20).

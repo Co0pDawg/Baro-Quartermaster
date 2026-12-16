@@ -1292,7 +1292,7 @@ return function(h)
         .. "window open), and is cleared back on the Manifest and at the next window", function()
         local W = ox_station()
         for _, o in ipairs({ W.main, W.outpost, }) do
-            function o.IsEntityFoundOnThisSub(entity) return entity.Submarine == o end
+            o.IsEntityFoundOnThisSub = function(entity) return entity.Submarine == o end -- MoonSharp: no function o.f() in a loop
         end
         -- The captain ashore with a finder tablet in hand.
         local mm = h.qm_finder_tablet(W.env, W, W.tablet, function() return W.outpost_items end)
