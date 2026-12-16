@@ -102,3 +102,24 @@ files["tests/run_tests.lua"] = {
         "print",
     },
 }
+
+-- The add-on Quartermaster H&H - Outpost: QuartermasterOutpost is its one global table (written by its init.lua only);
+-- its files read Quartermaster's table and the engine globals.
+local addon_readers = { "Quartermaster", "QuartermasterOutpost" }
+for _, name in ipairs(luacs_globals) do
+    addon_readers[#addon_readers + 1] = name
+end
+files["Quartermaster-Outpost/Lua"] = {
+    read_globals = addon_readers,
+}
+files["Quartermaster-Outpost/Lua/Autorun/init.lua"] = {
+    globals = { "QuartermasterOutpost" },
+    read_globals = luacs_globals,
+}
+
+-- The add-on's tests (run by tests/run_tests.lua) load Quartermaster and the add-on afresh in each world, so they set
+-- both tables, and change the stub world's globals as run_tests.lua does.
+files["tests/outpost_addon.lua"] = {
+    globals = { "Quartermaster", "QuartermasterOutpost", "Game", "ConfigService", "Character", "Submarine", },
+    read_globals = luacs_globals,
+}

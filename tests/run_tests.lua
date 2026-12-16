@@ -22318,6 +22318,14 @@ local function outpost_tests()
 end
 outpost_tests()
 
+-- The add-on Quartermaster H&H - Outpost (tests/outpost_addon.lua), given this harness.
+dofile(script_dir .. "/outpost_addon.lua")({
+    run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, qm_world = qm_world,
+    qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_view = qm_tablet_view,
+    qm_tablet_logs = qm_tablet_logs, QM_COMP = QM_COMP, QM_CAT = QM_CAT,
+    addon_dir = script_dir .. "/../Quartermaster-Outpost",
+})
+
 -- Summary -----------------------------------------------------------------------------------------
 
 print = real_print

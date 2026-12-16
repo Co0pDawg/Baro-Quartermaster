@@ -164,6 +164,28 @@ Setup: a campaign in single player, docked at an outpost whose stores sell Capta
 - [ ] **Tab rows:** At 1920x1080 and at 1280x720, with all four tabs shown (Manifest, Item Finder, Sell and Buy, **Buy tab in the window** on), every label is whole and readable in both rows (the Manifest's header and the Item Finder's row, top right), and the Item Finder's row starts right of the finder's own mode buttons at its top left, not over them. The close button on the Item Finder's row is in the Manifest's close button's place.
 - [ ] **Console:** No `[LUA ERROR]` and no `tablet error` line while doing the above, and the load line is `[Quartermaster] loaded (v0.3.0).`
 
+## Add-on: Quartermaster H&H - Outpost
+
+Setup: copy `Quartermaster-Outpost` into `LocalMods` beside `Quartermaster`, enable both (any order) with Lua For Barotrauma and the Home & Harbor DLC, and start or load a campaign with your own outpost. Use `enablecheats` and `spawnitem`.
+
+1. **Load:** the console shows `[Quartermaster H&H - Outpost] loaded (v0.1.0).` once, after Quartermaster's load line, whichever of the two is higher in the mod list; `cl_reloadlua` shows it once again with no `[LUA ERROR]`.
+2. **Old Quartermaster:** with Quartermaster 0.2.x instead, the console says `needs Quartermaster 0.3.0 or later (found 0.2.x); the add-on is off.` once and nothing else changes.
+3. **Terminal:** the fabricator offers the Quartermaster Terminal (1 Terminal, 1 FPGA circuit, 2 Wire, electrical 30); it looks like a brass Terminal, its name and description show, it attaches to a wall, a wrench detaches it, it deconstructs into a Terminal, and no store sells it.
+4. **Terminal window:** select an attached terminal on your sub: the Quartermaster window opens; walking away or the close button closes it; selecting it again opens it.
+5. **Away:** at any other outpost or in a mission, no window has the Submarine | Outpost switch or a Transfer tab.
+6. **Own outpost, no terminal there:** dock at your own outpost: no switch; the Transfer tab is greyed with `Attach a Quartermaster Terminal at the outpost and one on the submarine to use this tab.` (or only the place still missing one).
+7. **Outpost list:** attach a terminal at the outpost: within a second the switch shows in every window (tablet, hotkey, terminal); **Outpost** lists the outpost's cabinets' items and its loose ones, not what residents hold.
+8. **Locate at the outpost:** from the terminal at the outpost, Locate on an outpost row marks it on that terminal's Item Finder.
+9. **Transfer tab:** with a terminal on the sub too, the tab is usable. **Take to sub** lists the outpost's movable items; items in its fabricator, reactor, turrets, a locked or hidden cabinet or a resident's hands are not listed. **Send to outpost** lists the sub's.
+10. **Suggest:** `spawnitem oxygentank` 12 into an outpost cabinet. Suggest puts the extras (12 less the outpost's target) on the Take side marked `to sell`, the list narrows and the button reads **Show all**; with food aboard and none at the outpost, the Send side has food with `food`.
+11. **Transfer:** click **Transfer**: the box reads `Take N items to the submarine and send M to the outpost?`; Escape closes it as No; Yes moves them into the sub's preferred cabinets (oxygen tanks into an oxygen cabinet where there is one) and says `Taken: N, sent: M, no room: 0.` The taken tanks are offered by the Sell tab's Suggest at the next outpost; a tank taken by hand is not.
+12. **No room:** fill the sub's storage, then take more: what finds no room stays at the outpost and the message counts it.
+13. **Undock mid-move:** start a large transfer and undock at once: `Transfer stopped: the submarine undocked.` and nothing more moves.
+14. **Multiplayer:** as a client or host, the tab lists and Suggest works, Transfer is greyed with `Transfers work in single player only.`
+15. **Settings:** **Outpost Transfer tab** off hides the tab; **Outpost keeps** Less/More halves/doubles what Suggest leaves; the setting names and tooltips show in Settings → Mods (Features and Quartermaster groups).
+16. **Leaving:** leave the outpost and come back next visit: the taken items stayed aboard, and the outpost kept what was sent (the DLC counts it again on leaving).
+17. **Console:** no `[LUA ERROR]` and no `tablet error` line during the above.
+
 ## Organize (storage cabinets)
 
 Setup: on your sub, empty a steel cabinet and put Storage Containers (`spawnitem toolbox inventory`) in two of its bottom slots. Fill it: `spawnitem wire inventory 40`, `spawnitem revolver inventory 1 100 normal` and `spawnitem revolver inventory 1 100 masterwork`, `spawnitem oxygentank inventory 1 40` and `spawnitem oxygentank inventory 2 100`, `spawnitem harpoongun inventory 2`, `spawnitem fpgacircuit inventory 16`; put the wire and the rest in the cabinet's main slots in any order, and 8 bandages (`spawnitem antibleeding1 inventory 8`) in the first Storage Container.

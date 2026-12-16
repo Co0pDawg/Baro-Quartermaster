@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Items>
+  <!--
+    Quartermaster Terminal: a wall-mounted Quartermaster window. Selecting it opens the same window as the Quartermaster
+    Tablet (Quartermaster's tablet.lua: tablet.add_device, registered by Lua/Autorun/init.lua). The Transfer tab at the
+    crew's own outpost (Home & Harbor) needs one attached at the outpost and one on the submarine.
+    Modelled on the game's Terminal (Content/Items/Electricity/signalitems.xml:1814-1853): its sprite (tinted brass like
+    the tablet), Body and attachable Holdable (a wrench detaches it), but no ConnectionPanel and no power. In place of
+    the Terminal component: the tablet's ItemComponent and MiniMap pair (Quartermaster/Items/quartermastertablet.xml),
+    each selectable (canbeselected) where the tablet's draw while held (drawhudwhenequipped). No Price element, so no
+    store sells it. Crafted at the ordinary fabricator; deconstructs into a terminal.
+  -->
+  <Item name="" identifier="quartermasterterminal" category="Equipment" Tags="smallitem" cargocontaineridentifier="metalcrate" scale="0.5" impactsoundtag="impact_metal_light" isshootable="true" GrabWhenSelected="true" spritecolor="214,178,96,255" inventoryiconcolor="214,178,96,255">
+    <PreferredContainer primary="reactorcab,outpostreactorcab" secondary="engcab" />
+    <Deconstruct time="10">
+      <Item identifier="terminal" />
+    </Deconstruct>
+    <Fabricate suitablefabricators="fabricator" requiredtime="30">
+      <RequiredSkill identifier="electrical" level="30" />
+      <RequiredItem identifier="terminal" />
+      <RequiredItem identifier="fpgacircuit" />
+      <RequiredItem identifier="wire" amount="2" />
+    </Fabricate>
+    <Sprite texture="Content/Items/Electricity/signalcomp.png" depth="0.8" sourcerect="0,368,144,128" origin="0.5,0.3" canflipx="false" />
+    <Body width="120" height="75" density="20" />
+    <ItemComponent canbeselected="true" msg="ItemMsgInteractSelect" allowuioverlap="true">
+      <GuiFrame relativesize="0.4,0.55" anchor="Center" style="ItemUI" />
+    </ItemComponent>
+    <MiniMap enableitemfinder="true" enablehullcondition="false" EnableElectricalView="false" EnableHullStatus="false" canbeselected="true" displaybordersize="-0.1" characterusable="false" allowuioverlap="true" isusableoutsideplayersub="true">
+      <GuiFrame relativesize="0.4,0.55" anchor="Center" style="ItemUI" />
+    </MiniMap>
+    <Holdable selectkey="Select" pickkey="Use" slots="Any,RightHand,LeftHand" msg="ItemMsgDetachWrench" MsgWhenDropped="ItemMsgPickupSelect" PickingTime="5.0" aimpos="65,-10" handle1="0,0" attachable="true" AllowInGameSpriteDepthEditing="true" aimable="true" attachedbydefault="true">
+      <RequiredItem items="wrench,deattachtool" excludeditems="multitool" type="Equipped" />
+    </Holdable>
+  </Item>
+</Items>
