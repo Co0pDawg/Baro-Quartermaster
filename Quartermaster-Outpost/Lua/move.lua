@@ -4,15 +4,23 @@
 -- loose on the floor of a room (in no inventory, CurrentHull set). Plain storage: an item tagged container, locker,
 -- crate or cargocontainer (no device, reactor, turret, planter or workstation has one of these: scanned over the game's
 -- and the DLC's items), none of the skip tags (donttakeitems, dontsellitems, donttakeitemsunlessemergency,
--- poweredcontainer, mobilecontainer, hidden), interactable (Item.NonInteractable, Item.cs:973), not hidden
--- (MapEntity.IsHidden, MapEntity.cs:445), with an ItemContainer whose inventory shows (DrawInventory, ItemContainer.cs:
--- 247), opens (IsAccessible(), ItemContainer.cs:1641) and is not locked (Inventory.Locked, Inventory.cs:588). So an item
--- in a device, a turret, a weapon, a suit, a tank holder, a planter or anyone's inventory never moves. The game's
--- TryPutItem checks none of this (Inventory.cs:249-288, ItemInventory.cs:115-134 check only slot rules): this file
--- must.
+-- poweredcontainer, mobilecontainer, hidden), interactable for the player's team (Item.IsPlayerTeamInteractable,
+-- Item.cs:993: neither NonInteractable nor NPC-only), not hidden (MapEntity.IsHidden, MapEntity.cs:445), with an
+-- ItemContainer whose inventory shows (DrawInventory, ItemContainer.cs:247), opens (IsAccessible(), ItemContainer.cs:
+-- 1641) for the controlled character, who has what it requires (ItemContainer.HasRequiredItems, ItemContainer.cs:1628:
+-- an ID card for a secure cabinet; not asked with no controlled character), and is not locked (Inventory.Locked,
+-- Inventory.cs:588). So an item in a device, a turret, a weapon, a suit, a tank holder, a planter, anyone's inventory or
+-- a container the player could not open never moves, on either side. The game's TryPutItem checks none of this
+-- (Inventory.cs:249-288, ItemInventory.cs:115-134 check only slot rules): this file must.
+--
+-- Sides: an item is on the outpost's side when the outpost finds it on itself or a part of it
+-- (Submarine.IsEntityFoundOnThisSub with connected subs, Submarine.cs:2540-2565: the test GetItems(true) uses), on the
+-- sub's when the main sub does; so a shuttle undocked since the read is on neither.
 --
 -- Moving (one transfer at a time): the destination's plain storage is found by walking that side's items, then each
--- item, checked again just before it moves (not removed, still on its side, still movable, same type and quality),
+-- item, checked again just before it moves (not removed, still listed by Quartermaster's manifest.check_item, so not
+-- attached, wired or made non-interactable since, still on its side, still movable, same type and quality, and for a
+-- copy Suggest picked still full and holding nothing),
 -- goes into the best destination container with room: for its type (ranked once per transfer, Item.IsContainerPreferred,
 -- Item.cs:4677) its primary preferred containers, then its secondary ones, then crates, then any other plain storage;
 -- within a rank a container already holding the type first; in a container its stacks before empty slots
@@ -21,12 +29,13 @@
 -- bot may have carried a crate off), and a container that is itself to move never takes an item, since what it holds
 -- goes with it; such containers move last, after the items picked from them. What finds no room stays where it is; so
 -- does an item whose move raises an error (logged once; one whose mark does has moved, and counts as moved). The work
--- runs over frames within BUDGET seconds a frame, one item at least. Marks: an item moved with mark gets
--- Quartermaster's sell mark (sell_tab.MARK_TAG, Item.AddTag(string), Item.cs:5266), any other has it removed
--- (Item.RemoveTag(Identifier), Item.cs:5279), and every item a moved item holds (its own inventory, all levels) has it
--- removed. Never in multiplayer.
+-- runs over frames within BUDGET seconds a frame, one item at least, and while an item finds no room, one destination
+-- at least. Marks: an item moved with mark gets Quartermaster's sell mark (sell_tab.MARK_TAG, Item.AddTag(string),
+-- Item.cs:5266), any other has it removed (Item.RemoveTag(Identifier), Item.cs:5279), and every item a moved item holds
+-- (Item.ContainedItemsRecursive, Item.cs:1669: each of its inventories, all levels) has it removed, each on its own.
+-- Never in multiplayer.
 -- Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
--- luacheck: read globals Quartermaster QuartermasterOutpost Submarine Game
+-- luacheck: read globals Quartermaster QuartermasterOutpost Submarine Game Character
 
 local M = {}
 
@@ -50,7 +59,7 @@ local STORAGE, SKIP = set_of(M.STORAGE_TAGS), set_of(M.SKIP_TAGS)
 
 -- Module state (reset on install) ------------------------------------------------------------------------------------
 
-local qm, QO, win = nil, nil, nil
+local qm, QO, win, manifest = nil, nil, nil, nil
 local iter_clr = nil
 local mark_tag, mark_id = nil, nil -- the sell mark and its Identifier (built once, the first time one is removed)
 local identifier = nil -- Quartermaster's Identifier builder (sell_tab.sell.identifier)
@@ -59,6 +68,7 @@ local job = nil -- the transfer in progress (M.begin)
 function M.install(quartermaster, addon)
     qm, QO = quartermaster, addon
     win = qm.tablet
+    manifest = win.manifest
     iter_clr = qm.shared.iter_clr
     mark_tag = qm.sell_tab.MARK_TAG
     identifier = qm.sell_tab.sell.identifier
@@ -82,6 +92,14 @@ local function tags_of(item)
 end
 M.tags_of = tags_of
 
+-- Whether the controlled character has what a container requires (ItemContainer.HasRequiredItems(character,
+-- addMessage, msg), every argument given; true with no controlled character).
+local function may_open(comp)
+    local ctl = Character ~= nil and Character.Controlled or nil
+    if ctl == nil then return true end
+    return comp.HasRequiredItems(ctl, false, nil) == true
+end
+
 -- Whether a container item is plain storage (the rules above); { ok, inv, crate } once per container per cache. Its
 -- lock and whether it is hidden are read again each time (either can change while a transfer runs).
 function M.storage(cache, c)
@@ -95,10 +113,10 @@ function M.storage(cache, c)
             if STORAGE[tag] then storage = true end
             if SKIP[tag] then skip = true end
         end
-        if storage and not skip and c.NonInteractable ~= true and c.IsHidden ~= true then
+        if storage and not skip and c.IsPlayerTeamInteractable == true and c.IsHidden ~= true then
             local inv = c.OwnInventory
             local comp = inv ~= nil and inv.Container or nil
-            if comp ~= nil and comp.DrawInventory ~= false and comp.IsAccessible() ~= false then
+            if comp ~= nil and comp.DrawInventory ~= false and comp.IsAccessible() ~= false and may_open(comp) then
                 info = { ok = true, inv = inv, crate = tags[M.CRATE_TAG] == true, }
             end
         end
@@ -130,24 +148,25 @@ end
 
 -- Moving ------------------------------------------------------------------------------------------------------------
 
--- Whether a sub is of the outpost's side: the outpost, or a part of its type docked to it (GetItems(true) lists those
--- parts' items with the outpost's, Submarine.cs:2540-2565).
-local function is_outpost_side(sub, outpost)
-    if sub.ID == outpost.ID then return true end
-    local info, outpost_info = sub.Info, outpost.Info
-    return info ~= nil and outpost_info ~= nil and tostring(info.Type) == tostring(outpost_info.Type)
-end
-
--- Whether an item is on side ("outpost", or "sub": any other sub, the main sub and those docked to it).
-local function on_side(item, side, outpost)
-    local sub = item.Submarine
-    if sub == nil then return false end
-    return is_outpost_side(sub, outpost) == (side == "outpost")
-end
-
 local function sub_of(side, outpost)
     if side == "outpost" then return outpost end
     return Submarine ~= nil and Submarine.MainSub or nil
+end
+
+-- Whether an item is on side ("outpost" or "sub"; the rule above).
+local function on_side(item, side, outpost)
+    local sub = sub_of(side, outpost)
+    return sub ~= nil and sub.IsEntityFoundOnThisSub(item, true) == true
+end
+
+-- Whether an item holds anything (Item.ContainedItems, Item.cs:1641: every inventory's items), read only when it has an
+-- inventory.
+function M.holds_items(item)
+    if item.OwnInventory == nil then return false end
+    for x in iter_clr(item.ContainedItems) do
+        if x ~= nil then return true end
+    end
+    return false
 end
 
 -- Whether a transfer is running.
@@ -155,10 +174,11 @@ function M.running()
     return job ~= nil
 end
 
--- Starts a transfer. plan: { outpost (the Submarine), items = { { item, pid, q, from ("outpost" or "sub"), mark }, ... }
--- in the order they move (plain storage containers after the rest), holds }. holds: the containers each side's last read
--- found holding each type, { outpost = { [pid] = { [container ID] = true } }, sub = ... }. Refused (nil and why) in
--- multiplayer or while one runs.
+-- Starts a transfer. plan: { outpost (the Submarine), items = { { item, pid, q, from ("outpost" or "sub"), mark, clean
+-- (a copy Suggest picked: it must still be full and hold nothing) }, ... } in the order they move (plain storage
+-- containers after the rest), holds }. holds: the containers each side's last read found holding each type,
+-- { outpost = { [pid] = { [container ID] = true } }, sub = ... }. Refused (nil and why) in multiplayer or while one
+-- runs.
 function M.begin(plan)
     if Game ~= nil and Game.IsMultiplayer == true then return nil, "multiplayer" end
     if job ~= nil then return nil, "running" end
@@ -322,26 +342,34 @@ local function set_mark(item, mark)
     end
 end
 
--- The sell mark removed from every item a moved item holds: its own inventory's items (Inventory.AllItems,
--- Inventory.cs:676 and 2382: each slot's items, a stack's one by one), and theirs.
+-- The sell mark removed from every item a moved item holds (Item.ContainedItemsRecursive), each in its own guarded
+-- step, so one that raises leaves the rest unmarked.
 local function unmark_contents(item)
-    local inv = item.OwnInventory
-    if inv == nil then return end
-    for x in iter_clr(inv.AllItems) do
-        if x ~= nil then
-            set_mark(x, false)
-            unmark_contents(x)
-        end
+    if item.OwnInventory == nil then return end
+    for x in iter_clr(item.ContainedItemsRecursive) do
+        if x ~= nil then win.try("Outpost.mark", function() set_mark(x, false) end) end
     end
 end
 
+-- Whether a plan entry's item is still what the read found (the checks above).
+local function still_same(j, m, item)
+    if item == nil or manifest.check_item(item) == nil or not M.movable(j.cache, item)
+        or not on_side(item, m.from, j.plan.outpost) or item.Prefab == nil
+        or string.lower(tostring(item.Prefab.Identifier)) ~= m.pid or (m.q ~= nil and item.Quality ~= m.q) then
+        return false
+    end
+    if m.clean then
+        return manifest.condition_state(item.ConditionPercentage) == nil and not M.holds_items(item)
+    end
+    return true
+end
+
 -- Moves one item of the plan, checked again first. Returns false when the frame's time ran out before it was done (it
--- is tried again next frame).
+-- is tried again next frame, at the destinations not yet found full).
 local function move_one(j, m, deadline)
     local item = m.item
     local to = m.from == "outpost" and "sub" or "outpost"
-    if item == nil or not M.movable(j.cache, item) or not on_side(item, m.from, j.plan.outpost) or item.Prefab == nil
-        or string.lower(tostring(item.Prefab.Identifier)) ~= m.pid or (m.q ~= nil and item.Quality ~= m.q) then
+    if not still_same(j, m, item) then
         j.gone = (j.gone or 0) + 1
         return true
     end
@@ -354,13 +382,12 @@ local function move_one(j, m, deadline)
             if put_into(r.dest, item, m.pid, m.q) then
                 -- Counted before its mark, so that a mark that raises does not count the moved item as left behind.
                 if to == "sub" then j.taken = j.taken + 1 else j.sent = j.sent + 1 end
-                win.try("Outpost.mark", function()
-                    set_mark(item, m.mark == true)
-                    unmark_contents(item)
-                end)
+                win.try("Outpost.mark", function() set_mark(item, m.mark == true) end)
+                win.try("Outpost.mark", function() unmark_contents(item) end)
                 return true
             end
             j.full[fk] = true
+            if M.clock() >= deadline then return false end
         end
     end
     j.no_room = j.no_room + 1

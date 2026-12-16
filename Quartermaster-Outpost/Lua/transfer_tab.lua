@@ -10,8 +10,11 @@
 -- Reading: both sides with Quartermaster's manifest.new_pass (the outpost, then the main sub, each sub.GetItems(true)),
 -- then each record sorted into lines and the counts needs.lua takes, all within READ_BUDGET seconds a frame; a read
 -- starts when the tab is shown, after a transfer, and READ_INTERVAL seconds after the last one ended (or failed). A
--- read that fails keeps the last list and says so once per run of failures. Items the read could not read are left out
--- with the window's partial note above the list. After each read the cart is cut to what is there. The recipe scan
+-- read that fails (a pass, or working out the lines) keeps the last list and says so once per run of failures. Items the
+-- read could not read, and records that raise while their line is worked out (logged once), are left out with the
+-- window's partial note above the list. A copy at full condition that holds nothing is a line's clean full copy, the
+-- only kind Suggest counts and picks; one that holds something (a loaded gun) is listed after them with the part-used
+-- ones. After each read the cart is cut to what is there, a suggested line to its clean full copies. The recipe scan
 -- that gives the keep levels (Quartermaster's materials.lua) runs in the frames that read nothing; while it has failed,
 -- Suggest is greyed with the Sell tab's text.
 --
@@ -207,7 +210,7 @@ local function start_read()
     read_job = {
         stage = "outpost", outpost = outpost, passes = {}, cache = move.new_cache(), types = {},
         lines = { outpost = {}, sub = {}, }, other = { outpost = {}, sub = {}, }, holds = { outpost = {}, sub = {}, },
-        ri = 1, rside = "outpost",
+        ri = 1, rside = "outpost", skipped = 0,
     }
     read_job.pass = manifest.new_pass(win.try, M.GENE_WORDS, { sub = outpost, })
 end
@@ -243,7 +246,7 @@ local function add_record(r, from, pass, rec)
         r.lines[from][key] = line
     end
     line.count = line.count + 1
-    if rec.condition == nil then
+    if rec.condition == nil and not move.holds_items(item) then
         line.full[#line.full + 1] = item
         if type(q) == "number" then side.full[q] = (side.full[q] or 0) + 1 end
     else
@@ -287,13 +290,20 @@ local function side_lines(map)
     return list, cats
 end
 
+-- The most of a line the cart may hold: a line Suggest filled, its clean full copies; else all its copies.
+local function line_max(side, key)
+    local line = result.by_key[side][key]
+    if line == nil then return 0 end
+    if split[side][key] ~= nil then return #line.full end
+    return line.count
+end
+
 -- The cart cut to what the new read has (a line gone is dropped; Suggest's split is cut with it).
 local function clamp_cart()
     local changed = false
     for side, c in pairs(cart) do
         for key, qty in pairs(c) do
-            local line = result.by_key[side][key]
-            local max = line ~= nil and line.count or 0
+            local max = line_max(side, key)
             if qty > max then
                 c[key] = max > 0 and max or nil
                 local s = split[side][key]
@@ -314,7 +324,7 @@ local function clamp_cart()
     if changed then cart_version = cart_version + 1 end
 end
 
--- The read's end: the result replaces the last one.
+-- The read's end: the result replaces the last one (r.skipped: records that raised).
 local function finish_read(r)
     local found = site.found()
     local stations = {}
@@ -335,11 +345,21 @@ local function finish_read(r)
         crew = crew_size(),
         outpost = r.outpost,
         finders = { take = r.passes.outpost.finders, send = r.passes.sub.finders, },
-        skipped = r.passes.outpost.skipped + r.passes.sub.skipped,
+        skipped = r.passes.outpost.skipped + r.passes.sub.skipped + r.skipped,
     }
     result_version = result_version + 1
-    read_failed_said = false
     clamp_cart()
+    read_failed_said = false
+end
+
+-- A read that failed: the last list kept, said once per run of failures, tried again READ_INTERVAL from now (M.read).
+local function read_failed(now)
+    read_job, read_at, want_read = nil, now, false
+    if not read_failed_said then
+        read_failed_said = true
+        say(get_texts().read_failed, M.WARN_COLOR)
+    end
+    result_version = result_version + 1
 end
 
 -- One frame of the read. Returns whether it did any work.
@@ -353,13 +373,7 @@ local function step_read(now)
         if r.stage == "outpost" or r.stage == "sub" then
             if manifest.step(r.pass, M.PASS_CHUNK) then
                 if not r.pass.complete then
-                    -- Tried again READ_INTERVAL from now (M.read), not at once.
-                    read_job, read_at, want_read = nil, now, false
-                    if not read_failed_said then
-                        read_failed_said = true
-                        say(get_texts().read_failed, M.WARN_COLOR)
-                    end
-                    result_version = result_version + 1
+                    read_failed(now)
                     return true
                 end
                 r.passes[r.stage] = r.pass
@@ -382,11 +396,22 @@ local function step_read(now)
                 end
             else
                 r.ri = r.ri + 1
-                add_record(r, r.rside, pass, rec)
+                local ok, err = pcall(add_record, r, r.rside, pass, rec)
+                if not ok then
+                    win.log_error_once("Outpost.record", err)
+                    r.skipped = r.skipped + 1
+                end
             end
         else
-            finish_read(r)
-            read_job, read_at, want_read = nil, now, false
+            local last = result
+            local ok, err = pcall(finish_read, r)
+            if ok then
+                read_job, read_at, want_read = nil, now, false
+            else
+                result = last
+                win.log_error_once("Outpost.read", err)
+                read_failed(now)
+            end
         end
     end
     return true
@@ -433,10 +458,9 @@ local function suggest_fill()
         for q, s in pairs(qs) do
             local key = pid .. "|" .. tostring(q)
             local line = result.by_key.take[key]
-            local n = (s.for_you or 0) + (s.to_sell or 0)
-            if line ~= nil and n > 0 then
-                local to_sell = math.min(s.to_sell or 0, line.count)
-                n = math.min(n, line.count)
+            local n = line ~= nil and math.min((s.for_you or 0) + (s.to_sell or 0), #line.full) or 0
+            if n > 0 then
+                local to_sell = math.min(s.to_sell or 0, n)
                 cart.take[key] = n
                 split.take[key] = { for_you = n - to_sell, to_sell = to_sell, }
                 any = true
@@ -447,8 +471,9 @@ local function suggest_fill()
         for q, s in pairs(qs) do
             local key = pid .. "|" .. tostring(q)
             local line = result.by_key.send[key]
-            if line ~= nil and s.n > 0 then
-                cart.send[key] = math.min(s.n, line.count)
+            local n = line ~= nil and math.min(s.n, #line.full) or 0
+            if n > 0 then
+                cart.send[key] = n
                 split.send[key] = { reason = s.reason, }
                 any = true
             end
@@ -478,7 +503,8 @@ local function click_suggest(view, sv)
     sv.list.BarScroll = 0
 end
 
--- The transfer's plan from the cart: each line's full copies first, Suggest's "to sell" copies marked.
+-- The transfer's plan from the cart: each line's clean full copies first, then the rest; a line Suggest filled takes
+-- only its clean full copies (each entry clean, checked again before it moves), its "to sell" copies marked.
 local function build_plan()
     local items = {}
     for _, side in ipairs({ M.SIDE_TAKE, M.SIDE_SEND, }) do
@@ -493,10 +519,12 @@ local function build_plan()
                 local marks = side == M.SIDE_TAKE and s ~= nil and s.to_sell or 0
                 local copies = {}
                 for _, it in ipairs(line.full) do copies[#copies + 1] = it end
-                for _, it in ipairs(line.partial) do copies[#copies + 1] = it end
+                if s == nil then
+                    for _, it in ipairs(line.partial) do copies[#copies + 1] = it end
+                end
                 for i = 1, math.min(qty, #copies) do
                     items[#items + 1] = { item = copies[i], pid = line.pid, q = type(line.q) == "number" and line.q or nil,
-                        from = M.FROM[side], mark = i <= marks, }
+                        from = M.FROM[side], mark = i <= marks, clean = s ~= nil, }
                 end
             end
         end

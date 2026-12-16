@@ -70,6 +70,7 @@ function QO.missing(qm)
         local manifest = tablet.manifest
         need(type(manifest) == "table" and type(manifest.new_pass) == "function" and type(manifest.item_of) == "function",
             "tablet.manifest.item_of")
+        need(type(manifest) == "table" and type(manifest.check_item) == "function", "tablet.manifest.check_item")
         need(type(tablet.locate) == "table" and type(tablet.locate.set_place) == "function", "tablet.locate")
         need(type(tablet.ui) == "table" and type(tablet.ui.picker) == "function", "tablet.ui")
     end

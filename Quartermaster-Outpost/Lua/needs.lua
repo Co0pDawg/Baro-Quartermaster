@@ -13,7 +13,7 @@
 --   ore          10 each with the miner's workstation, else no row             never
 --   turret       6 items in all, x max(1, P/20), at least 3                    the ids the outpost makes
 --   hand         60 items in all, x max(1, P/20), at least 30                  the ids the outpost makes
---   gun          9 items in all, x max(1, P/20), at least 6                    the generated guns, normal quality
+--   gun          9 guns in all, x max(1, P/20), at least 6 (no melee weapon)    the generated guns, normal quality
 --   medicine     P/2 each, at least 4                                          yes
 --   tank         max(8, P/2) each                                              yes
 --   small        4 each                                                        yes
@@ -23,7 +23,8 @@
 -- military rows by max(1, P/20)), rounded up, and only then raised to its minimum; a minimum is not scaled. The food cap
 -- is inside the expression, so s scales it too.
 -- Below a target the sub may send what it can spare (M.suggest); above it the outpost gives the surplus (full-condition
--- copies in storage only), first "for you" up to what the sub is short of its materials keep level, the rest "to sell".
+-- copies in storage that hold nothing), first "for you" up to what the sub is short of its materials keep level, the rest
+-- "to sell".
 -- Pure Lua: loaded by transfer_tab.lua with dofile, and by the tests.
 
 local M = {}
@@ -95,10 +96,12 @@ M.TURRET_TAGS = set_of({ "ammobox", "railgunammo", })
 M.HAND_IDS = set_of({ "revolverround", "riflebullet", "smgmagazine", "assaultriflemagazine", "shotgunshell", "scrap",
     "gloopcontainer", "kineticcarbineammocontainer", })
 M.HAND_TAGS = set_of({ "handheldammo", "handgrenade", })
--- Guns: the generated ids (:990-1011) and the Allow tag weapon (:1013), grenades (tag handgrenade) left out.
+-- Guns: the generated ids (:990-1011), or a gun's tags: gun, rangedweapon (the harpoon gun has no gun tag) or pistolitem.
+-- Not the Allow tag weapon (:1013): knives, batons, swords and axes have it too, so a melee weapon is in no row (never
+-- suggested, never counted). Grenades (tag handgrenade) go to the hand row first.
 M.GUN_IDS = set_of({ "revolver", "rifle", "smg", "assaultrifle", "machinepistol", "shotgun", "scrapcannon", "glooplobber",
     "gloopshotgun", "kineticcarbine", })
-M.GUN_TAGS = set_of({ "weapon", })
+M.GUN_TAGS = set_of({ "gun", "rangedweapon", "pistolitem", })
 -- Ammo the outpost makes itself, so its surplus may be taken: the generated ids of security_turretammo (:895-908) and
 -- security_weaponammo (:942-961), and what the security ammo bench makes (Workstations.xml:39-125).
 M.MAKES = set_of({ "coilgunammoboxpiercing", "coilgunammobox", "cuttinglaserammo_antiarmor", "cuttinglaserammo_basic",
@@ -326,7 +329,8 @@ end
 --   crew        the crew's size
 --   types       { [lower-case pid] = { tags = { [tag] = true }, outpost = side, sub = side } }, a side being
 --               { all = copies not carried with condition above 0, cond = the sum of those copies' condition (0 to 1;
---               the fuel rows' units), full = { [quality] = full-condition copies in storage or loose in a room } }
+--               the fuel rows' units), full = { [quality] = full-condition copies in storage or loose in a room that
+--               hold nothing } }
 --   keep(pid)   the type's materials keep level, or nil
 -- Returns { take = { [pid] = { [q] = { for_you, to_sell } } }, send = { [pid] = { [q] = { n, reason } } }, rows =
 -- { [pid] = { row, target (per type, or the row's for food, fuel and military) } } }.

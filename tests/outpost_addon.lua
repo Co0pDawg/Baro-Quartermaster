@@ -153,7 +153,12 @@ return function(h)
             { "stungundart", { "handheldammo", }, "hand:false", },
             { "revolver", { "weapon", }, "gun:true", },
             { "kineticcarbine", { "weapon", }, "gun:true", },
-            { "divingknife", { "weapon", }, "gun:false", },
+            -- A gun by its tags (gun, rangedweapon, pistolitem); the tag weapon alone is a melee weapon: no row.
+            { "handcannon", { "weapon", "gun", "pistolitem", }, "gun:false", },
+            { "harpoongun", { "weapon", "rangedweapon", "mountableweapon", }, "gun:false", },
+            { "alienpistol", { "weapon", "pistolitem", }, "gun:false", },
+            { "divingknife", { "weapon", }, "nil", },
+            { "stunbaton", { "weapon", "mountableweapon", }, "nil", },
             { "antibiotics", {}, "medicine", },
             { "elastin", {}, "medicine", },
             { "oxygentank", {}, "tank", },
@@ -390,6 +395,17 @@ return function(h)
         eq("ON6 guns for you: normal quality only", as_text(suggest({ crew = 4, keep = { revolver = 5, }, types = good, })),
             "take revolver q0 2/0 | send ")
         eq("ON6 guns above at P 50: target 23", as_text(suggest({ p = 50, crew = 4, types = guns, })), "take  | send ")
+        -- Knives are no guns: nine revolvers and nine knives are nine guns, at the target, so nothing to sell; a harpoon
+        -- gun (no gun tag) is a gun, so with it the outpost has one revolver over.
+        local armory = {
+            revolver = { tags = { "weapon", "gun", }, outpost = side(9, 9), sub = side(0, 0), },
+            divingknife = { tags = { "weapon", }, outpost = side(9, 9), sub = side(0, 0), },
+        }
+        eq("ON6 nine revolvers and nine knives: nothing taken", as_text(suggest({ crew = 4, types = armory, })),
+            "take  | send ")
+        armory.harpoongun = { tags = { "weapon", "rangedweapon", }, outpost = side(1, 1), sub = side(0, 0), }
+        eq("ON6 a harpoon gun counts as a gun", as_text(suggest({ crew = 4, types = armory, })),
+            "take revolver q0 0/1 | send ")
     end)
 
     -- =============================================================================================================
@@ -444,8 +460,45 @@ return function(h)
             for _, it in ipairs(W.outpost_items) do list[#list + 1] = it end
             return make_iter(list)
         end
-        function outpost.IsEntityFoundOnThisSub(entity) return entity.Submarine == outpost end
         W.docked = true
+        -- Submarine.IsEntityFoundOnThisSub(entity, includingConnectedSubs) (Submarine.cs:2540-2565): on this sub, or with
+        -- connected subs on one docked to it (the main sub and the outpost while W.docked, and W.links' pairs { a, b }
+        -- while not pair.off; docking chains) of the same TeamID and Info.Type.
+        W.links = {}
+        local function group(sub)
+            local pairs_on = {}
+            if W.docked then pairs_on[1] = { main, outpost, } end
+            for _, l in ipairs(W.links) do
+                if not l.off then pairs_on[#pairs_on + 1] = l end
+            end
+            local seen, queue = { [sub] = true, }, { sub, }
+            local qi = 1
+            while queue[qi] ~= nil do
+                local at = queue[qi]
+                qi = qi + 1
+                for _, l in ipairs(pairs_on) do
+                    local other = (l[1] == at and l[2]) or (l[2] == at and l[1]) or nil
+                    if other ~= nil and not seen[other] then
+                        seen[other] = true
+                        queue[#queue + 1] = other
+                    end
+                end
+            end
+            return seen
+        end
+        function W.sub_rule(sub)
+            sub.IsEntityFoundOnThisSub = function(entity, connected)
+                local on = entity ~= nil and entity.Submarine or nil
+                if on == nil then return false end
+                if on == sub then return true end
+                return connected == true and group(sub)[on] == true and on.TeamID == sub.TeamID
+                    and on.Info ~= nil and sub.Info ~= nil and on.Info.Type == sub.Info.Type
+            end
+        end
+        W.sub_rule(main)
+        W.sub_rule(outpost)
+        -- The cards the controlled character carries (o.card on a container: ItemContainer.HasRequiredItems).
+        W.captain._cards = {}
         function main.GetConnectedSubs()
             if W.docked then return make_iter({ main, outpost, }) end
             return make_iter({ main, })
@@ -560,28 +613,53 @@ return function(h)
         return it._own_tags ~= nil and it._own_tags.qm_for_sale == true
     end
 
-    -- A storage container on sub: W.cab(sub, o) with o.tags (default "container"), o.slots (default 6), o.hull,
-    -- o.locked (Inventory.Locked), o.hidden (MapEntity.IsHidden), o.noninteractable (Item.NonInteractable), o.draw
-    -- (ItemContainer.DrawInventory, default true), o.access (ItemContainer.IsAccessible(), default true), o.into (inside
-    -- another container), o.name. Its inventory keeps the game's slot rules for TryPutItem's slot overload (every
-    -- argument given; ItemInventory.cs:115-134, Inventory.cs:249-288: an empty slot, or one holding the same type and
-    -- quality, all full or all not, below the type's stack size), moving the item from where it was; W.puts counts
-    -- the calls, W.refuse(it, inv, i) refuses one.
-    local function ox_cab(W, sub, o)
+    -- The items an item holds (Item.ContainedItems, Item.cs:1641: each of its inventories' items, it._inventories or its
+    -- OwnInventory) and, recursive, theirs (Item.ContainedItemsRecursive, Item.cs:1669, through
+    -- Inventory.FindAllItems(null, true), Inventory.cs:3142: a held item's OwnInventory only).
+    local function ox_contents(it, recursive, out)
+        out = out or {}
+        local invs = rawget(it, "_inventories") or { rawget(it, "OwnInventory"), }
+        for _, inv in ipairs(invs) do
+            for _, slot in ipairs(inv._slots) do
+                for _, x in ipairs(slot) do
+                    out[#out + 1] = x
+                    if recursive and rawget(x, "OwnInventory") ~= nil then
+                        ox_contents({ _inventories = { x.OwnInventory, }, }, true, out)
+                    end
+                end
+            end
+        end
+        return out
+    end
+
+    -- An inventory of slots on an item (its OwnInventory, with an ItemContainer o.draw, o.access, o.card, o.locked;
+    -- see ox_cab), and the item's ContainedItems and ContainedItemsRecursive read from it. Returns the inventory.
+    local ox_inventory
+    function ox_inventory(W, it, slots, o)
         o = o or {}
-        local id = "cab_" .. (o.name or (o.tags or "container"):gsub("[^%w]", "_"))
-        local p = W.P[id] or W.prefab(id, o.name or id)
-        W.P[id] = p
-        local it = W.item(p, { { _clr_type = QM_COMP .. "ItemContainer", }, }, { hull = o.hull or W.store, })
-        relocate(W, it, sub)
-        with_tags(W, it, o.tags or "container")
-        it.NonInteractable = o.noninteractable == true
-        it.IsHidden = o.hidden == true
         local comp = { _clr_type = QM_COMP .. "ItemContainer", Item = it, DrawInventory = o.draw ~= false, }
         function comp.IsAccessible() return o.access ~= false end
-        local slots = o.slots or 6
+        -- ItemContainer.HasRequiredItems(character, addMessage, msg) (ItemContainer.cs:1628, ItemComponent.cs:1771):
+        -- false when not accessible; with a required card (o.card), whether the character carries one.
+        function comp.HasRequiredItems(...)
+            local n = select("#", ...)
+            assert(n == 3, "HasRequiredItems: every argument given, got " .. n)
+            local ch, add_message = ...
+            assert(add_message == false, "HasRequiredItems: no message")
+            W.required_asks = (W.required_asks or 0) + 1
+            if not comp.IsAccessible() then return false end
+            if o.card == nil then return true end
+            return ch ~= nil and rawget(ch, "_cards") ~= nil and ch._cards[o.card] == true
+        end
         local inv = { _clr_type = "Barotrauma.ItemInventory", Owner = it, Container = comp, Capacity = slots,
             Locked = o.locked == true, _slots = {}, }
+        local mt = getmetatable(it)
+        local base_index = mt.__index
+        mt.__index = function(t, key)
+            if key == "ContainedItems" then return make_iter(ox_contents(t, false)) end
+            if key == "ContainedItemsRecursive" then return make_iter(ox_contents(t, true)) end
+            return base_index(t, key)
+        end
         for s = 1, slots do inv._slots[s] = {} end
         -- Inventory.AllItems (Inventory.cs:676, GetAllItems :2382): each slot's items in slot order, a stack's one by
         -- one, as a fresh iterator on each read (MoonSharp's EnumerableWrapper).
@@ -638,6 +716,36 @@ return function(h)
             end
             error("world setup: no slot for " .. tostring(x.Prefab.Identifier))
         end
+        return inv
+    end
+
+    -- A storage container on sub: W.cab(sub, o) with o.tags (default "container"), o.slots (default 6), o.hull,
+    -- o.locked (Inventory.Locked), o.hidden (MapEntity.IsHidden), o.noninteractable (Item.NonInteractable), o.npc_only
+    -- (Item.NonPlayerTeamInteractable; either makes Item.IsPlayerTeamInteractable false, Item.cs:993), o.card (an ID
+    -- card the character must carry), o.draw (ItemContainer.DrawInventory, default true), o.access
+    -- (ItemContainer.IsAccessible(), default true), o.into (inside another container), o.name. A crate (the tag crate)
+    -- can be picked up (a Holdable, as the metal crate's, so Quartermaster lists it). Its inventory keeps the
+    -- game's slot rules for TryPutItem's slot overload (every argument given; ItemInventory.cs:115-134,
+    -- Inventory.cs:249-288: an empty slot, or one holding the same type and quality, all full or all not, below the
+    -- type's stack size), moving the item from where it was; W.puts counts the calls, W.refuse(it, inv, i) refuses one.
+    local function ox_cab(W, sub, o)
+        o = o or {}
+        local id = "cab_" .. (o.name or (o.tags or "container"):gsub("[^%w]", "_"))
+        local p = W.P[id] or W.prefab(id, o.name or id)
+        W.P[id] = p
+        local comps = { { _clr_type = QM_COMP .. "ItemContainer", }, }
+        if tag_set(o.tags).crate then
+            table.insert(comps, 1, { _clr_type = QM_COMP .. "Holdable", _clr_bases = { [QM_COMP .. "Pickable"] = true, },
+                Attachable = false, Attached = false, })
+        end
+        local it = W.item(p, comps, { hull = o.hull or W.store, })
+        relocate(W, it, sub)
+        with_tags(W, it, o.tags or "container")
+        it.NonInteractable = o.noninteractable == true
+        it.NonPlayerTeamInteractable = o.npc_only == true
+        it.IsPlayerTeamInteractable = not it.NonInteractable and not it.NonPlayerTeamInteractable
+        it.IsHidden = o.hidden == true
+        ox_inventory(W, it, o.slots or 6, o)
         if o.into ~= nil then
             o.into.OwnInventory._place(it)
         end
@@ -933,9 +1041,10 @@ return function(h)
         -- The Send side.
         qm_find(view.root, "qm_xfer_side:send").OnClicked()
         qm_frame(W.env)
-        -- The other side's count is every normal tank there not carried, movable or not.
-        eq("OA3 the Send side: the sub's tank, the outpost has 10 normal ones", ox_line(sv, "send", "oxygentank|0"),
-            "1/Outpost: 10/0/")
+        -- The other side's count is every normal tank there not carried, movable or not, that Quartermaster lists (not
+        -- the non-interactable cabinet's).
+        eq("OA3 the Send side: the sub's tank, the outpost has 9 normal ones", ox_line(sv, "send", "oxygentank|0"),
+            "1/Outpost: 9/0/")
     end)
 
     run_test("OA4 Suggest fills both sides and narrows the list; Transfer asks, then moves; to-sell copies marked, the rest "
@@ -1539,6 +1648,7 @@ return function(h)
         local dock = { _clr_type = "Barotrauma.Submarine", ID = 901, TeamID = "Team1", Info = { Type = "Outpost", }, }
         local tank = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
         tank.Submarine, W.out_cab.Submarine = dock, dock
+        W.links[#W.links + 1] = { W.outpost, dock, }
         done = ox_move(W, { ox_item_plan(tank, "outpost"), })
         eq("OA13 from a docked part of the outpost", done.taken .. "/" .. (done.gone or 0), "1/0")
 
@@ -1588,7 +1698,8 @@ return function(h)
         W.env.advance(W.env.now + 4)
         ox_settle(W)
         local s = tab.get_state().split.take["oxygentank|0"]
-        eq("OA14 cut to 3: to sell kept, for you the rest", s.for_you .. "/" .. s.to_sell, "1/2")
+        -- Three copies are left, two of them clean and full: a line Suggest filled is cut to those two.
+        eq("OA14 cut to its 2 clean full copies: to sell kept, for you the rest", s.for_you .. "/" .. s.to_sell, "0/2")
 
         box = boxed()
         W.docked = false
@@ -1676,6 +1787,7 @@ return function(h)
             { "tablet.read_switch", qm.tablet, "read_switch", },
             { "tablet.manifest.item_of", qm.tablet.manifest, "item_of", },
             { "tablet.manifest.item_of", qm.tablet.manifest, "new_pass", },
+            { "tablet.manifest.check_item", qm.tablet.manifest, "check_item", },
             { "tablet.locate", qm.tablet.locate, "set_place", }, { "tablet.ui", qm.tablet.ui, "picker", },
             { "sell_tab", qm, "sell_tab", }, { "sell_tab.MARK_TAG", qm.sell_tab, "MARK_TAG", },
             { "sell_tab.use_marks", qm.sell_tab, "use_marks", },
@@ -2059,5 +2171,382 @@ return function(h)
             1, true) ~= nil and filelist:find('<Text file="%ModDir%/Texts/English.xml"', 1, true) ~= nil)
         local modconfig = read("ModConfig.xml", true)
         check("OA21 the autorun", modconfig:find('<Lua File="%ModDir%/Lua/Autorun/init.lua" IsAutorun="true"', 1, true) ~= nil)
+    end)
+
+    -- Suggest clicked on the shown tab, then Transfer: returns the yes/no box.
+    local function ox_suggest_box(W, view, sv)
+        qm_find(view.root, "qm_xfer_suggest").OnClicked()
+        qm_frame(W.env)
+        sv.transfer.OnClicked()
+        return W.env.message_boxes[#W.env.message_boxes]
+    end
+
+    local function ox_yes(W, box)
+        box.Buttons[1].OnClicked()
+        for _ = 1, 5 do qm_frame(W.env) end
+    end
+
+    local function last_message(W)
+        local m = W.env.messages[#W.env.messages]
+        return m ~= nil and m.text or nil
+    end
+
+    run_test("OA22 only containers the player could open: an NPC-only cabinet is never a source or a destination; a card "
+        .. "cabinet, and a crate inside one, only with the card (asked once per container per transfer; not asked with no "
+        .. "controlled character)", function()
+        local W = ox_station()
+        local npc = ox_cab(W, W.outpost, { name = "npccab", npc_only = true, })
+        local card = ox_cab(W, W.outpost, { name = "cardcab", card = "idcard", })
+        local crate = ox_cab(W, W.outpost, { name = "crate", tags = "crate", into = card, })
+        local t_npc = ox_add(W, W.P.oxygentank, W.outpost, { into = npc, })
+        local t_card = ox_add(W, W.P.oxygentank, W.outpost, { into = card, })
+        local t_nested = ox_add(W, W.P.oxygentank, W.outpost, { into = crate, })
+        local function plan()
+            return { ox_item_plan(t_npc, "outpost"), ox_item_plan(t_card, "outpost"), ox_item_plan(t_nested, "outpost"), }
+        end
+        local done = ox_move(W, plan())
+        eq("OA22 sources, no card: none moves", done.taken .. "/" .. (done.gone or 0), "0/3")
+        check("OA22 sources, no card: all where they were", t_npc.Container == npc and t_card.Container == card
+            and t_nested.Container == crate)
+        W.captain._cards.idcard = true
+        W.required_asks = 0
+        done = ox_move(W, plan())
+        eq("OA22 sources with the card: the card cabinet's and the crate's taken, the NPC-only one's not",
+            done.taken .. "/" .. (done.gone or 0), "2/1")
+        eq("OA22 the NPC-only cabinet's tank stays", t_npc.Container, npc)
+        eq("OA22 asked once per container: the card cabinet, the crate, the sub's cabinet", W.required_asks, 3)
+        -- No controlled character: the requirement is not asked.
+        W = ox_station()
+        card = ox_cab(W, W.outpost, { name = "cardcab", card = "idcard", })
+        t_card = ox_add(W, W.P.oxygentank, W.outpost, { into = card, })
+        Character.Controlled = nil
+        W.required_asks = 0
+        done = ox_move(W, { ox_item_plan(t_card, "outpost"), })
+        Character.Controlled = W.captain
+        eq("OA22 no controlled character: taken, nothing asked", done.taken .. "/" .. W.required_asks, "1/0")
+
+        -- Destinations: aboard only an NPC-only cabinet and a card cabinet.
+        W = ox_station()
+        remove_from(W.sub_items, W.sub_cab)
+        local npc_s = ox_cab(W, W.main, { name = "npcsub", npc_only = true, hull = W.hold, })
+        local card_s = ox_cab(W, W.main, { name = "cardsub", card = "idcard", hull = W.hold, })
+        local tank = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        done = ox_move(W, { ox_item_plan(tank, "outpost"), })
+        eq("OA22 destinations, no card: no room", done.taken .. "/" .. done.no_room, "0/1")
+        eq("OA22 destinations, no card: still at the outpost", tank.Container, W.out_cab)
+        W.captain._cards.idcard = true
+        done = ox_move(W, { ox_item_plan(tank, "outpost"), })
+        eq("OA22 destinations with the card: into the card cabinet", done.taken .. "/" .. tostring(tank.Container == card_s),
+            "1/true")
+        check("OA22 the NPC-only cabinet took nothing", npc_s.OwnInventory.GetItemAt(0) == nil)
+    end)
+
+    run_test("OA23 sides by the subs' own test: a shuttle docked to the sub gives and takes; once undocked after the read, "
+        .. "neither", function()
+        local function world()
+            local W = ox_station()
+            local shuttle = { _clr_type = "Barotrauma.Submarine", ID = 902, TeamID = "Team1", Info = { Type = "Player", }, }
+            local link = { W.main, shuttle, }
+            W.links[#W.links + 1] = link
+            return W, shuttle, link
+        end
+        -- As a source.
+        local W, shuttle, link = world()
+        local cab = ox_cab(W, shuttle, { name = "shuttlecab", hull = W.hold, })
+        local first = ox_add(W, W.P.oxygentank, shuttle, { into = cab, })
+        local second = ox_add(W, W.P.oxygentank, shuttle, { into = cab, })
+        local done = ox_move(W, { ox_item_plan(first, "sub"), })
+        eq("OA23 docked: the shuttle's tank sent", done.sent .. "/" .. tostring(first.Submarine == W.outpost), "1/true")
+        link.off = true
+        done = ox_move(W, { ox_item_plan(second, "sub"), })
+        eq("OA23 undocked: changed or gone, not sent", done.sent .. "/" .. (done.gone or 0), "0/1")
+        eq("OA23 undocked: still on the shuttle", second.Container, cab)
+
+        -- As a destination: the shuttle's cabinet the sub side's only one.
+        W, shuttle, link = world()
+        remove_from(W.sub_items, W.sub_cab)
+        cab = ox_cab(W, shuttle, { name = "shuttlecab", hull = W.hold, })
+        first = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        second = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        done = ox_move(W, { ox_item_plan(first, "outpost"), })
+        eq("OA23 docked: taken into the shuttle", done.taken .. "/" .. tostring(first.Container == cab), "1/true")
+        link.off = true
+        done = ox_move(W, { ox_item_plan(second, "outpost"), })
+        eq("OA23 undocked: no room", done.taken .. "/" .. done.no_room, "0/1")
+        eq("OA23 undocked: still at the outpost", second.Container, W.out_cab)
+    end)
+
+    run_test("OA24 Suggest picks clean full copies only: a loaded gun is listed after them and never suggested (either "
+        .. "way), and moves with its rounds when picked by hand; a suggested line is cut to its clean full copies; a "
+        .. "copy worn or loaded after the box opened is changed or gone", function()
+        local function guns(W)
+            ox_type(W, "revolver", "Revolver", QM_CAT.Weapon, { tags = "smallitem,weapon,gun", })
+            ox_type(W, "round", "Revolver Round", QM_CAT.Weapon, { tags = "smallitem,handheldammo", stack = 6, })
+        end
+        local function load(W, gun, sub)
+            ox_inventory(W, gun, 1)
+            return ox_add(W, W.P.round, sub, { into = gun, })
+        end
+        -- Take: ten revolvers at the outpost (target 9), the first loaded: the one surplus is a clean one.
+        local W = ox_station()
+        guns(W)
+        local revs = {}
+        for i = 1, 10 do revs[i] = ox_add(W, W.P.revolver, W.outpost, { into = W.out_cab, }) end
+        local round = load(W, revs[1], W.outpost)
+        local view, sv = ox_open(W)
+        local line = ox_tab().get_state().result.by_key.take["revolver|0"]
+        eq("OA24 take: ten listed, nine clean and full", line.count .. "/" .. #line.full, "10/9")
+        eq("OA24 take: the loaded one with the rest", line.partial[1], revs[1])
+        eq("OA24 take: counted as nine full", ox_tab().get_state().result.types.revolver.outpost.full[0], 9)
+        local box = ox_suggest_box(W, view, sv)
+        eq("OA24 take: one suggested", ox_tab().get_state().cart.take["revolver|0"], 1)
+        ox_yes(W, box)
+        eq("OA24 take: the loaded one stays", revs[1].Submarine, W.outpost)
+        local aboard = 0
+        for i = 2, 10 do
+            if revs[i].Submarine == W.main then aboard = aboard + 1 end
+        end
+        eq("OA24 take: one clean one aboard", aboard, 1)
+        -- By hand: every revolver, the loaded one with its round.
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL)
+        ox_settle(W)
+        local entry = sv.entries["take\1revolver|0"]
+        entry.picker.all.OnClicked(entry.picker.all)
+        sv.transfer.OnClicked()
+        ox_yes(W, W.env.message_boxes[#W.env.message_boxes])
+        eq("OA24 by hand: the loaded one aboard with its round", tostring(revs[1].Submarine == W.main) .. "/"
+            .. tostring(round.Container == revs[1]) .. "/" .. tostring(round.Submarine == W.main), "true/true/true")
+
+        -- Send: ten revolvers aboard, the first loaded; the crew of 2 keeps 4, so 6 go, all clean.
+        W = ox_station()
+        guns(W)
+        revs = {}
+        for i = 1, 10 do revs[i] = ox_add(W, W.P.revolver, W.main, { into = W.sub_cab, }) end
+        load(W, revs[1], W.main)
+        view, sv = ox_open(W)
+        qm_find(view.root, "qm_xfer_side:send").OnClicked()
+        qm_frame(W.env)
+        box = ox_suggest_box(W, view, sv)
+        eq("OA24 send: six suggested", ox_tab().get_state().cart.send["revolver|0"], 6)
+        ox_yes(W, box)
+        eq("OA24 send: the loaded one stays aboard", revs[1].Submarine, W.main)
+        local sent = 0
+        for i = 2, 10 do
+            if revs[i].Submarine == W.outpost then sent = sent + 1 end
+        end
+        eq("OA24 send: six clean ones sent", sent, 6)
+
+        -- A suggested line cut to its clean full copies: the only full tank of nine replaced by a worn one.
+        W = ox_station()
+        local full = nil
+        for i = 1, 9 do
+            local t = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, cond = i == 9 and 100 or 50, })
+            if i == 9 then full = t end
+        end
+        view, sv = ox_open(W)
+        qm_find(view.root, "qm_xfer_suggest").OnClicked()
+        qm_frame(W.env)
+        eq("OA24 the full one suggested", ox_tab().get_state().cart.take["oxygentank|0"], 1)
+        -- The plan, too, takes only clean full copies for a suggested line (the cart set past them directly).
+        ox_tab().get_state().cart.take["oxygentank|0"] = 3
+        sv.transfer.OnClicked()
+        ox_yes(W, W.env.message_boxes[#W.env.message_boxes])
+        eq("OA24 only the full one taken", tostring(full.Submarine == W.main) .. "/" .. last_message(W),
+            "true/Taken: 1, sent: 0, no room: 0.")
+        W = ox_station()
+        for i = 1, 9 do
+            local t = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, cond = i == 9 and 100 or 50, })
+            if i == 9 then full = t end
+        end
+        view = ox_open(W)
+        qm_find(view.root, "qm_xfer_suggest").OnClicked()
+        qm_frame(W.env)
+        W.out_cab.OwnInventory._remove(full)
+        remove_from(W.outpost_items, full)
+        full.Removed = true
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, cond = 50, })
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL)
+        ox_settle(W)
+        eq("OA24 cut to no clean full copy: the line left out of the cart", ox_tab().get_state().cart.take["oxygentank|0"], nil)
+
+        -- Suggest's fill itself never puts more of a line in the cart than its clean full copies, whatever needs.lua
+        -- asks: two full and three worn tanks on each side, five asked of each.
+        W = ox_station()
+        for i = 1, 5 do
+            ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, cond = i <= 2 and 100 or 50, })
+            ox_add(W, W.P.oxygentank, W.main, { into = W.sub_cab, cond = i <= 2 and 100 or 50, })
+        end
+        view = ox_open(W)
+        local rules = QuartermasterOutpost.needs
+        local real_suggest = rules.suggest
+        rules.suggest = function()
+            return { take = { oxygentank = { [0] = { to_sell = 5, }, }, },
+                send = { oxygentank = { [0] = { n = 5, reason = "food", }, }, }, rows = {}, }
+        end
+        qm_find(view.root, "qm_xfer_suggest").OnClicked()
+        rules.suggest = real_suggest
+        eq("OA24 Suggest's fill cut to the clean full copies", ox_tab().get_state().cart.take["oxygentank|0"] .. "/"
+            .. ox_tab().get_state().cart.send["oxygentank|0"], "2/2")
+
+        -- Checked again before the put: a suggested tank worn, a suggested revolver loaded, after the box opened.
+        W = ox_station()
+        for _ = 1, 9 do ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        view, sv = ox_open(W)
+        box = ox_suggest_box(W, view, sv)
+        local planned = ox_tab().get_state().result.by_key.take["oxygentank|0"].full[1]
+        planned.ConditionPercentage, planned.Condition = 50, 50
+        ox_yes(W, box)
+        eq("OA24 worn after the box opened: changed or gone", tostring(planned.Submarine == W.outpost) .. "/"
+            .. last_message(W), "true/Taken: 0, sent: 0, no room: 0. Changed or gone: 1.")
+        W = ox_station()
+        guns(W)
+        for _ = 1, 10 do ox_add(W, W.P.revolver, W.outpost, { into = W.out_cab, }) end
+        view, sv = ox_open(W)
+        box = ox_suggest_box(W, view, sv)
+        planned = ox_tab().get_state().result.by_key.take["revolver|0"].full[1]
+        load(W, planned, W.outpost)
+        ox_yes(W, box)
+        eq("OA24 loaded after the box opened: changed or gone", tostring(planned.Submarine == W.outpost) .. "/"
+            .. last_message(W), "true/Taken: 0, sent: 0, no room: 0. Changed or gone: 1.")
+    end)
+
+    run_test("OA25 an item attached since the read (Quartermaster no longer lists it) stays and is changed or gone",
+        function()
+        local W = ox_station()
+        local term = ox_terminal(W, W.outpost, { detached = true, })
+        local _, sv = ox_open(W)
+        local tab = QuartermasterOutpost.transfer_tab
+        local key = nil
+        for k, line in pairs(tab.get_state().result.by_key.take) do
+            if line.pid == "quartermasterterminal" then key = k end
+        end
+        check("OA25 the detached terminal listed", key ~= nil)
+        local entry = sv.entries["take\1" .. tostring(key)]
+        entry.picker.all.OnClicked(entry.picker.all)
+        sv.transfer.OnClicked()
+        local box = W.env.message_boxes[#W.env.message_boxes]
+        term._components[1].Attached = true
+        ox_yes(W, box)
+        eq("OA25 attached after the read: stays, changed or gone", tostring(term.Submarine == W.outpost) .. "/"
+            .. last_message(W), "true/Taken: 0, sent: 0, no room: 0. Changed or gone: 1.")
+    end)
+
+    run_test("OA26 a moved item's contents lose the sell mark in every inventory (a circuit box's two), each on its own: "
+        .. "one whose RemoveTag raises is logged once and the rest are still unmarked", function()
+        local W = ox_station()
+        local box = ox_cab(W, W.outpost, { name = "circuitbox", tags = "crate", slots = 1, })
+        local a = ox_add(W, W.P.oxygentank, W.outpost, { into = box, })
+        -- The second inventory (Item.OwnInventories[1]): another container's, its items held by the box.
+        local other = ox_cab(W, W.outpost, { name = "second", slots = 2, })
+        local b = ox_add(W, W.P.oxygentank, W.outpost, { into = other, })
+        local c = ox_add(W, W.P.oxygentank, W.outpost, { into = other, })
+        remove_from(W.outpost_items, other)
+        rawset(box, "_inventories", { box.OwnInventory, other.OwnInventory, })
+        b.Container, c.Container = box, box
+        for _, it in ipairs({ a, b, c, }) do it.AddTag("qm_for_sale") end
+        b.RemoveTag = function() error("simulated RemoveTag failure", 0) end
+        local done = ox_move(W, { ox_item_plan(box, "outpost", true), })
+        eq("OA26 the box taken and marked", done.taken .. "/" .. tostring(marked(box)), "1/true")
+        eq("OA26 the first inventory's and the second's unmarked, the one that raised kept",
+            tostring(marked(a)) .. "/" .. tostring(marked(b)) .. "/" .. tostring(marked(c)), "false/true/false")
+        eq("OA26 logged once", #logs_with(W.env, "simulated RemoveTag failure"), 1)
+    end)
+
+    run_test("OA27 an error while the lines are worked out does not close the tab: a record that raises is logged once, "
+        .. "left out and noted; the read's end raising is a failed read (the last list kept, said once per run, tried "
+        .. "again after READ_INTERVAL)", function()
+        local W = ox_station()
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        ox_type(W, "oddity", "Oddity", QM_CAT.Equipment)
+        local odd = ox_add(W, W.P.oddity, W.outpost, { into = W.out_cab, })
+        rawset(odd, "Tags", nil)
+        local mt = getmetatable(odd)
+        local base_index = mt.__index
+        mt.__index = function(t, key)
+            if key == "Tags" then error("simulated Tags failure", 0) end
+            return base_index(t, key)
+        end
+        local _, sv = ox_open(W)
+        local tab = QuartermasterOutpost.transfer_tab
+        local st = tab.get_state()
+        eq("OA27 the tab still works", Quartermaster.tablet.is_tab_broken("outpost_transfer"), false)
+        eq("OA27 the record logged once", #logs_with(W.env, "Outpost.record: simulated Tags failure"), 1)
+        check("OA27 left out and counted", st.result ~= nil and st.result.by_key.take["oddity|0"] == nil
+            and st.result.skipped == 1)
+        eq("OA27 the note above the list", sv.shown[1], "\3qm_partial")
+        check("OA27 the rest listed", ox_line(sv, "take", "oxygentank|0") ~= nil)
+
+        local function said()
+            local k = 0
+            for _, m in ipairs(W.env.messages) do
+                if m.text == "Could not read the items. See the console (F3)." then k = k + 1 end
+            end
+            return k
+        end
+        local site = QuartermasterOutpost.site
+        local population = site.population
+        local last = tab.get_state().result
+        site.population = function() error("simulated finish failure", 0) end
+        W.env.advance(W.env.now + tab.READ_INTERVAL)
+        ox_settle(W)
+        eq("OA27 the read's end raises: the tab still works", Quartermaster.tablet.is_tab_broken("outpost_transfer"), false)
+        eq("OA27 the last list kept", tab.get_state().result, last)
+        eq("OA27 said once", said(), 1)
+        eq("OA27 logged once", #logs_with(W.env, "Outpost.read: simulated finish failure"), 1)
+        for _ = 1, 3 do qm_frame(W.env) end
+        eq("OA27 not tried again at once", tab.get_state().reading, false)
+        W.env.advance(W.env.now + tab.READ_INTERVAL)
+        ox_settle(W)
+        eq("OA27 tried again after READ_INTERVAL, not said again", said(), 1)
+        site.population = population
+        W.env.advance(W.env.now + tab.READ_INTERVAL)
+        ox_settle(W)
+        check("OA27 a good read replaces the list", tab.get_state().result ~= last)
+        site.population = function() error("simulated finish failure", 0) end
+        W.env.advance(W.env.now + tab.READ_INTERVAL)
+        ox_settle(W)
+        site.population = population
+        eq("OA27 a new run of failures said again", said(), 2)
+    end)
+
+    run_test("OA28 while an item finds no room, a frame stops after the destination that took it past the budget and goes "
+        .. "on at the next one: forty full cabinets, then one with room", function()
+        local W = ox_station()
+        remove_from(W.sub_items, W.sub_cab)
+        local junk = ox_type(W, "junk", "Junk", QM_CAT.Material)
+        -- Each slot read costs D seconds on the transfer's clock.
+        local D = 0.0001
+        W.t = 0
+        local cabs = {}
+        for i = 1, 41 do
+            local c = ox_cab(W, W.main, { name = "cab" .. i, slots = 20, hull = W.hold, })
+            if i <= 40 then
+                for _ = 1, 20 do ox_add(W, junk, W.main, { into = c, }) end
+            end
+            local get = c.OwnInventory.GetItemAt
+            c.OwnInventory.GetItemAt = function(slot)
+                W.t = W.t + D
+                return get(slot)
+            end
+            cabs[i] = c
+        end
+        local tank = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        local move = QuartermasterOutpost.move
+        move.clock = function() return W.t end
+        move.begin({ outpost = W.outpost, items = { ox_item_plan(tank, "outpost"), }, holds = { outpost = {}, sub = {}, }, })
+        local worst, frames, done = 0, 0, nil
+        while done == nil and frames < 200 do
+            local t0 = W.t
+            done = move.tick(function() return true end)
+            frames = frames + 1
+            if W.t - t0 > worst then worst = W.t - t0 end
+        end
+        move.clock = os.clock
+        check("OA28 ended", done ~= nil)
+        eq("OA28 the tank in the cabinet with room", tostring(tank.Container == cabs[41]) .. "/" .. (done and done.taken or 0),
+            "true/1")
+        check("OA28 no frame over the budget by more than one destination's slots", worst <= move.BUDGET + 20 * D + 1e-9,
+            tostring(worst))
+        check("OA28 spread over frames", frames >= 10, tostring(frames))
     end)
 end
