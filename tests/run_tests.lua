@@ -16239,9 +16239,9 @@ end
 
 -- The Sell world with materials (QM_CAT.Material) the recipes use:
 --   steel (tags munition_core, steelish): 3 recipes (by its identifier in two, one of them also by a tag, and by both
---     its tags in a third): keeps 8; copper: 9 recipes, keeps 16; fulgurium (Material and Alien): 40, keeps 64;
+--     its tags in a third): keeps 8; copper: 9 recipes, keeps 16; plastic: 40, keeps 64;
 --   ore: a Material no recipe uses; wire: used by 30 recipes but Electrical; the knife: no category the rule takes.
--- Sellable: steel 2 x q0, 3 x q1, 7 x q3; copper 20 x q0; fulgurium 70 x q0; ore 30; wire 20; knife 3.
+-- Sellable: steel 2 x q0, 3 x q1, 7 x q3; copper 20 x q0; plastic 70 x q0; ore 30; wire 20; knife 3.
 local SG_LONG_NAME = "Titanium-Aluminium Alloy Of A Name Far Too Long For Its Column"
 
 local function sg_world(env)
@@ -16250,7 +16250,7 @@ local function sg_world(env)
     P.alloy = W.prefab("alloy", SG_LONG_NAME, QM_CAT.Material)
     P.steel = W.prefab("steel", "Steel Bar", QM_CAT.Material)
     P.copper = W.prefab("copper", "Copper", QM_CAT.Material)
-    P.fulgurium = W.prefab("fulgurium", "Fulgurium", QM_CAT.Material + QM_CAT.Alien)
+    P.plastic = W.prefab("plastic", "Plastic", QM_CAT.Material)
     P.ore = W.prefab("chalcopyrite", "Chalcopyrite", QM_CAT.Material)
     local recipes = {
         { "id:steel", "id:copper", },
@@ -16259,12 +16259,12 @@ local function sg_world(env)
         { "id:alloy", },
     }
     for _ = 1, 8 do recipes[#recipes + 1] = { "id:copper", } end
-    for _ = 1, 40 do recipes[#recipes + 1] = { "id:fulgurium", "id:wire", } end
+    for _ = 1, 40 do recipes[#recipes + 1] = { "id:plastic", "id:wire", } end
     local product = sg_prefab(env, W.prefab("product", "Product", QM_CAT.Weapon), {}, recipes)
     W.product = product
     sg_prefab(env, P.steel, { "smallitem", "munition_core", "steelish", })
     sg_prefab(env, P.copper, { "smallitem", })
-    sg_prefab(env, P.fulgurium, { "smallitem", })
+    sg_prefab(env, P.plastic, { "smallitem", })
     sg_prefab(env, P.ore, { "smallitem", "ore", })
     sg_prefab(env, P.alloy, {})
     sg_prefab(env, P.wire, { "smallitem", })
@@ -16278,7 +16278,7 @@ local function sg_world(env)
     add(P.steel, 1, 3)
     add(P.steel, 3, 7)
     add(P.copper, 0, 20)
-    add(P.fulgurium, 0, 70)
+    add(P.plastic, 0, 70)
     add(P.ore, 0, 30)
     add(P.wire, 0, 20)
     add(P.knife, 0, 3)
@@ -16336,7 +16336,7 @@ end
 local SG_COPIES = {
     steel = { [0] = 2, [1] = 3, [3] = 7, },
     copper = { [0] = 20, },
-    fulgurium = { [0] = 70, },
+    plastic = { [0] = 70, },
     chalcopyrite = { [0] = 30, },
     wire = { [0] = 20, },
     divingknife = { [0] = 3, },
@@ -16402,7 +16402,7 @@ run_test("SG2 the recipe scan: N counts each recipe once per type, by identifier
     table.sort(out)
     -- steel: recipes 1 and 2 by its identifier (2 twice, and by its tag: once), 3 by its tag: 3.
     eq("SG2 the counts, Material types only", table.concat(out, ","),
-        "alloy=1,chalcopyrite=0,copper=9,fulgurium=40,steel=3")
+        "alloy=1,chalcopyrite=0,copper=9,plastic=40,steel=3")
     eq("SG2 every recipe read", scan.recipes, 53)
     for _, name in ipairs({ "Barotrauma.FabricationRecipe", "Barotrauma.FabricationRecipe+RequiredItemByIdentifier",
         "Barotrauma.FabricationRecipe+RequiredItemByTag", }) do
@@ -16463,6 +16463,32 @@ run_test("SG2b a material meant to be broken down has no level: it breaks down i
         "bar=8,fiberplant=0,gene=8,gland=0,odd=1,orange=0,powder=8,shard8=0,shard9=9")
     eq("SG2b the unreadable one said once", qm_count_logs(env, "Suggest.deconstruct", "simulated deconstruct failure"), 1)
     check("SG2b registered", env.registered_types["Barotrauma.DeconstructItem"] == true)
+end)
+
+run_test("SG2c an alien material has no level, however many recipes use it: the Alien category beside Material", function()
+    local env = new_env({ multiplayer = false, })
+    env.load_mod()
+    local W = sg_world(env)
+    local materials = Quartermaster.materials
+    local recipes = {}
+    for _ = 1, 40 do recipes[#recipes + 1] = { "id:physicorium", "id:uranium", } end
+    sg_prefab(env, W.prefab("rounds", "Rounds", QM_CAT.Weapon), {}, recipes)
+    local alien = sg_prefab(env, W.prefab("physicorium", "Physicorium", QM_CAT.Material + QM_CAT.Alien), { "ore", })
+    local plain = sg_prefab(env, W.prefab("uranium", "Uranium", QM_CAT.Material), { "ore", })
+    for _ = 1, 70 do W.sellable(alien, 0) end
+    for _ = 1, 70 do W.sellable(plain, 0) end
+    qm_think(env)
+    local view = sl_view(W)
+    sl_open(env, view)
+    sg_scan(env, view)
+    local counts, prefabs = materials.counts()
+    eq("SG2c the counts", tostring(counts.uranium) .. "/" .. tostring(counts.physicorium), "40/nil")
+    check("SG2c no ItemPrefab kept for it", prefabs.uranium ~= nil and prefabs.physicorium == nil)
+    eq("SG2c no tooltip on its name", sg_name_tip(view, "physicorium"), "")
+    view.sell.suggest.OnClicked()
+    sl_settle(env, view)
+    eq("SG2c Suggest: 6 uranium, no physicorium", tostring(sg_cart():match("uranium/0=%d+")) .. "|"
+        .. tostring(sg_cart():match("physicorium")), "uranium/0=6|nil")
 end)
 
 run_test("SG3 the recipe scan is spread over frames: at most SCAN_PER_FRAME types a frame, one a frame once the budget "
@@ -16628,15 +16654,15 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     view.search.Text = ""
     sl_settle(env, view)
     local hand = "chalcopyrite/0=30,divingknife/0=3,wire/0=20"
-    local normal = { steel = 8, copper = 16, fulgurium = 64, }
+    local normal = { steel = 8, copper = 16, plastic = 64, }
     eq("SG5 the cart: the suggestion and the rows picked by hand", sg_cart(), sg_plus(sg_expected(SG_COPIES, normal), hand))
-    eq("SG5 as numbers", sg_cart(), "chalcopyrite/0=30,copper/0=4,divingknife/0=3,fulgurium/0=6,steel/0=2,steel/1=2,wire/0=20")
+    eq("SG5 as numbers", sg_cart(), "chalcopyrite/0=30,copper/0=4,divingknife/0=3,plastic/0=6,steel/0=2,steel/1=2,wire/0=20")
     eq("SG5 nothing sold", #W.sales, 0)
     eq("SG5 the rows show it", sl_row_text(view, "steel"):match("^(%d+)") .. "/" .. sl_row_text(view, "divingknife"):match(
         "^(%d+)") .. "/" .. sl_row_text(view, "wire"):match("^(%d+)") .. "/" .. sl_row_text(view, "chalcopyrite"):match(
         "^(%d+)"), "4/3/20/30")
     eq("SG5 a name's tooltip", sg_name_tip(view, "steel"), "Used in 3 recipes; suggested keep 8. 12 aboard.")
-    eq("SG5 fulgurium's", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 64. 70 aboard.")
+    eq("SG5 plastic's", sg_name_tip(view, "plastic"), "Used in 40 recipes; suggested keep 64. 70 aboard.")
     eq("SG5 none on a Material no recipe uses", sg_name_tip(view, "chalcopyrite"), "")
     eq("SG5 none on a type that is not a Material", sg_name_tip(view, "wire"), "")
     eq("SG5 none on the knife", sg_name_tip(view, "divingknife"), "")
@@ -16665,22 +16691,22 @@ run_test("SG5 Suggest: the rows with a keep level (Material types with N >= 1) b
     end
     eq("SG5 Less: the footer shows the new cart", sl_footer(view):match("^Cart: (%d+) items"), tostring(in_cart))
     eq("SG5 Less: the changed rows show it", sl_row_text(view, "copper"):match("^(%d+)") .. "/"
-        .. sl_row_text(view, "fulgurium"):match("^(%d+)") .. "/" .. sl_row_text(view, "steel"):match("^(%d+)"),
-        per.copper .. "/" .. per.fulgurium .. "/" .. per.steel)
+        .. sl_row_text(view, "plastic"):match("^(%d+)") .. "/" .. sl_row_text(view, "steel"):match("^(%d+)"),
+        per.copper .. "/" .. per.plastic .. "/" .. per.steel)
     tablet.clock = os.clock
     sl_settle(env, view)
-    eq("SG5 Less: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 4, copper = 8, fulgurium = 32, }), hand))
+    eq("SG5 Less: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 4, copper = 8, plastic = 32, }), hand))
     env.settings.SellSuggestKeep.Value = "More"
     qm_frame(env)
     sg_show_all(view)
     view.sell.suggest.OnClicked()
     sl_settle(env, view)
-    eq("SG5 More: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 16, copper = 32, fulgurium = 128, }), hand))
+    eq("SG5 More: the cart", sg_cart(), sg_plus(sg_expected(SG_COPIES, { steel = 16, copper = 32, plastic = 128, }), hand))
     eq("SG5 More: nothing over the levels, so those rows 0; the rest as picked", sg_cart(), hand)
-    -- Narrowed to the cart's types (SV1), fulgurium's row is not shown: the whole list first.
+    -- Narrowed to the cart's types (SV1), plastic's row is not shown: the whole list first.
     sg_show_all(view)
     sl_settle(env, view)
-    eq("SG5 More: the tooltip", sg_name_tip(view, "fulgurium"), "Used in 40 recipes; suggested keep 128. 70 aboard.")
+    eq("SG5 More: the tooltip", sg_name_tip(view, "plastic"), "Used in 40 recipes; suggested keep 128. 70 aboard.")
     -- A cut name keeps its whole text in the tooltip, the suggestion's under it; with the switch off, the name alone.
     env.settings.SellSuggestKeep.Value = "Normal"
     sg_show_all(view)
@@ -16748,7 +16774,7 @@ run_test("SG9 the keep setting missing, its lookup throwing, its value unreadabl
         for _ = 1, 5 do qm_frame(env) end
         return env
     end
-    local normal = sg_expected(SG_COPIES, { steel = 8, copper = 16, fulgurium = 64, })
+    local normal = sg_expected(SG_COPIES, { steel = 8, copper = 16, plastic = 64, })
     local cases = {
         { "missing", function(env) env.settings.SellSuggestKeep = nil end,
             "setting SellSuggestKeep not found; Suggest keeps the Normal levels.", },
@@ -16877,7 +16903,7 @@ run_test("SG11 Suggest counts every copy aboard (the Sell list's copies now, plu
         if not line:find("^titanium/") then others[#others + 1] = line end
     end
     eq("SG11 the other materials as SG5's (sellable equals aboard)", table.concat(others, ","),
-        sg_expected(SG_COPIES, { steel = 8, copper = 16, fulgurium = 64, }))
+        sg_expected(SG_COPIES, { steel = 8, copper = 16, plastic = 64, }))
     eq("SG11 the tooltip says how many are aboard", sg_name_tip(view, "titanium"),
         "Used in 20 recipes; suggested keep 32. 50 aboard.")
     eq("SG11 nothing sold", #W.sales, 0)
@@ -18402,8 +18428,8 @@ local function sv_suggest(env, view)
     sl_settle(env, view)
 end
 
-local SV_ALL = "chalcopyrite,copper,divingknife,fulgurium,steel,alloy,wire" -- by name; the alloy's is the long one
-local SV_VIEW = "copper,divingknife,fulgurium,steel"
+local SV_ALL = "chalcopyrite,copper,divingknife,plastic,steel,alloy,wire" -- by name; the alloy's is the long one
+local SV_VIEW = "copper,divingknife,plastic,steel"
 
 run_test("SV1a Suggest shows only the item types in the cart (the suggested ones and one put in by hand), each with every "
     .. "line and its picker; a row lowered to 0 stays; the footer covers the cart; Show all brings the whole list back "
@@ -18459,13 +18485,13 @@ run_test("SV1b narrowed: a search looks through the whole list; a type added fro
     sl_row_click(view, "wire", "qm_sell_row_more")
     view.search.Text = ""
     sl_settle(env, view)
-    eq("SV1b cleared: the view with the wire", sv_heads(view), "copper,divingknife,fulgurium,steel,wire")
+    eq("SV1b cleared: the view with the wire", sv_heads(view), "copper,divingknife,plastic,steel,wire")
     qm_click_cat(env, view, "Material")
     sl_settle(env, view)
-    eq("SV1b Material within the view (not the ore or the alloy)", sv_heads(view), "copper,fulgurium,steel")
+    eq("SV1b Material within the view (not the ore or the alloy)", sv_heads(view), "copper,plastic,steel")
     qm_click_cat(env, view, "Material")
     sl_settle(env, view)
-    eq("SV1b the category off: the view", sv_heads(view), "copper,divingknife,fulgurium,steel,wire")
+    eq("SV1b the category off: the view", sv_heads(view), "copper,divingknife,plastic,steel,wire")
 end)
 
 run_test("SV1f Suggest with a search or a category on shows everything it picked, from the top; the category buttons count "
@@ -18616,13 +18642,13 @@ run_test("SV1e two held tablets, both windows on Sell: Suggest on one narrows th
     sl_settle(env, a)
     for _ = 1, 10 do qm_frame(env) end
     eq("SV1e the clicked window narrowed", tostring(sv_narrowed(a)) .. "|" .. sv_heads(a),
-        "true|copper,fulgurium,steel")
+        "true|copper,plastic,steel")
     eq("SV1e the other window's whole list", tostring(sv_narrowed(b)) .. "|" .. sv_heads(b), "false|" .. SV_ALL)
     -- The cart is shared: what the other window puts in it shows here at once, as this window's Sell sells it too.
     sl_row_click(b, "wire", "qm_sell_row_more")
     sl_settle(env, a)
     eq("SV1e a type added from the other window shows", tostring(sv_narrowed(a)) .. "|" .. sv_heads(a),
-        "true|copper,fulgurium,steel,wire")
+        "true|copper,plastic,steel,wire")
 end)
 
 run_test("SV1g a quick sale in the narrowed view keeps it", function()

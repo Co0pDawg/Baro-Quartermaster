@@ -3,11 +3,13 @@
 -- category that the game's fabrication recipes use, N, the recipes that use it (by its identifier or by a tag it has,
 -- each recipe counted once per type), sets the level: N >= 40 keeps 64, 20 to 39 keeps 32, 9 to 19 keeps 16, 1 to 8
 -- keeps 8; a type no recipe uses has none, and neither has a source: a type meant to be broken down for what it gives
--- (an ore, a plant, a gland; count_material), which counts as used by none. The SellSuggestKeep setting scales it
--- (Less: half, More: double, rounded up). The recipes are read once per load, a frame at a time, by whichever tab asks
--- first (step); the scan's state is this file's, so it works with either tab alone. Loaded by each tab with dofile; the
--- first load of a mod load is kept on the Quartermaster table (Quartermaster.materials) and every later dofile gives
--- that one, so both tabs share one scan (init.lua builds the table afresh on each load). Client-side only.
+-- (an ore, a plant, a gland; count_material), which counts as used by none. An alien material (the Alien category too:
+-- physicorium, dementonite) is not counted at all: there are few enough to keep track of by hand. The SellSuggestKeep
+-- setting scales the level (Less: half, More: double, rounded up). The recipes are read once per load, a frame at a
+-- time, by whichever tab asks first (step); the scan's state is this file's, so it works with either tab alone. Loaded
+-- by each tab with dofile; the first load of a mod load is kept on the Quartermaster table (Quartermaster.materials)
+-- and every later dofile gives that one, so both tabs share one scan (init.lua builds the table afresh on each load).
+-- Client-side only.
 -- luacheck: globals Quartermaster
 -- luacheck: read globals LuaUserData ItemPrefab ConfigService SettingBase SettingList
 
@@ -48,7 +50,7 @@ local win = nil -- the window (tablet.lua's module), set by install
 -- The scan in progress (M.new_recipe_scan), its state ("idle" until a tab first steps it, "working", "done",
 -- "failed"), and once done N per Material type ({ [lower-case pid] = N }) and each one's ItemPrefab.
 local scan, state, counts, prefabs = nil, "idle", nil, nil
-local material_flag = nil -- the Material category's flag (manifest.CATEGORIES)
+local material_flag, alien_flag = nil, nil -- the Material and Alien categories' flags (manifest.CATEGORIES)
 local keep_setting, keep_looked = nil, false -- the keep setting, when found; whether it was looked up
 
 -- Levels -----------------------------------------------------------------------------------------------------------
@@ -73,7 +75,7 @@ local function lower_id(id)
     return string.lower(tostring(id))
 end
 
--- A new scan of the game's recipes. is_material(prefab): whether the type has the Material category. Reaches every
+-- A new scan of the game's recipes. is_material(prefab): whether the type is one to count (M.is_material). Reaches every
 -- item type through ItemPrefab.Prefabs (the LuaCs ItemPrefab static, DefaultLib/LibShared.lua:82; a PrefabCollection
 -- LuaCs registers, DefaultLuaRegistrar.cs:196): its GetEnumerator (PrefabCollection.cs:547) returns an enumerator of
 -- no registered type, which MoonSharp hands over as a callable iterator (ClrToScriptConversions.EnumerationToDynValue,
@@ -91,8 +93,8 @@ function M.new_recipe_scan(is_material)
         by_tag = {}, -- lower-case tag -> { recipe numbers }
         materials = {}, -- { { pid (lower case), tags = { lower-case tags }, prefab, raw (read_prefab) } }
         mi = 1,
-        counts = {}, -- lower-case identifier -> N (0 for a source), for every Material type
-        prefab_of = {}, -- lower-case identifier -> ItemPrefab, for every Material type
+        counts = {}, -- lower-case identifier -> N (0 for a source), for every type counted
+        prefab_of = {}, -- lower-case identifier -> ItemPrefab, for every type counted
         prefabs = 0, -- item types read
         done = false,
     }
@@ -211,10 +213,11 @@ function M.recipe_scan_step(s, deadline)
     return true
 end
 
--- Whether an item type has the Material category (manifest.category_set; one that cannot be read has not).
+-- Whether Suggest handles an item type: it has the Material category and not the Alien one (manifest.category_set; one
+-- that cannot be read is not handled). The game's alien materials have both.
 function M.is_material(prefab)
     local ok, set = pcall(win.manifest.category_set, prefab.Category)
-    return ok and set[material_flag] == true
+    return ok and set[material_flag] == true and not set[alien_flag]
 end
 
 -- One frame of the recipe scan (M.recipe_scan_step, M.SCAN_BUDGET of M.clock), started on the first call; nothing
@@ -306,12 +309,13 @@ function M.scale()
 end
 
 -- window: the window's module (tablet.lua), loaded and installed. Called by each tab's install; the first call of a
--- load finds the Material category and the keep setting (said once when missing). The scan is never reset here.
+-- load finds the two categories and the keep setting (said once when missing). The scan is never reset here.
 function M.install(window)
     win = window
     if material_flag == nil then
         for _, c in ipairs(window.manifest.CATEGORIES) do
             if c.name == "Material" then material_flag = c.flag end
+            if c.name == "Alien" then alien_flag = c.flag end
         end
     end
     if not keep_looked then
