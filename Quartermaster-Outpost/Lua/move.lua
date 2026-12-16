@@ -20,7 +20,7 @@
 -- and item.Submarine follows the container, ItemContainer.cs:1938). A destination is checked again before each put (a
 -- bot may have carried a crate off), and a container that is itself to move never takes an item, since what it holds
 -- goes with it; such containers move last, after the items picked from them. What finds no room stays where it is; so
--- does an item whose move raises an error (logged once). The work
+-- does an item whose move raises an error (logged once; one whose mark does has moved, and counts as moved). The work
 -- runs over frames within BUDGET seconds a frame, one item at least. Marks: an item moved with mark gets
 -- Quartermaster's sell mark (sell_tab.MARK_TAG, Item.AddTag(string), Item.cs:5266), any other has it removed
 -- (Item.RemoveTag(Identifier), Item.cs:5279). Never in multiplayer.
@@ -174,7 +174,7 @@ function M.begin(plan)
     job = {
         plan = plan, items = items, planned = planned, cache = cache,
         stage = "dests", sides = {}, next_side = 1, list = nil,
-        dests = { outpost = {}, sub = {}, }, ranked = {}, full = {}, i = 1, ranking = nil,
+        dests = { outpost = {}, sub = {}, }, ranked = {}, full = {}, dropped = {}, i = 1, ranking = nil,
         taken = 0, sent = 0, no_room = 0, stopped = nil, window = win, addon = QO, quartermaster = qm,
     }
     if need.sub then job.sides[#job.sides + 1] = "sub" end
@@ -271,18 +271,19 @@ local function put_at(inv, item, i)
 end
 
 -- Whether a destination can still take items: there, on the side to, still plain storage, and neither it nor a container
--- around it is one this transfer moves.
+-- around it is one this transfer moves. One that cannot is left out for the rest of the transfer.
 local function still_dest(j, dest, to)
+    if j.dropped[dest.id] then return false end
     local item = dest.item
-    if item.Removed == true or not on_side(item, to, j.plan.outpost) or not storage_chain(j.cache, item) then
-        return false
-    end
-    local c = item
+    local ok = not j.planned[dest.id] and item.Removed ~= true and on_side(item, to, j.plan.outpost)
+        and storage_chain(j.cache, item)
+    local c = ok and item.Container or nil
     while c ~= nil do
-        if j.planned[c.ID] then return false end
+        if j.planned[c.ID] then ok = false end
         c = c.Container
     end
-    return true
+    if not ok then j.dropped[dest.id] = true end
+    return ok
 end
 
 -- Puts an item into a destination: its stacks of the type and quality first, then empty slots. Returns whether it went.
@@ -338,8 +339,9 @@ local function move_one(j, m, deadline)
         local fk = r.dest.id .. "|" .. full_key
         if not j.full[fk] and still_dest(j, r.dest, to) then
             if put_into(r.dest, item, m.pid, m.q) then
-                set_mark(item, m.mark == true)
+                -- Counted before its mark, so that a mark that raises does not count the moved item as left behind.
                 if to == "sub" then j.taken = j.taken + 1 else j.sent = j.sent + 1 end
+                win.try("Outpost.mark", function() set_mark(item, m.mark == true) end)
                 return true
             end
             j.full[fk] = true

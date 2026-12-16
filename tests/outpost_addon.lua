@@ -1398,6 +1398,17 @@ return function(h)
         check("OA12 the pill is not in it, nor in the crate inside", pill.Container ~= crate and pill.Container ~= inner)
         eq("OA12 the pill is aboard", pill.Submarine, W.main)
 
+        -- A crate to be sent is looked at once, not again for each item taken.
+        W = station()
+        crate = ox_cab(W, W.main, { name = "metalcrate", tags = "crate", slots = 20, hull = W.hold, })
+        local plan = { ox_item_plan(crate, "sub"), }
+        for _ = 1, 5 do
+            plan[#plan + 1] = ox_item_plan(ox_add(W, W.pill, W.outpost, { into = W.out_cab, }), "outpost")
+        end
+        done = ox_move(W, plan)
+        eq("OA12 five taken, the crate sent", done.taken .. "/" .. done.sent, "5/1")
+        eq("OA12 the crate left out for the transfer", done.dropped[crate.ID], true)
+
         -- The other way: a crate taken, a pill sent.
         W = station()
         crate = ox_cab(W, W.outpost, { name = "metalcrate", tags = "crate", slots = 20, })
@@ -1463,6 +1474,17 @@ return function(h)
         eq("OA13 the other two moved", done.taken .. "/" .. done.no_room, "2/1")
         eq("OA13 the failed one stays", tanks[1].Container, W.out_cab)
         eq("OA13 logged", #logs_with(W.env, "put failed"), 1)
+
+        -- The mark raises once the item is aboard: it counts as taken, and the next one still moves.
+        W = ox_station()
+        local two = {}
+        for i = 1, 2 do two[i] = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
+        two[1].AddTag = function() error("mark failed") end
+        done = ox_move(W, { ox_item_plan(two[1], "outpost", true), ox_item_plan(two[2], "outpost", true), })
+        eq("OA13 a failed mark: both taken", done.taken .. "/" .. done.no_room, "2/0")
+        check("OA13 a failed mark: both aboard, the second marked", two[1].Submarine == W.main
+            and two[2].Submarine == W.main and marked(two[2]))
+        eq("OA13 a failed mark: logged", #logs_with(W.env, "mark failed"), 1)
 
         -- One slot with room for full copies only (a stack holds full or part-used ones, never both).
         W = ox_station()

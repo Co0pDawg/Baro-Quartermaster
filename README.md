@@ -61,6 +61,8 @@ A separate package in this repo (`Quartermaster-Outpost`, version 0.1.0) for the
 
 The sub keeps when sending: food 2 per crew member, 4 spare fuel rods (rods in a reactor don't count), 12 turret ammo (4 of each type), 120 hand ammo (24 of each), one gun per crew member plus 2 (only normal-quality guns are sent), each material's keep level, 4 of each other raw plant, no ores; medicine, tanks, small goods and creature products are never sent.
 
+A container picked by hand (a crate, a toolbox) moves with what is in it and counts as one item.
+
 ## Testing status
 
 - The Lua logic has offline tests run under MoonSharp, the Lua engine LuaCs uses.
