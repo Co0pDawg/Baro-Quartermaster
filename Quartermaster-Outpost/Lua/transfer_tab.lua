@@ -238,6 +238,7 @@ local function add_record(r, from, pass, rec)
         r.other[from][key] = (r.other[from][key] or 0) + 1
     end
     if not move.movable(r.cache, item) then return end
+    local clean = rec.condition == nil and not move.holds_items(item) -- read before the line counts the copy: it can raise
     local line = r.lines[from][key]
     if line == nil then
         line = { key = key, pid = pid, q = q, name = rec.name, lower_name = string.lower(rec.name or ""), icon = rec.icon,
@@ -246,7 +247,7 @@ local function add_record(r, from, pass, rec)
         r.lines[from][key] = line
     end
     line.count = line.count + 1
-    if rec.condition == nil and not move.holds_items(item) then
+    if clean then
         line.full[#line.full + 1] = item
         if type(q) == "number" then side.full[q] = (side.full[q] or 0) + 1 end
     else

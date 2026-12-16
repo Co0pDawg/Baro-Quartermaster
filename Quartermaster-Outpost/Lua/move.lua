@@ -159,12 +159,17 @@ local function on_side(item, side, outpost)
     return sub ~= nil and sub.IsEntityFoundOnThisSub(item, true) == true
 end
 
--- Whether an item holds anything (Item.ContainedItems, Item.cs:1641: every inventory's items), read only when it has an
--- inventory.
+-- Whether an item holds anything the player can see in it (Item.ContainedItems, Item.cs:1641: every inventory's items),
+-- read only when it has an inventory. What is in an inventory that never shows (ItemContainer.DrawInventory false) does
+-- not count: a magazine, a fuel rod or a canister shell holds its own round there from the start.
 function M.holds_items(item)
     if item.OwnInventory == nil then return false end
     for x in iter_clr(item.ContainedItems) do
-        if x ~= nil then return true end
+        if x ~= nil then
+            local inv = x.ParentInventory
+            local comp = inv ~= nil and inv.Container or nil
+            if comp == nil or comp.DrawInventory ~= false then return true end
+        end
     end
     return false
 end

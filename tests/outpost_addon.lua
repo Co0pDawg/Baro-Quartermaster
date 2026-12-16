@@ -2380,13 +2380,15 @@ return function(h)
         local rules = QuartermasterOutpost.needs
         local real_suggest = rules.suggest
         rules.suggest = function()
-            return { take = { oxygentank = { [0] = { to_sell = 5, }, }, },
+            return { take = { oxygentank = { [0] = { for_you = 1, to_sell = 5, }, }, },
                 send = { oxygentank = { [0] = { n = 5, reason = "food", }, }, }, rows = {}, }
         end
         qm_find(view.root, "qm_xfer_suggest").OnClicked()
         rules.suggest = real_suggest
         eq("OA24 Suggest's fill cut to the clean full copies", ox_tab().get_state().cart.take["oxygentank|0"] .. "/"
             .. ox_tab().get_state().cart.send["oxygentank|0"], "2/2")
+        local split = ox_tab().get_state().split.take["oxygentank|0"]
+        eq("OA24 Suggest's fill: the shares within it", split.for_you .. "/" .. split.to_sell, "0/2")
 
         -- Checked again before the put: a suggested tank worn, a suggested revolver loaded, after the box opened.
         W = ox_station()
@@ -2408,6 +2410,56 @@ return function(h)
         ox_yes(W, box)
         eq("OA24 loaded after the box opened: changed or gone", tostring(planned.Submarine == W.outpost) .. "/"
             .. last_message(W), "true/Taken: 0, sent: 0, no room: 0. Changed or gone: 1.")
+        -- The Send side's suggested copies are checked again too.
+        W = ox_station()
+        guns(W)
+        for _ = 1, 10 do ox_add(W, W.P.revolver, W.main, { into = W.sub_cab, }) end
+        view, sv = ox_open(W)
+        box = ox_suggest_box(W, view, sv)
+        planned = ox_tab().get_state().result.by_key.send["revolver|0"].full[1]
+        load(W, planned, W.main)
+        ox_yes(W, box)
+        eq("OA24 send, loaded after the box opened: changed or gone", tostring(planned.Submarine == W.main) .. "/"
+            .. last_message(W), "true/Taken: 0, sent: 5, no room: 0. Changed or gone: 1.")
+
+        -- A magazine's own round is in an inventory that never shows (weapons.xml: smgmagazine, drawinventory="false"):
+        -- it is a clean copy, so the outpost's surplus above its 60 is suggested and moves.
+        W = ox_station()
+        ox_type(W, "smgmagazine", "SMG Magazine", QM_CAT.Weapon, { tags = "smallitem,smgammo,handheldammo", stack = 12, })
+        ox_type(W, "smground", "SMG Round", QM_CAT.Weapon, { tags = "smground", })
+        for _ = 1, 70 do
+            local mag = ox_add(W, W.P.smgmagazine, W.outpost, { hull = W.store, })
+            ox_inventory(W, mag, 1, { draw = false, })
+            ox_add(W, W.P.smground, W.outpost, { into = mag, })
+        end
+        view, sv = ox_open(W)
+        local mags = ox_tab().get_state().result.by_key.take["smgmagazine|0"]
+        eq("OA24 magazines: clean with their hidden round", #mags.full .. "/" .. #mags.partial, "70/0")
+        box = ox_suggest_box(W, view, sv)
+        eq("OA24 magazines: the surplus suggested", ox_tab().get_state().cart.take["smgmagazine|0"], 10)
+        ox_yes(W, box)
+        eq("OA24 magazines: taken", last_message(W), "Taken: 10, sent: 0, no room: 0.")
+
+        -- A copy whose contents cannot be read is skipped and not counted on its line.
+        W = ox_station()
+        guns(W)
+        for i = 1, 3 do
+            local gun = ox_add(W, W.P.revolver, W.outpost, { into = W.out_cab, })
+            if i == 2 then
+                ox_inventory(W, gun, 1)
+                local meta = getmetatable(gun)
+                local real_index = meta.__index
+                meta.__index = function(g, key)
+                    if key == "ContainedItems" then error("simulated contents failure", 0) end
+                    if type(real_index) == "function" then return real_index(g, key) end
+                    return real_index ~= nil and real_index[key] or nil
+                end
+            end
+        end
+        ox_open(W)
+        line = ox_tab().get_state().result.by_key.take["revolver|0"]
+        eq("OA24 contents not read: the line counts the other two", line.count .. "/" .. #line.full .. "/"
+            .. ox_tab().get_state().result.skipped, "2/2/1")
     end)
 
     run_test("OA25 an item attached since the read (Quartermaster no longer lists it) stays and is changed or gone",
