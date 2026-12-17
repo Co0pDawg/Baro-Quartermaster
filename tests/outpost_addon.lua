@@ -3157,13 +3157,15 @@ return function(h)
 
     -- One tick with key name hit: the hotbar (CharacterInventory.UpdateSlotInput with its Before patches), then the
     -- think hook, as the game orders them. Returns whether the hotbar ran.
-    local function mg_press(W, name)
+    -- clicks: run between the two, where the game's GUI handles a click (GameMain.cs:809-827).
+    local function mg_press(W, name, clicks)
         W.hit[name] = true
         W.env.advance(W.env.now + 1 / 60)
         local ran = false
         W.env.call_patched("Barotrauma.CharacterInventory", "UpdateSlotInput", W.captain.Inventory, {}, function()
             ran = true
         end)
+        if clicks ~= nil then clicks() end
         qm_frame(W.env)
         W.hit[name] = nil
         return ran
@@ -3517,7 +3519,16 @@ return function(h)
         sv.cmd.manage.button.OnClicked()
         eq("MG6 the game's screen gone: said, the window stays", mg_log() .. " " .. W.managed .. " "
             .. tostring(view.closed == true), "MANAGE OUTPOST: not available now. 0 false")
+        -- It cannot be asked: the failure is said, not a reason.
         W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        mg_frames(W, 130)
+        W.answers.ui = "raise"
+        sv.cmd.manage.button.OnClicked()
+        eq("MG6 the game's screen cannot be asked", mg_log() .. " " .. W.managed .. " "
+            .. #logs_with(W.env, "simulated management screen failure"), "Opening outpost management failed (F3). 0 1")
+        W = mg_world()
+        W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        sv = select(2, mg_open(W))
         W.answers.manage = "raise"
         mg_frames(W, 130)
         sv.cmd.manage.button.OnClicked()
@@ -3540,7 +3551,8 @@ return function(h)
         -- Again in the same moment, the item still to be spawned: none.
         W.calls = {}
         sv.cmd.device.button.OnClicked()
-        eq("MG6 twice in one moment: one", #W.spawned .. " " .. mg_log(), "1 One was issued just now: none issued.")
+        eq("MG6 twice in one moment: one", #W.spawned .. " " .. mg_log(), "1 One was asked for just now: no second one "
+            .. "issued.")
         W.captain._items[#W.captain._items + 1] = { Prefab = { Identifier = "devicecatalog", }, }
         W.env.advance(W.env.now + mg_tab().ISSUE_SECONDS + 0.01)
         W.calls = {}
@@ -3666,6 +3678,23 @@ return function(h)
         eq("MG7 another tab: the hotbar", press("D5"), "hotbar")
         qm_find(view.root, "qm_tab:manager").OnClicked()
         mg_frames(W, 2)
+        -- A click in the same tick, after the hotbar's turn, that leaves the tab or gives the keys away: no command.
+        local n, spawned_before = mg_log_count(), #W.spawned
+        mg_press(W, "D5", function() GUI.KeyboardDispatcher.Subscriber = view.search end)
+        eq("MG7 the search box clicked with the press: no command", (mg_log_count() - n) .. " " .. (#W.spawned
+            - spawned_before), "0 0")
+        GUI.KeyboardDispatcher.Subscriber = nil
+        mg_frames(W, 2)
+        mg_press(W, "D5", qm_find(view.root, "qm_tab:manifest").OnClicked)
+        eq("MG7 another tab clicked with the press: no command", (mg_log_count() - n) .. " " .. (#W.spawned
+            - spawned_before), "0 0")
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 2)
+        -- Y with the click that opens the question does not answer it.
+        mg_press(W, "Y", sv.cmd.expedition.button.OnClicked)
+        eq("MG7 Y with the click that asks: still asking", tostring(mg_tab().get_state().question ~= nil) .. " "
+            .. W.expeditions, "true 0")
+        eq("MG7 then N answers", press("N") .. " " .. mg_log(), "tab Expedition not sent.")
         -- The question: numbers kept from the hotbar and doing nothing; Y and N answer.
         mg_click(W, sv, "expedition")
         mg_frames(W, 1)

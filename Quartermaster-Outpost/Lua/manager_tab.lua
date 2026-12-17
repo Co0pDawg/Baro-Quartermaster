@@ -9,22 +9,25 @@
 -- tab in the same window. Single player only, but for 3. Search and the category buttons do not filter this tab.
 --
 -- Picking: a click on a command line, or its number (number row or numpad, 1 to 6) while a window shows this tab and
--- nothing else wants the keys (no text box typing, no menu that blocks input, no command menu, no conversation, no other
--- message box covering the screen). Order inside one game tick: PlayerInput, the hotbar (CharacterInventory.
+-- nothing else wants the keys (no text box typing, no menu that blocks input, no command menu, no conversation, no
+-- other message box covering the screen). Order inside one game tick: PlayerInput, the hotbar (CharacterInventory.
 -- UpdateSlotInput), then the think hook. So the window's think publishes for ARM_SECONDS that the keys are this tab's;
--- the next tick a Before patch on UpdateSlotInput skips the hotbar (PreventExecution) only when one of those number keys
--- (Y and N too while the question is open: a slot may be bound to them) is hit and nothing else took the keys since,
--- and the tab's tick acts on that press: one press never does both and is never lost. What the patch acts on expires by
--- itself once the tab stops refreshing it (closed, put away, broken, round over, think not running). The expedition asks
--- first, in place of the prompt (Y or N, or a click; Escape, leaving the tab, closing the window, undocking, round end
--- and the setting going off are No); Yes checks everything again.
+-- the next tick a Before patch on UpdateSlotInput skips the hotbar (PreventExecution) only when one of those number
+-- keys (Y and N too while the question is open: a slot may be bound to them) is hit and nothing else took the keys
+-- since, and the tab's tick acts on that press: one press never does both. A press is dropped only in the one tick that
+-- also hides the tab or gives the keys to something else (a click landing with it), and with another slot's key pressed
+-- in the very same tick, which the skipped hotbar does not see either. What the patch acts on expires by itself once
+-- the tab stops refreshing it (closed, put away, broken, round over, think not running). The expedition asks first, in
+-- place of the prompt (Y or N, or a click; Escape, leaving the tab, closing the window, undocking, round end and the
+-- setting going off are No); Yes checks everything again.
 --
 -- The commands are read from an event instance of the tab's own, built the first time the tab is shown in a round
--- (manager.build); one of another shape is dimmed "not available", said once. The status is read while the tab is shown,
--- at most every STATUS_INTERVAL seconds and right after a command, the resources synced with the outpost's items first
--- each time the tab is shown (as the Trade tab does); a value that cannot be read shows "?", said once. The log is shared
--- by every window and kept until round end. Nothing of the DLC is touched until the tab is shown. Every button checks it is still
--- live (the same Lua state, the tab not broken). Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
+-- (manager.build); one of another shape is dimmed "not available", said once. The status is read while the tab is
+-- shown, at most every STATUS_INTERVAL seconds and right after a command, the resources synced with the outpost's items
+-- first each time the tab is shown (as the Trade tab does); a value that cannot be read shows "?", said once. The log
+-- is shared by every window and kept until round end. Nothing of the DLC is touched until the tab is shown. Every
+-- button checks it is still live (the same Lua state, the tab not broken). Loaded by Lua/Autorun/init.lua via dofile.
+-- Client-side only.
 -- luacheck: read globals Quartermaster QuartermasterOutpost GUI Vector2 Point Color LuaUserData ConfigService
 -- luacheck: read globals SettingBase Game Hook PlayerInput Keys
 
@@ -80,7 +83,7 @@ local said_unread = {}
 local tech_name = nil
 -- The log ({ { text, warn } }, oldest first).
 local log = {}
--- The open question ({ view }), nil when none.
+-- The open question ({ view, shown: drawn at least once, so a key can answer it }), nil when none.
 local question = nil
 local issued_at = {} -- catalog command -> when it last issued one, or raised doing so (give)
 -- The keys: until when they are this tab's (nil: not), the view that took them, the frame they were last checked in
@@ -180,7 +183,7 @@ local function get_texts()
             given = text("qmmanager.given",
                 "Issued [item] to [name] (at their feet if the inventory is full)."),
             carrying = text("qmmanager.carrying", "[name] already carries [item]: none issued."),
-            just_issued = text("qmmanager.justissued", "One was issued just now: none issued."),
+            just_issued = text("qmmanager.justissued", "One was asked for just now: no second one issued."),
             give_failed = text("qmmanager.givefailed",
                 "Issuing [item] failed (F3). It may have been issued: check the inventory and the floor."),
             no_character = text("qmmanager.nocharacter", "No character to issue it to."),
@@ -456,7 +459,8 @@ end
 function RUN.manage(view)
     local texts = get_texts()
     local ok_can, can = pcall(rules.can_manage)
-    if not ok_can or can ~= true then return say_dimmed("manage", texts.not_now) end
+    if not ok_can then return failed("manage", can, texts.manage_failed) end
+    if can ~= true then return say_dimmed("manage", texts.not_now) end
     win.close_view(view)
     local ok, err = pcall(rules.manage, command("manage"))
     if ok then add_log(texts.managed) else failed("manage", err, texts.manage_failed) end
@@ -599,9 +603,11 @@ local function is_hit(key)
 end
 
 -- A tick in which the keys were this tab's (published the tick before): a number picks its command, or, while the
--- question is open, does nothing (the hotbar did not get it either); Y and N answer it.
+-- question is open, does nothing (the hotbar did not get it either); Y and N answer it once it has been drawn (not a key
+-- that lands with the click that opened it).
 local function take_keys(view)
     if question ~= nil then
+        if not question.shown then return end
         if is_hit(keys.yes) then
             answer_yes()
         elseif is_hit(keys.no) then
@@ -867,6 +873,7 @@ local function render(view, sv)
             resource = string.upper(name), }), "GREEN")
         show(sv.yes, texts.yes, "GREEN")
         show(sv.no, texts.no, "GREEN")
+        question.shown = true
     else
         local on = math.floor(now / M.BLINK_SECONDS) % 2 == 0
         show(sv.prompt, on and "> _" or ">", "GREEN")
@@ -942,16 +949,18 @@ function M.render(view, sv)
 end
 
 -- Every frame: the question is No once no window is shown, or the tab can no longer be used or was left. Then a key
--- press the hotbar patch kept for this tab, or one in a tick the keys are this tab's and still nothing else wants them,
--- is acted on; then the keys are no longer this tab's until a window showing it finds them free again (render).
+-- press the hotbar patch kept for this tab, or one in a tick the keys are this tab's, is acted on if its window still
+-- shows the tab and still nothing else wants the keys (asked afresh: the GUI's clicks ran since the hotbar); then the
+-- keys are no longer this tab's until a window showing it finds them free again (render).
 function M.tick(any_open)
     local now = get_time()
     if question ~= nil and (not any_open or not frame_ok or question.view.tab ~= M.id) then answer_no() end
-    local ours = any_open and (hotbar_took or (keys_ours(now) and are_keys_free(now)))
     local view = armed_view
+    keys_at = nil
+    local ours = any_open and view ~= nil and view.tab == M.id and (hotbar_took or keys_ours(now)) and are_keys_free(now)
     hotbar_took = false
     armed_until, armed_view = nil, nil
-    if ours and view ~= nil then take_keys(view) end
+    if ours then take_keys(view) end
 end
 
 function M.on_open()

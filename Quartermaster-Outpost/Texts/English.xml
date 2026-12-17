@@ -147,7 +147,7 @@
   <qmmanager.decorationitem>a decoration catalog</qmmanager.decorationitem>
   <qmmanager.given>Issued [item] to [name] (at their feet if the inventory is full).</qmmanager.given>
   <qmmanager.carrying>[name] already carries [item]: none issued.</qmmanager.carrying>
-  <qmmanager.justissued>One was issued just now: none issued.</qmmanager.justissued>
+  <qmmanager.justissued>One was asked for just now: no second one issued.</qmmanager.justissued>
   <qmmanager.givefailed>Issuing [item] failed (F3). It may have been issued: check the inventory and the floor.</qmmanager.givefailed>
   <qmmanager.nocharacter>No character to issue it to.</qmmanager.nocharacter>
   <qmmanager.readfailed>The outpost manager's services could not be read (F3).</qmmanager.readfailed>
