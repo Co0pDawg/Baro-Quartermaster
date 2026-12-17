@@ -21489,12 +21489,15 @@ local function buy_tests()
             eq("BY18 Sell: said", bw_last_message(env2), "Quartermaster was reloaded; nothing was sold.")
         end)
 
-        run_test("BY19 a tab module may not take the id row (the window's own field)", function()
-            local env = new_env({ multiplayer = false, })
-            local stub = md_stub_tab(env, { id = "row", })
-            md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
-            eq("BY19 refused, said once", qm_count_logs(env, "qm_stub_tab disabled", "the tab id row is taken"), 1)
-        end)
+        for _, id in ipairs({ "row", "laid_px", }) do
+            run_test("BY19 a tab module may not take the id " .. id .. " (the window's own field)", function()
+                local env = new_env({ multiplayer = false, })
+                local stub = md_stub_tab(env, { id = id, })
+                md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
+                eq("BY19 refused, said once", qm_count_logs(env, "qm_stub_tab disabled", "the tab id " .. id .. " is taken"),
+                    1)
+            end)
+        end
 
         run_test("BY14b the read a unit of work a frame once past its budget: a store begun or one stock entry walked, an "
             .. "entry read, an item type's lines sorted; the item types sorted in a frame of their own, by name (lower "

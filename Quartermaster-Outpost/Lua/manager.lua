@@ -8,7 +8,7 @@
 -- SpawnAction into the triggerer_player's inventory; the decoration one under a CheckTechnologyAction's Success). It
 -- runs each as the manager's own step, never anything after it, and reads the outpost's status as the manager's status
 -- report does (OutpostStatusConversationAction.cs). Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
--- luacheck: read globals LuaUserData Game
+-- luacheck: read globals LuaUserData Game ItemPrefab
 
 local M = {}
 
@@ -30,7 +30,8 @@ M.TECH_CLASS = "HomeAndHarbor.CheckTechnologyAction"
 M.SPAWN_CLASS = "Barotrauma.SpawnAction"
 M.UI_CLASS = "HomeAndHarbor.OutpostManagementUI"
 M.TECH_PREFAB_CLASS = "HomeAndHarbor.TechnologyPrefab"
--- The binary actions whose protected succeeded is read (each on its own descriptor, as the Trade tab does).
+-- The binary actions whose protected succeeded is read (each on its own descriptor, as the Trade tab does). The walk
+-- needs the first; another that cannot be registered only leaves its own commands out.
 M.RESULT_TYPES = { "Barotrauma.BinaryOptionAction", M.CHECK_CLASS, M.UNLOCK_CLASS, M.TECH_CLASS, }
 -- The other types read (registered when not yet; one that cannot be leaves its command's shape unread: not available).
 M.ACTION_TYPES = { M.COLLECT_CLASS, M.MODIFY_CLASS, M.OPEN_CLASS, M.SPAWN_CLASS, }
@@ -156,12 +157,14 @@ local function catalog(entries)
         item_id = item_id or id
         first = first or { entry = entry, spawn = spawn, target = target, }
     end
+    -- An item the game does not know (DLC content changed): the action would only write a console error. When the game
+    -- cannot be asked, the command stays.
+    local ok, prefab = pcall(function() return ItemPrefab.GetItemPrefab(item_id) end)
+    if ok and prefab == nil then return nil, "the game has no item " .. item_id end
     return { spawn = first.spawn, target = first.target, item_id = item_id, entry = first.entry, }
 end
 
-function SHAPES.device(entries)
-    return catalog(entries)
-end
+SHAPES.device = catalog
 
 -- The decoration catalog only while the CheckTechnologyAction it is under passes (its Success).
 function SHAPES.decoration(entries)
@@ -186,7 +189,10 @@ end
 -- left_out = { { key, why } } } (a command whose option is missing or of another shape is left out); raises when the
 -- event cannot be built or the types the walk needs cannot be registered.
 function M.build()
-    trade.register_types(M.RESULT_TYPES)
+    trade.register_types({ M.RESULT_TYPES[1], })
+    for i = 2, #M.RESULT_TYPES do
+        pcall(trade.register_types, { M.RESULT_TYPES[i], })
+    end
     for _, name in ipairs(M.ACTION_TYPES) do
         pcall(function() LuaUserData.RegisterType(name) end)
     end
@@ -249,8 +255,8 @@ end
 -- every resource that is not Hidden, by its prefab's identifier and name, with its amount (amount_text), in the
 -- manager's own order, without the population again (the resource M.POPULATION_ID, Economy/Resources.xml:156); and, for
 -- the expedition, the amount of the check's resource and its name (expedition: the command, or nil). The resources are
--- synced with the outpost's items first when sync. A value that cannot be read is nil, why in unread[field]. Raises only
--- when there is no current location or outpost data.
+-- synced with the outpost's items first when sync. A value that cannot be read is nil, why in unread[field] (with no
+-- ResourceManager only unread.manager, for all it holds). Raises only when there is no current location or outpost data.
 function M.read_status(api, sync, expedition)
     local data, location = M.place(api)
     local st = { data = data, location = location, population = nil, taxes = nil, resources = nil, check_amount = nil,
@@ -268,11 +274,7 @@ function M.read_status(api, sync, expedition)
     read("manager", function() return data.ResourceManager end)
     local manager = st.manager
     st.manager = nil
-    if manager == nil then
-        st.unread.resources = st.unread.manager or "the outpost has no resources"
-        st.unread.check_amount = st.unread.resources
-        return st
-    end
+    if manager == nil then return st end
     if sync then
         read("synced", function()
             manager.SyncResourcesWithLoadedOutpostItems()

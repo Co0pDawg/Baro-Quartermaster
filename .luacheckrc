@@ -124,9 +124,10 @@ files["Quartermaster-Outpost/Lua/Autorun/init.lua"] = {
 -- both tables, and change the stub world's globals as run_tests.lua does.
 -- The Manager tab's tests (in the same file) also wrap LuaUserData's RegisterType, MakeFieldAccessible and
 -- MakeMethodAccessible, add the keys the tab reads to Keys and PlayerInput.KeyHit, and set the GUI fields it reads (the
--- message box types, the monospaced font, the keyboard's subscriber, an input-blocking menu).
+-- message box types, the monospaced font, the keyboard's subscriber, an input-blocking menu) and
+-- ItemPrefab.GetItemPrefab.
 local addon_test_writes = { "Quartermaster", "QuartermasterOutpost", "Game", "ConfigService", "Character", "Submarine",
-    "LuaUserData", "Keys", "PlayerInput", "GUI", }
+    "LuaUserData", "Keys", "PlayerInput", "GUI", "ItemPrefab", }
 local addon_test_reads = {}
 for _, name in ipairs(luacs_globals) do
     local written = false

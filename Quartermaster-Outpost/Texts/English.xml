@@ -151,6 +151,7 @@
   <qmmanager.givefailed>Issuing [item] failed (F3). It may have been issued: check the inventory and the floor.</qmmanager.givefailed>
   <qmmanager.nocharacter>No character to issue it to.</qmmanager.nocharacter>
   <qmmanager.readfailed>The outpost manager's services could not be read (F3).</qmmanager.readfailed>
+  <qmmanager.syncfailed>The outpost's items could not be counted (F3): the amounts may be old.</qmmanager.syncfailed>
   <qmmanager.valueunread>A value could not be read (F3): it shows ?.</qmmanager.valueunread>
   <qmmanager.keysoff>The number keys may not work (F3): click the commands instead.</qmmanager.keysoff>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayName>Outpost Manager tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayName>

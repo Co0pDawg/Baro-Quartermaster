@@ -223,7 +223,8 @@ Setup: single player, your own outpost with a Quartermaster Terminal attached th
 10. **Keys against the hotbar:** with the Manager tab shown and an item in hotbar slot 5, press **5** (number row, then numpad): the catalog command runs and the hotbar item is not selected. Click the Manifest tab and press **5**: the hotbar item is selected and no command runs. Close the window and press **5**: the hotbar works as usual.
 11. **Typing in the search box:** with the Manager tab shown, click the search box and type `15`: the text goes into the box, no command runs and the hotbar does not change; the tab's lines stay as they were (search and the categories do not filter this tab).
 12. **Multiplayer:** the status shows; commands 1, 2, 4, 5 and 6 are darker with `single player only`; **3** opens the Trade tab.
-13. **Console:** no `[LUA ERROR]` and no `tablet error` line during the above; at most one `[Quartermaster H&H - Outpost]` line per value that could not be read.
+13. **Amounts after a transfer:** note `FOOD`, click **Transfer** and send some food to the outpost, then click **Manager** again: `FOOD` has gone up.
+14. **Console:** no `[LUA ERROR]` and no `tablet error` line during the above; at most one `[Quartermaster H&H - Outpost]` line per value that could not be read.
 
 ## Organize (storage cabinets)
 

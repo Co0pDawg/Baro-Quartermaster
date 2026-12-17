@@ -13,17 +13,17 @@
 -- message box covering the screen). Order inside one game tick: PlayerInput, the hotbar (CharacterInventory.
 -- UpdateSlotInput), then the think hook. So the window's think publishes for ARM_SECONDS that the keys are this tab's;
 -- the next tick a Before patch on UpdateSlotInput skips the hotbar (PreventExecution) only when one of those number keys
--- is hit, and the tab's tick acts on that press only when it was published the tick before: one press never does both
--- and is never lost. What the patch acts on expires by itself once the tab stops refreshing it (closed, put away,
--- broken, round over, think not running). The expedition asks first, in place of the prompt (Y or N, or a click; Escape,
--- leaving the tab, closing the window, undocking, round end and the setting going off are No); Yes checks everything
--- again.
+-- (Y and N too while the question is open: a slot may be bound to them) is hit and nothing else took the keys since,
+-- and the tab's tick acts on that press: one press never does both and is never lost. What the patch acts on expires by
+-- itself once the tab stops refreshing it (closed, put away, broken, round over, think not running). The expedition asks
+-- first, in place of the prompt (Y or N, or a click; Escape, leaving the tab, closing the window, undocking, round end
+-- and the setting going off are No); Yes checks everything again.
 --
 -- The commands are read from an event instance of the tab's own, built the first time the tab is shown in a round
 -- (manager.build); one of another shape is dimmed "not available", said once. The status is read while the tab is shown,
 -- at most every STATUS_INTERVAL seconds and right after a command, the resources synced with the outpost's items first
--- the first time (as the Trade tab does); a value that cannot be read shows "?", said once. The log is shared by every
--- window and kept until round end. Nothing of the DLC is touched until the tab is shown. Every button checks it is still
+-- each time the tab is shown (as the Trade tab does); a value that cannot be read shows "?", said once. The log is shared
+-- by every window and kept until round end. Nothing of the DLC is touched until the tab is shown. Every button checks it is still
 -- live (the same Lua state, the tab not broken). Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
 -- luacheck: read globals Quartermaster QuartermasterOutpost GUI Vector2 Point Color LuaUserData ConfigService
 -- luacheck: read globals SettingBase Game Hook PlayerInput Keys
@@ -37,11 +37,11 @@ M.SETTING = "OutpostManager"
 M.STATUS_INTERVAL = 2
 -- Seconds the keys stay this tab's after the last frame that found them free (what the hotbar patch acts on).
 M.ARM_SECONDS = 0.25
--- Seconds after a catalog is issued in which the same command issues no other (give).
+-- Seconds after a catalog is issued, or its issue raised, in which the same command issues no other (give).
 M.ISSUE_SECONDS = 0.1
 -- Seconds the cursor is shown, then hidden.
 M.BLINK_SECONDS = 0.5
--- Log lines shown at least (the status rows give way first), and kept.
+-- Log lines shown at least (on a low panel every line gets lower first, lay_out), and kept.
 M.MIN_LOG = 4
 M.LOG_KEEP = 50
 -- The panel's inner area (share of the panel), the status columns, and a command line's two columns.
@@ -82,7 +82,7 @@ local tech_name = nil
 local log = {}
 -- The open question ({ view }), nil when none.
 local question = nil
-local issued_at = {} -- catalog command -> when it last issued one (give)
+local issued_at = {} -- catalog command -> when it last issued one, or raised doing so (give)
 -- The keys: until when they are this tab's (nil: not), the view that took them, the frame they were last checked in
 -- (keys_at) and its answer; the keys themselves (looked up once), and whether the hotbar patch is in.
 local armed_until, armed_view = nil, nil
@@ -185,6 +185,8 @@ local function get_texts()
                 "Issuing [item] failed (F3). It may have been issued: check the inventory and the floor."),
             no_character = text("qmmanager.nocharacter", "No character to issue it to."),
             read_failed = text("qmmanager.readfailed", "The outpost manager's services could not be read (F3)."),
+            sync_failed = text("qmmanager.syncfailed",
+                "The outpost's items could not be counted (F3): the amounts may be old."),
             value_unread = text("qmmanager.valueunread", "A value could not be read (F3): it shows ?."),
             keys_off = text("qmmanager.keysoff", "The number keys may not work (F3): click the commands instead."),
         }
@@ -280,8 +282,8 @@ local function say_unread(field, why)
 end
 
 -- Reads the status (synced first when due): manager.read_status's, then whether the decoration catalog's research
--- passes and whether the game's management screen exists. A failure leaves "?", each said once; a sync that did not
--- happen is tried again at the next read.
+-- passes (single player: the command is off in multiplayer) and whether the game's management screen exists. A failure
+-- leaves "?", each said once; a sync that raised is said once and tried again at the next read.
 local function read_status()
     local ok, err = pcall(function()
         if api == false then error("its types were not found", 0) end
@@ -296,7 +298,7 @@ local function read_status()
         local st = rules.read_status(api, sync_due, command("expedition"))
         if sync_due and st.synced == true then sync_due = false end
         local deco = command("decoration")
-        if deco ~= nil then
+        if deco ~= nil and not is_multiplayer() then
             local ok_r, passed = pcall(rules.researched, deco)
             if ok_r and passed ~= nil then
                 st.researched = passed
@@ -318,7 +320,14 @@ local function read_status()
         return
     end
     for field, why in pairs(status.unread) do
-        if field ~= "synced" then say_unread(field, why) end
+        if field ~= "synced" then
+            say_unread(field, why)
+        elseif not said_unread.synced then
+            said_unread.synced = true
+            QO.log("the outpost's items could not be counted into its resources (" .. tostring(why)
+                .. "); the amounts may be old.")
+            add_log(get_texts().sync_failed, true)
+        end
     end
 end
 
@@ -367,6 +376,12 @@ local function ready(key, view)
     return true, ""
 end
 
+-- Whether the tab can be used at this very moment (state's answer is the last frame's): a command is never run, nor a
+-- question answered Yes, once the setting is off or the crew is away from its outpost.
+local function usable()
+    return frame_ok and manager_on() and (site.where()) == true
+end
+
 -- The commands ---------------------------------------------------------------------------------------------------------
 
 local RUN = {}
@@ -403,8 +418,7 @@ local function send_expedition()
     local cmd = command("expedition")
     local name = status ~= nil and status.check_name or cmd.resource_id
     local ok, result, detail = pcall(rules.expedition, cmd, function()
-        local data = rules.place(api)
-        return (trade.amount(data.ResourceManager, cmd.resource))
+        return (trade.amount(trade.manager(api), cmd.resource))
     end)
     if not ok then return failed("expedition", result, texts.expedition_failed) end
     if result == "sent" then
@@ -431,9 +445,18 @@ function RUN.trade(view)
     end
 end
 
--- The game's screen: this window closes first.
+-- A dimmed command picked: its reason (the Trade tab's own tooltip may end in a full stop).
+local function say_dimmed(key, reason)
+    local texts = get_texts()
+    add_log(fill(texts.dimmed, { command = texts.commands[key], reason = (reason:gsub("%.$", "")), }))
+end
+
+-- The game's screen: this window closes first. Asked again whether it exists (the status is up to STATUS_INTERVAL old):
+-- the action only writes a console error without it.
 function RUN.manage(view)
     local texts = get_texts()
+    local ok_can, can = pcall(rules.can_manage)
+    if not ok_can or can ~= true then return say_dimmed("manage", texts.not_now) end
     win.close_view(view)
     local ok, err = pcall(rules.manage, command("manage"))
     if ok then add_log(texts.managed) else failed("manage", err, texts.manage_failed) end
@@ -451,6 +474,7 @@ local function give(key)
     issued_at[key] = now
     local name = tostring(ctl.Name)
     local ok, result = pcall(rules.give, command(key), built.event, ctl)
+    if ok and result ~= "given" then issued_at[key] = nil end
     if not ok then return failed("give." .. key, result, fill(texts.give_failed, { item = item, })) end
     if result == "carrying" then
         add_log(fill(texts.carrying, { name = name, item = item, }))
@@ -467,17 +491,13 @@ function RUN.decoration()
     give("decoration")
 end
 
--- Picks command i (1-based) in view: a dimmed one says why; nothing while the question is open. The status is read
--- again right after a command.
+-- Picks command i (1-based) in view: a dimmed one says why; nothing while the question is open or once the tab cannot
+-- be used. The status is read again right after a command.
 local function pick(view, i)
     local key = M.COMMANDS[i]
-    if key == nil or question ~= nil then return end
-    local texts = get_texts()
+    if key == nil or question ~= nil or not usable() then return end
     local ok, note = ready(key, view)
-    if not ok then
-        add_log(fill(texts.dimmed, { command = texts.commands[key], reason = note, }))
-        return
-    end
+    if not ok then return say_dimmed(key, note) end
     RUN[key](view)
     status_at = nil
 end
@@ -493,13 +513,9 @@ local function answer_yes()
     local q = question
     if q == nil then return end
     question = nil
-    if not frame_ok then return add_log(get_texts().not_sent) end
-    local texts = get_texts()
+    if not usable() then return add_log(get_texts().not_sent) end
     local ok, note = ready("expedition", q.view)
-    if not ok then
-        add_log(fill(texts.dimmed, { command = texts.commands.expedition, reason = note, }))
-        return
-    end
+    if not ok then return say_dimmed("expedition", note) end
     send_expedition()
     status_at = nil
 end
@@ -557,7 +573,7 @@ local function is_covered()
     return false
 end
 
--- Whether nothing else wants the keys now (M5's list), once a frame; unreadable: not, said once.
+-- Whether nothing else wants the keys now (the list at the top of this file), once a frame; unreadable: not, said once.
 local function are_keys_free(now)
     if keys_at == now then return keys_free_now end
     keys_at = now
@@ -605,17 +621,21 @@ local function keys_ours(now)
         and type(keys) == "table" and is_live()
 end
 
--- Before CharacterInventory.UpdateSlotInput: the hotbar skipped (PreventExecution) in a tick a number key this tab
--- takes is hit while the keys are its own (keys_ours); the tab's tick then takes that press.
-local function hotbar(ptable)
-    if Quartermaster ~= qm or not keys_ours(get_time()) then return end
+-- Whether a key this tab takes is hit: a command's number, and Y or N too while the question is open.
+local function is_own_key_hit()
     for _, key in ipairs(keys.numbers) do
-        if is_hit(key) then
-            ptable.PreventExecution = true
-            hotbar_took = true
-            return
-        end
+        if is_hit(key) then return true end
     end
+    return question ~= nil and (is_hit(keys.yes) or is_hit(keys.no))
+end
+
+-- Before CharacterInventory.UpdateSlotInput: the hotbar skipped (PreventExecution) in a tick a key this tab takes is hit
+-- while the keys are its own (keys_ours) and still nothing else wants them; the tab's tick then takes that press.
+local function hotbar(ptable)
+    local now = get_time()
+    if not keys_ours(now) or not is_own_key_hit() or not are_keys_free(now) then return end
+    ptable.PreventExecution = true
+    hotbar_took = true
 end
 
 -- The patch, put in the first time the tab is shown (a failure: the keys stay off, said once).
@@ -897,11 +917,11 @@ function M.state(now)
 end
 
 -- Shown: the commands built (once a round), then the status read when due. Not shown (the tab left): the question is
--- No, and the next show reads at once.
+-- No, and the next show syncs and reads at once.
 function M.read(now, shown)
     if not shown then
         answer_no()
-        status_at = nil
+        sync_due, status_at = true, nil
         return
     end
     ensure_built()
@@ -921,22 +941,22 @@ function M.render(view, sv)
     return render(view, sv)
 end
 
--- Every frame: a key press in a tick the keys were this tab's (the same answer the hotbar patch got) is acted on; then
--- the keys are no longer this tab's until a window showing it finds them free again (render). The question is No once
--- the tab can no longer be used or is left.
+-- Every frame: the question is No once no window is shown, or the tab can no longer be used or was left. Then a key
+-- press the hotbar patch kept for this tab, or one in a tick the keys are this tab's and still nothing else wants them,
+-- is acted on; then the keys are no longer this tab's until a window showing it finds them free again (render).
 function M.tick(any_open)
     local now = get_time()
-    local ours = hotbar_took or keys_ours(now)
+    if question ~= nil and (not any_open or not frame_ok or question.view.tab ~= M.id) then answer_no() end
+    local ours = any_open and (hotbar_took or (keys_ours(now) and are_keys_free(now)))
     local view = armed_view
     hotbar_took = false
     armed_until, armed_view = nil, nil
     if ours and view ~= nil then take_keys(view) end
-    if question ~= nil and (not any_open or not frame_ok or question.view.tab ~= M.id) then answer_no() end
 end
 
 function M.on_open()
     texts_cache = nil
-    status_at = nil
+    sync_due, status_at = true, nil
 end
 
 -- A window showing the tab put away or closed: its question is No.

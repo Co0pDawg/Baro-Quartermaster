@@ -154,10 +154,9 @@ end
 -- on its own as the Trade tab is. Returns whether it is added.
 function QO.install_manager(qm)
     local ok, err = pcall(function()
-        if QO.trade == nil then
-            QO.trade = dofile(QO.Path .. "/Lua/trade.lua")
-            QO.trade.install(qm)
-        end
+        -- Installed here too: a Trade tab that failed to load may have left its rules loaded but not installed.
+        if QO.trade == nil then QO.trade = dofile(QO.Path .. "/Lua/trade.lua") end
+        QO.trade.install(qm)
         QO.manager = dofile(QO.Path .. "/Lua/manager.lua")
         QO.manager_tab = dofile(QO.Path .. "/Lua/manager_tab.lua")
         QO.manager.install(qm, QO.trade)

@@ -2876,6 +2876,7 @@ return function(h)
                 assert(location == W.location, "BuildMessageAndApply: the location")
                 if W.answers.collect == "raise" then error("simulated collection failure", 0) end
                 local moved = W.collect_moves or W.balance
+                if W.answers.collect == "unread" then W.balance = nil return end
                 W.balance = W.balance - moved
                 W.crew_money = W.crew_money + moved
             end)
@@ -3019,7 +3020,10 @@ return function(h)
                 end, }
         end
         W.manager = setmetatable({
-            SyncResourcesWithLoadedOutpostItems = function() W.syncs = W.syncs + 1 end,
+            SyncResourcesWithLoadedOutpostItems = function()
+                if W.answers.sync == "raise" then error("simulated sync failure", 0) end
+                W.syncs = W.syncs + 1
+            end,
             TryGetResource = function(id)
                 assert(type(id) == "table" and id._clr_type == "Barotrauma.Identifier", "TryGetResource: an Identifier")
                 local n = W.amounts[id.Value]
@@ -3049,7 +3053,10 @@ return function(h)
             end,
         }
         env.statics["HomeAndHarbor.OutpostManagementUI"] = setmetatable({}, { __index = function(_, key)
-            if key == "Instance" then return W.ui_instance end
+            if key == "Instance" then
+                if W.answers.ui == "raise" then error("simulated management screen failure", 0) end
+                return W.ui_instance
+            end
             error("Cannot access field " .. tostring(key), 0)
         end, })
         env.statics["HomeAndHarbor.TechnologyPrefab"] = { Prefabs = {
@@ -3060,7 +3067,10 @@ return function(h)
                 return true, { Name = RawLString(name), }
             end, }, }
         env.statics["Barotrauma.CrewManager"] = setmetatable({}, { __index = function(_, key)
-            if key == "IsCommandInterfaceOpen" then return W.command_menu == true end
+            if key == "IsCommandInterfaceOpen" then
+                if W.answers.keys == "raise" then error("simulated key check failure", 0) end
+                return W.command_menu == true
+            end
             error("Cannot access field " .. tostring(key), 0)
         end, })
         env.statics["Barotrauma.ConversationAction"] = setmetatable({}, { __index = function(_, key)
@@ -3084,6 +3094,12 @@ return function(h)
         local function box_type(name) return setmetatable({}, { __tostring = function() return name end, }) end
         GUI.MessageBox.Type = { Default = box_type("Default"), InGame = box_type("InGame"), Vote = box_type("Vote"),
             Hint = box_type("Hint"), }
+        -- ItemPrefab.GetItemPrefab (LuaCs, DefaultLuaRegistrar.cs): nil for an item the game does not know (W.no_item).
+        ItemPrefab.GetItemPrefab = function(id)
+            assert(type(id) == "string", "GetItemPrefab: a string")
+            if W.no_item == id then return nil end
+            return { _clr_type = "Barotrauma.ItemPrefab", }
+        end
         W.mono = setmetatable({ monospaced = true, }, { __index = GUI.Style.Font, })
         GUI.Style.MonospacedFont = W.mono
         if opts.load ~= false then
@@ -3188,7 +3204,8 @@ return function(h)
             end
             found[text][#found[text] + 1] = table.concat(chain, ">")
         end)
-        eq("MG1 collect found once, at the top", table.concat(found["outpostmanagermenu.collectmoney"] or {}, ";"), "")
+        eq("MG1 collect found once", #(found["outpostmanagermenu.collectmoney"] or {}), 1)
+        eq("MG1 collect at the top", table.concat(found["outpostmanagermenu.collectmoney"] or {}, ";"), "")
         eq("MG1 expedition found once", #(found["outpostmanagermenu.expedition"] or {}), 1)
         eq("MG1 manage found once", #(found["outpostmanagermenu.outpostmanagementinterface"] or {}), 1)
         eq("MG1 device found twice: the research check's Success and Failure",
@@ -3295,7 +3312,14 @@ return function(h)
         mg_click(W, sv, "device")
         mg_frames(W, 1)
         eq("MG3 read right after a command", reads, 2)
-        eq("MG3 synced only the first time", W.syncs, 1)
+        eq("MG3 not synced again while it stays shown", W.syncs, 1)
+        -- Left and shown again (a Transfer may have moved items meanwhile): synced again, as the Trade tab does.
+        W.amounts.food = 28
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        mg_frames(W, 2)
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 2)
+        eq("MG3 shown again: synced again, the new amount", W.syncs .. " " .. sv.cells[2][1].text, "2 FOOD 28")
         -- A value that cannot be read: ?, said once.
         W.dwellers = mg_userdata(W, {})
         mg_frames(W, 300)
@@ -3403,6 +3427,16 @@ return function(h)
         eq("MG5 Yes checked again", mg_log(), "SEND EXPEDITION: not enough Wealth.")
         eq("MG5 nothing run", mg_calls(W), "")
         eq("MG5 not enough: dimmed", mg_line(sv, "expedition"), "[2] SEND EXPEDITION | not enough Wealth | DIM")
+        -- Wealth spent since the last status read: the game's own check answers.
+        W.amounts.wealth = 62
+        mg_frames(W, 130)
+        mg_click(W, sv, "expedition")
+        W.amounts.wealth = 10
+        W.calls = {}
+        sv.yes.button.OnClicked()
+        eq("MG5 Yes on an old status: the game's check says short", mg_log() .. " | " .. W.amounts.wealth .. " | "
+            .. mg_calls(W), "Not enough Wealth: no expedition sent. | 10 | reset:CheckResourceAction:false,"
+            .. "update:CheckResourceAction")
         local function send(answers)
             W.amounts.wealth = 62
             W.answers = answers
@@ -3428,6 +3462,9 @@ return function(h)
             "The expedition left, but may not have been paid for (F3). ")
         eq("MG5 the check gives no answer", send({ CheckResourceAction = "none", }),
             "The expedition's check gave no answer (F3): no expedition sent. | 62 | reset:CheckResourceAction:false,"
+            .. "update:CheckResourceAction")
+        eq("MG5 the check raises", send({ CheckResourceAction = "raise", }),
+            "Sending the expedition failed (F3): no expedition sent. | 62 | reset:CheckResourceAction:false,"
             .. "update:CheckResourceAction")
         eq("MG5 each failure a console line", #logs_with(W.env, "simulated UnlockMissionToUnvisitedLocationAction failure")
             + #logs_with(W.env, "simulated charge failure"), 2)
@@ -3472,6 +3509,20 @@ return function(h)
         eq("MG6 reset then update", mg_calls(W), "reset:OpenOutpostManagementUIAction:false,"
             .. "update:OpenOutpostManagementUIAction")
         eq("MG6 said", mg_log(), "Outpost management opened.")
+        -- The game's screen gone since the status was read: the window stays, the action is not run.
+        W = mg_world()
+        W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        view, sv = mg_open(W)
+        W.ui_instance = nil
+        sv.cmd.manage.button.OnClicked()
+        eq("MG6 the game's screen gone: said, the window stays", mg_log() .. " " .. W.managed .. " "
+            .. tostring(view.closed == true), "MANAGE OUTPOST: not available now. 0 false")
+        W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        W.answers.manage = "raise"
+        mg_frames(W, 130)
+        sv.cmd.manage.button.OnClicked()
+        eq("MG6 manage raises: said", mg_log(), "Opening outpost management failed (F3).")
+        eq("MG6 manage raises: one console line", #logs_with(W.env, "simulated management failure"), 1)
         -- The catalogs.
         W = mg_world()
         sv = select(2, mg_open(W))
@@ -3495,6 +3546,9 @@ return function(h)
         W.calls = {}
         mg_click(W, sv, "device")
         eq("MG6 already carried", mg_log() .. " / " .. mg_calls(W), "Captain already carries a device catalog: none issued. / ")
+        sv.cmd.device.button.OnClicked()
+        eq("MG6 carried, picked twice in one moment: not \"issued just now\"", mg_log(),
+            "Captain already carries a device catalog: none issued.")
         W.answers.spawn = "raise"
         mg_click(W, sv, "decoration")
         eq("MG6 a raise", mg_log(), "Issuing a decoration catalog failed (F3). It may have been issued: check the "
@@ -3541,6 +3595,23 @@ return function(h)
         mg_frames(W, 1)
         eq("MG7 typing in the search box: the hotbar", press("D5"), "hotbar")
         GUI.KeyboardDispatcher.Subscriber = nil
+        mg_frames(W, 1)
+        -- Something took the keys since the last frame published them: the hotbar, and no command, at once.
+        local function taken(name, take, give_back)
+            mg_frames(W, 10)
+            local n = mg_log_count()
+            take()
+            local ran = mg_press(W, name)
+            give_back()
+            return (ran and "hotbar" or "") .. (mg_log_count() > n and "tab" or "")
+        end
+        for _, name in ipairs({ "D5", "NumPad5", }) do
+            eq("MG7 the search box took the keys this very tick: " .. name, taken(name,
+                function() GUI.KeyboardDispatcher.Subscriber = view.search end,
+                function() GUI.KeyboardDispatcher.Subscriber = nil end), "hotbar")
+            eq("MG7 a conversation opened this very tick: " .. name, taken(name,
+                function() W.dialog_open = true end, function() W.dialog_open = false end), "hotbar")
+        end
         mg_frames(W, 1)
         GUI.InputBlockingMenuOpen = true
         mg_frames(W, 1)
@@ -3600,13 +3671,23 @@ return function(h)
         mg_frames(W, 1)
         eq("MG7 asking: a number does nothing", press("D5"), "")
         eq("MG7 asking: still asking", mg_tab().get_state().question ~= nil, true)
-        eq("MG7 N: No (not a hotbar key)", press("N") .. " " .. mg_log(), "hotbartab Expedition not sent.")
+        -- Y and N, which a slot may be bound to, are kept from the hotbar while the question is open, and only then.
+        eq("MG7 asking, a menu opened this very tick: Y answers nothing", taken("Y",
+            function() GUI.InputBlockingMenuOpen = true end, function() GUI.InputBlockingMenuOpen = false end)
+            .. " " .. tostring(mg_tab().get_state().question ~= nil) .. " " .. W.expeditions, "hotbar true 0")
+        mg_frames(W, 1)
+        eq("MG7 N: No", press("N") .. " " .. mg_log(), "tab Expedition not sent.")
+        eq("MG7 N, Y with no question: the hotbar", press("N") .. press("Y"), "hotbarhotbar")
         mg_click(W, sv, "expedition")
         mg_frames(W, 1)
-        eq("MG7 Y: Yes (not a hotbar key)", press("Y") .. " " .. mg_log(), "hotbartab Expedition sent: 15 Wealth paid.")
-        -- After a reload: the old patch does nothing.
+        eq("MG7 Y: Yes", press("Y") .. " " .. mg_log(), "tab Expedition sent: 15 Wealth paid.")
+        -- After a reload: the old patch, there until the new tab is first shown, does nothing.
         local old = mg_tab()
+        mg_frames(W, 1)
         W.load_addon()
+        local spawned = #W.spawned
+        eq("MG7 a reload: the old patch leaves the hotbar alone", tostring(mg_press(W, "D5")) .. " " .. #W.spawned,
+            "true " .. spawned)
         mg_frames(W, 1)
         check("MG7 reloaded", mg_tab() ~= old)
         eq("MG7 one patch", W.env.patches["Barotrauma.CharacterInventory.UpdateSlotInput.Before"] ~= nil, true)
@@ -3641,6 +3722,22 @@ return function(h)
         W.docked = false
         mg_frames(W, 3)
         eq("MG8 undocking", no(W), "nil Expedition not sent. 0")
+        -- Yes in the very tick the tab stops being usable, by key and by click: No.
+        W = asked()
+        mg_frames(W, 1)
+        W.docked = false
+        mg_press(W, "Y")
+        eq("MG8 Y as the sub undocks", no(W), "nil Expedition not sent. 0")
+        local parts = { asked(), }
+        W = parts[1]
+        W.docked = false
+        parts[3].yes.button.OnClicked()
+        eq("MG8 [Y] clicked as the sub undocks", no(W), "nil Expedition not sent. 0")
+        parts = { asked(), }
+        W = parts[1]
+        W.addon_settings.OutpostManager.Value = false
+        parts[3].yes.button.OnClicked()
+        eq("MG8 [Y] clicked as the setting goes off", no(W), "nil Expedition not sent. 0")
         W = asked()
         W.addon_settings.OutpostManager.Value = false
         mg_frames(W, 2)
@@ -3678,6 +3775,11 @@ return function(h)
         end
         eq("MG10 dimmed", table.concat(out, ","), "single player only,single player only,single player only,"
             .. "single player only,single player only")
+        local asked = 0
+        for _, c in ipairs(W.calls) do
+            if c:find("CheckTechnologyAction", 1, true) then asked = asked + 1 end
+        end
+        eq("MG10 no action of the game's run, the research check included", asked .. " " .. mg_calls(W), "0 ")
         mg_click(W, sv, "collect")
         eq("MG10 picked: why, nothing run", mg_log() .. " / " .. W.crew_money, "COLLECT TAXES: single player only. / 0")
         eq("MG10 trade ready", mg_line(sv, "trade"), "[3] ARRANGE TRADES | opens the Trade tab | GREEN")
@@ -3725,6 +3827,23 @@ return function(h)
         local view = h.qm_tablet_view(W)
         local win = Quartermaster.tablet
         eq("MG12 show the Manager", tostring(win.show_tab(view, "manager")) .. " " .. view.tab, "true manager")
+        eq("MG12 an id no tab has: the view left alone", tostring(win.show_tab(view, "nosuchtab")) .. " " .. view.tab,
+            "false manager")
+        -- Seven tabs, every label whole (the stub font, 1920x1080), a longer label's button wider.
+        -- The finder's row is the same one (MD6b).
+        W.env.settings.BuyingEnabled.Value = true
+        mg_frames(W, 2)
+        local set = view.tab_buttons
+        local least, shown = 1, 0
+        for _, part in ipairs(set.row) do
+            if part.is_tab and part[1].Visible then
+                shown = shown + 1
+                least = math.min(least, part[1].TextBlock.TextScale)
+            end
+        end
+        eq("MG12 seven labels whole", shown .. " " .. string.format("%.2f", least), "7 1.00")
+        check("MG12 Item Finder wider than Buy", set.finder.RectTransform.RelativeSize.X
+            > set.buy.RectTransform.RelativeSize.X * 1.5)
         W.addon_settings.OutpostTrade.Value = false
         mg_frames(W, 2)
         eq("MG12 a hidden tab is not shown", tostring(win.show_tab(view, "trade")) .. " " .. view.tab, "false manager")
@@ -3732,16 +3851,142 @@ return function(h)
         win.close_view(view)
         eq("MG12 closed", view.closed, true)
         win.close_view(nil)
-        local buttons = view.tab_buttons
-        local n, sum = 0, 0
-        for _, part in ipairs(buttons.row) do
-            if part.is_tab then
-                n = n + 1
-                sum = sum + part[2]
+    end)
+
+    run_test("MG14 a command's own failures leave the others: wrong shapes, a type or an item the game does not have, "
+        .. "values that cannot be read, a sync that raises, the Trade tab missing, broken or greyed", function()
+        -- The right of each command's line ("ok" for one that can be picked).
+        local function notes(sv)
+            local out = {}
+            for _, key in ipairs({ "collect", "expedition", "trade", "manage", "device", "decoration", }) do
+                local e = sv.cmd[key]
+                out[#out + 1] = tostring(e.left.color) == "GREEN" and "ok" or e.right.text
             end
+            return table.concat(out, ",")
         end
-        eq("MG12 seven tabs", n, 7)
-        check("MG12 the weights average 1", math.abs(sum / n / win.HEADER_TAB_WIDTH - 1) < 1e-9, tostring(sum / n))
+        local function world(edit, before)
+            local W = mg_world({ edit = edit, load = false, })
+            W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+            if before ~= nil then before(W) end
+            W.env.load_mod()
+            W.load_addon()
+            local view, sv = mg_open(W)
+            return W, view, sv
+        end
+        local function shown(edit, before)
+            local _, _, sv = world(edit, before)
+            return notes(sv)
+        end
+        eq("MG14 all there", shown(), "ok,ok,ok,ok,ok,ok")
+        eq("MG14 no collect action", shown(function(x) return (x:gsub("<CollectOutpostMoneyAction[^>]*/>", "")) end),
+            "not available,ok,ok,ok,ok,ok")
+        eq("MG14 no management action", shown(function(x) return (x:gsub("<OpenOutpostManagementUIAction[^>]*/>", "")) end),
+            "ok,ok,ok,not available,ok,ok")
+        eq("MG14 the device catalog with two items", shown(function(x)
+            return (x:gsub('itemidentifier="devicecatalog"', 'itemidentifier="othercatalog"', 1)) end),
+            "ok,ok,ok,ok,not available,ok")
+        eq("MG14 a catalog for someone else", shown(function(x)
+            return (x:gsub('"decorationcatalog" targetinventory="triggerer_player"',
+                '"decorationcatalog" targetinventory="other"')) end), "ok,ok,ok,ok,ok,not available")
+        eq("MG14 an item the game does not have", shown(nil, function(W) W.no_item = "decorationcatalog" end),
+            "ok,ok,ok,ok,ok,not available")
+        eq("MG14 no expedition type", shown(nil, function(W)
+            W.missing_types["HomeAndHarbor.UnlockMissionToUnvisitedLocationAction"] = true end),
+            "ok,not available,ok,ok,ok,ok")
+        eq("MG14 no research type", shown(nil, function(W)
+            W.missing_types["HomeAndHarbor.CheckTechnologyAction"] = true end), "ok,ok,ok,ok,ok,not available")
+        -- Values that cannot be read: each command's own, once each in the console and the log.
+        local W, _, sv = world(nil, function(V)
+            V.answers.CheckTechnologyAction = "none"
+            V.answers.ui = "raise"
+        end)
+        mg_frames(W, 300)
+        eq("MG14 research and management unread", notes(sv), "ok,ok,ok,cannot be read,ok,cannot be read")
+        eq("MG14 each said once", #logs_with(W.env, "the outpost's research could not be read") .. "/"
+            .. #logs_with(W.env, "the outpost's management could not be read") .. "/" .. mg_log_count(), "1/1/2")
+        W = mg_world()
+        W.order = { "food", }
+        W.amounts.wealth = nil
+        sv = select(2, mg_open(W))
+        eq("MG14 no Wealth to read", mg_line(sv, "expedition"), "[2] SEND EXPEDITION | cannot be read | DIM")
+        W = mg_world()
+        W.manager = nil
+        sv = select(2, mg_open(W))
+        mg_frames(W, 300)
+        eq("MG14 no resources at all", sv.cells[2][1].text .. " | " .. mg_line(sv, "expedition"),
+            "RESOURCES ? | [2] SEND EXPEDITION | cannot be read | DIM")
+        eq("MG14 no resources at all: one log line", mg_log_count(), 1)
+        -- The items' sync raises: the amounts stay, said once, tried again.
+        W = mg_world()
+        W.answers.sync = "raise"
+        sv = select(2, mg_open(W))
+        mg_frames(W, 300)
+        eq("MG14 the sync raises: the amounts shown, said once", sv.cells[2][1].text .. " | " .. mg_log() .. " | "
+            .. mg_log_count() .. "/" .. #logs_with(W.env, "simulated sync failure"),
+            "FOOD 48 | The outpost's items could not be counted (F3): the amounts may be old. | 1/1")
+        W.answers.sync = nil
+        mg_frames(W, 130)
+        eq("MG14 the sync tried again", W.syncs, 1)
+        -- The balance unreadable after a collection.
+        W = mg_world()
+        sv = select(2, mg_open(W))
+        W.answers.collect = "unread"
+        mg_click(W, sv, "collect")
+        eq("MG14 the balance unread after the collection", mg_log(1), "Collecting the taxes failed (F3). Some may have "
+            .. "been moved: check the crew's account.")
+        -- The Trade tab: broken, greyed (its tooltip, with one full stop), not shown after all.
+        W = mg_world()
+        local view
+        view, sv = mg_open(W)
+        view.tab_seen.trade.state, view.tab_seen.trade.tip = "greyed", "Some reason."
+        sv.cmd.trade.button.OnClicked()
+        eq("MG14 Trade greyed: its reason", mg_log(), "ARRANGE TRADES: Some reason.")
+        mg_frames(W, 2)
+        local real_show = Quartermaster.tablet.show_tab
+        Quartermaster.tablet.show_tab = function() return false end
+        sv.cmd.trade.button.OnClicked()
+        Quartermaster.tablet.show_tab = real_show
+        eq("MG14 Trade not shown after all", mg_log(), "The Trade tab could not be shown.")
+        QuartermasterOutpost.trade_tab.state = function() error("simulated state failure", 0) end
+        mg_frames(W, 2)
+        eq("MG14 Trade broken", mg_line(sv, "trade"), "[3] ARRANGE TRADES | the Trade tab is off after an error | DIM")
+        -- The Trade tab's file does not load: the Manager's commands all work.
+        local real_dofile = dofile
+        rawset(_G, "dofile", function(path)
+            if path:find("trade_tab.lua", 1, true) then error("simulated load failure", 0) end
+            return real_dofile(path)
+        end)
+        local ok, seen = pcall(shown)
+        rawset(_G, "dofile", real_dofile)
+        eq("MG14 Trade did not load: the others work", tostring(ok) .. " " .. tostring(seen),
+            "true ok,ok,the Trade tab did not load,ok,ok,ok")
+    end)
+
+    run_test("MG15 the keys' own failures: no key constants, a hotbar that cannot be patched, a key check that raises: the "
+        .. "hotbar works, clicks work, said once", function()
+        local function off(W, sv, line)
+            mg_frames(W, 100)
+            local ran = mg_press(W, "D5")
+            local given = #W.spawned
+            mg_click(W, sv, "device")
+            return tostring(ran) .. " " .. given .. " " .. #W.spawned .. " " .. #logs_with(W.env, line) .. " "
+                .. mg_tab().get_state().log[1].text
+        end
+        local want = "true 0 1 1 The number keys may not work (F3): click the commands instead."
+        local W = mg_world()
+        Keys.NumPad3 = nil
+        local _, sv = mg_open(W)
+        eq("MG15 no key constants", off(W, sv, "the Manager tab's number keys are off: the number keys are not readable"),
+            want)
+        W = mg_world()
+        W.env.fail_patch = "UpdateSlotInput"
+        _, sv = mg_open(W)
+        W.env.fail_patch = nil
+        eq("MG15 no patch", off(W, sv, "the hotbar could not be patched"), want)
+        W = mg_world()
+        W.answers.keys = "raise"
+        _, sv = mg_open(W)
+        eq("MG15 the key check raises", off(W, sv, "simulated key check failure"), want)
     end)
 
     run_test("MG13 the package: every qmmanager text the code reads, with its English as the fallback, and no other; the "

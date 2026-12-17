@@ -69,7 +69,8 @@
 -- manifest, clock, ROWS_PER_FRAME, WALK_PER_FRAME, CATEGORY_COLUMN_WIDTH and ROW_ICON_SIZE; read them through this
 -- module at call time. Two plug-in points act on a window a tab was given (its view): show_tab(view, id) shows the tab
 -- id in view, as a click on its button does (the Manifest, the Item Finder or a tab module; one that cannot be shown
--- now leaves view where it was), and returns whether view now shows it; close_view(view) closes view, as its close
+-- now, or an id no tab has, leaves view where it was; one whose first build fails goes to the Manifest, as its button
+-- does), and returns whether view now shows it; close_view(view) closes view, as its close
 -- button does (a fixed device's is deselected). Outpost checks (in a campaign, docked at a friendly outpost with a
 -- store, a merchant in reach, remote interactions) are in outpost.lua: a tab loads its own copy (dofile) and calls its
 -- install. A tab's master switch is a bool setting in Config/Settings.xml whose DisplayCategory (Texts/English.xml) is
@@ -201,7 +202,8 @@ local RESERVED_IDS = {}
 for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame", "query", "expanded", "category", "closed",
     "is_hotkey", "tab", "finder_state", "locate_on", "entries", "placeholders", "note", "layout", "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate", "root",
-    "tab_buttons", "tab_seen", "close_button", "row", "group", "search", "body", "category_column", "category_buttons", "list",
+    "tab_buttons", "tab_seen", "close_button", "row", "group", "laid_px", "search", "body", "category_column",
+    "category_buttons", "list",
     "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_ids",
     "places_version", "places_tab", }) do
     RESERVED_IDS[name] = true
@@ -907,7 +909,8 @@ end
 
 -- A row of tabs in group (a horizontal layout group): the title, the tab buttons, then the close button. The Manifest's
 -- header and the finder's row are both built here, so a tab has the same place and size in each. on_pick(tab) and
--- on_close() handle the clicks. Returns the button set: { [tab id] = its button, close, shown, row, group }.
+-- on_close() handle the clicks. Returns the button set: { [tab id] = its button, close, shown, row, group } (and laid_px
+-- once laid out, layout_row).
 local function build_tab_row(group, on_pick, on_close)
     group.Stretch = true
     local title = GUI.TextBlock(
@@ -1130,8 +1133,8 @@ end
 
 local keep_bar_space = ui.keep_bar_space
 
--- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, tab_buttons = { manifest,
--- finder, [tab id] (each tab module's), shown }, tab (M.TAB_MANIFEST, M.TAB_FINDER or a tab module's id), finder (the
+-- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, tab_buttons (build_tab_row's
+-- set), tab (M.TAB_MANIFEST, M.TAB_FINDER or a tab module's id), finder (the
 -- finder of its tablet, get_finder), finder_state (finder_state's), [tab id] (a tab module's panel, its build's, once
 -- built), tab_seen = { [tab id] = { state, tip } } (a tab module's state as its buttons show it), locate_on (the rows
 -- were built with Locate buttons),
@@ -2408,13 +2411,16 @@ function M.is_tab_broken(id)
 end
 
 -- The tab contract's plug-in points on a view (the comment block at the top of this file): show_tab(view, id) does what
--- a click on the tab's button does and returns whether view now shows it (a tab that cannot be shown now leaves view
--- where it was); close_view(view) does what its close button does.
+-- a click on the tab's button does and returns whether view now shows it (a tab that cannot be shown now, or an id no
+-- tab has, leaves view where it was; one whose first build fails goes to the Manifest); close_view(view) does what its
+-- close button does.
 function M.show_tab(view, id)
     if view == nil then return false end
     if id == M.TAB_FINDER and (view.finder == nil or view.finder_state ~= "ok") then return view.tab == id end
-    local seen = view.tab_seen[id]
-    if tab_by_id[id] ~= nil and (broken[id] ~= nil or seen == nil or seen.state ~= "ok") then return view.tab == id end
+    if id ~= M.TAB_MANIFEST and id ~= M.TAB_FINDER then
+        local seen = view.tab_seen[id]
+        if tab_by_id[id] == nil or broken[id] ~= nil or seen == nil or seen.state ~= "ok" then return view.tab == id end
+    end
     pick_tab(view, id)
     return view.tab == id
 end
