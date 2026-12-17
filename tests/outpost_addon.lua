@@ -3690,6 +3690,14 @@ return function(h)
             - spawned_before), "0 0")
         qm_find(view.root, "qm_tab:manager").OnClicked()
         mg_frames(W, 2)
+        -- The map opened with the press hides the window, which still holds the tab: no command.
+        n = mg_log_count()
+        mg_press(W, "D5", function() Game.GameSession.Campaign.ShowCampaignUI = true end)
+        eq("MG7 the map opened with the press: no command", view.tab .. " " .. (mg_log_count() - n), "manager 0")
+        Game.GameSession.Campaign.ShowCampaignUI = false
+        mg_frames(W, 2)
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 2)
         -- Y with the click that opens the question does not answer it.
         mg_press(W, "Y", sv.cmd.expedition.button.OnClicked)
         eq("MG7 Y with the click that asks: still asking", tostring(mg_tab().get_state().question ~= nil) .. " "
@@ -3767,6 +3775,12 @@ return function(h)
         W.addon_settings.OutpostManager.Value = false
         parts[3].yes.button.OnClicked()
         eq("MG8 [Y] clicked as the setting goes off", no(W), "nil Expedition not sent. 0")
+        -- A command clicked in the tick the sub undocks: not run.
+        W = mg_world()
+        parts = { mg_open(W), }
+        W.docked = false
+        parts[2].cmd.collect.button.OnClicked()
+        eq("MG8 a command clicked as the sub undocks: not run", W.crew_money .. " " .. mg_log_count(), "0 0")
         W = asked()
         W.addon_settings.OutpostManager.Value = false
         mg_frames(W, 2)
@@ -3873,6 +3887,8 @@ return function(h)
         eq("MG12 seven labels whole", shown .. " " .. string.format("%.2f", least), "7 1.00")
         check("MG12 Item Finder wider than Buy", set.finder.RectTransform.RelativeSize.X
             > set.buy.RectTransform.RelativeSize.X * 1.5)
+        eq("MG12 the Manifest, and back", tostring(win.show_tab(view, "manifest")) .. " " .. view.tab .. " "
+            .. tostring(win.show_tab(view, "manager")) .. " " .. view.tab, "true manifest true manager")
         W.addon_settings.OutpostTrade.Value = false
         mg_frames(W, 2)
         eq("MG12 a hidden tab is not shown", tostring(win.show_tab(view, "trade")) .. " " .. view.tab, "false manager")
@@ -3919,6 +3935,11 @@ return function(h)
                 '"decorationcatalog" targetinventory="other"')) end), "ok,ok,ok,ok,ok,not available")
         eq("MG14 an item the game does not have", shown(nil, function(W) W.no_item = "decorationcatalog" end),
             "ok,ok,ok,ok,ok,not available")
+        eq("MG14 the game cannot be asked for the item: the command stays", shown(nil, function()
+            ItemPrefab.GetItemPrefab = function() error("simulated lookup failure", 0) end end), "ok,ok,ok,ok,ok,ok")
+        eq("MG14 no type for the walk itself: nothing read, Trade left", shown(nil, function(W)
+            W.missing_types["Barotrauma.BinaryOptionAction"] = true end):gsub("^.-,.-,", ""),
+            "ok,not available,not available,not available")
         eq("MG14 no expedition type", shown(nil, function(W)
             W.missing_types["HomeAndHarbor.UnlockMissionToUnvisitedLocationAction"] = true end),
             "ok,not available,ok,ok,ok,ok")
