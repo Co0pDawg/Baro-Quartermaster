@@ -721,7 +721,7 @@ local function status_rows()
     local texts = get_texts()
     local unknown = texts.unknown
     local function resource(r)
-        return fill(texts.resource, { name = string.upper(r.name), value = r.text, })
+        return fill(texts.resource, { name = string.upper(r.name), value = string.upper(r.text), })
     end
     local first = { fill(texts.population, { value = st ~= nil and st.population or unknown, }), }
     local rest = {}

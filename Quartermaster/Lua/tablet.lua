@@ -101,7 +101,8 @@
 -- SelectedItem = nil, after the Deselect input in multiplayer, as the game's client does, Character.cs:3068-3075), so
 -- selecting it again opens it again. A selected device's window is the one window: a held tablet's is hidden meanwhile
 -- and the hotkey's closes; the held window's HUD rule (is_held_window_hidden) is not its. Its finder counts as a
--- tablet's (manifest.FINDER_IDS: the Item Finder switch and Locate's own-sub rule) but it is never the hotkey's tablet.
+-- tablet's (manifest.FINDER_IDS: the Item Finder switch and Locate's own-sub rule) but it is never the hotkey's tablet;
+-- the window's row of tabs takes the place of that finder's mode buttons, which are hidden: give it the finder mode only.
 -- No device added: one nil check a frame.
 
 local SBQ = Quartermaster
@@ -717,10 +718,26 @@ end
 -- (GUILayoutGroup.cs:207-221, 240-244): a tab shown later would keep the share of a row with fewer tabs. Each label is
 -- then fitted from its full size, as AutoScaleHorizontal only ever scales a text down (GUITextBlock.cs:476-480).
 local function layout_row(set)
+    set.laid_px = set.group.Rect.Width
     for _, part in ipairs(set.row) do part[1].RectTransform.RelativeSize = Vector2(part[2], 1.0) end
     set.group.Recalculate()
     for _, part in ipairs(set.row) do
         if part.is_tab and part[1].Visible then part[1].TextBlock.TextScale = 1.0 end
+    end
+end
+
+-- The sets of tab buttons of view: its frame's, and its finder's once that has them.
+local function tab_sets(view)
+    local sets = { view.tab_buttons, }
+    if view.finder ~= nil and view.finder.buttons ~= nil then sets[2] = view.finder.buttons end
+    return sets
+end
+
+-- Lays the rows of tabs out again when their width changed (another resolution), or their labels would keep the smaller
+-- size: one read of each row's width per open window per frame.
+local function fit_tab_rows(view)
+    for _, set in ipairs(tab_sets(view)) do
+        if set.laid_px ~= set.group.Rect.Width then layout_row(set) end
     end
 end
 
@@ -729,9 +746,7 @@ end
 -- with why, or live; greyed for good once the window turned it off.
 local function update_tab_buttons(view)
     local texts = get_texts()
-    local sets = { view.tab_buttons, }
-    if view.finder ~= nil and view.finder.buttons ~= nil then sets[2] = view.finder.buttons end
-    for _, set in ipairs(sets) do
+    for _, set in ipairs(tab_sets(view)) do
         set.manifest.Selected = view.tab == M.TAB_MANIFEST
         set.finder.Selected = view.tab == M.TAB_FINDER
         set.finder.Enabled = view.finder_state == "ok"
@@ -941,8 +956,7 @@ local function ensure_finder_tabs(f)
     f.group = group
     f.buttons = build_tab_row(group, function(tab) pick_tab(f.view, tab) end, function()
         if f.view ~= nil then close_view(f.view) end
-    end)
-    layout_row(f.buttons)
+    end) -- laid out by the first update_tab_buttons
 end
 
 -- The state of a view's Item Finder tab: "off" (the switch), "none" (no tablet, or one without a finder), "away"
@@ -2239,6 +2253,7 @@ local function tick(dt)
             if not locate_on then locate.drop() end
         end
         fit_category_buttons(view)
+        try("tabs.layout", function() fit_tab_rows(view) end)
         local query = view.search.Text
         if type(query) ~= "string" then query = "" end
         if query ~= view.query and view.category ~= nil then

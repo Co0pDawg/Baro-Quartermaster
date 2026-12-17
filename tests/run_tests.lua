@@ -18313,6 +18313,11 @@ run_test("MD6b a window opened with Sell off and a tab module on: Sell hidden on
     eq("MD6b toggled: the widths as before", row_look(f_set), widths)
     eq("MD6b toggled: the labels as before", labels_look(f_set), scales)
     eq("MD6b toggled: the header too", row_look(view.tab_buttons), widths)
+    -- Another resolution: no tab comes or goes, the row's width does.
+    f_set.sell.TextBlock.TextScale = 0.2
+    f_set.group.Rect = { Width = f_set.group.Rect.Width + 100, Height = f_set.group.Rect.Height, }
+    qm_frame(env)
+    eq("MD6b a wider row: the labels fitted again", labels_look(f_set), scales)
 
     -- A tab whose switch is off when its window opens, its state with no tooltip: hidden on both frames.
     env = new_env({ multiplayer = false, })

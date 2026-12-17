@@ -3323,6 +3323,11 @@ return function(h)
             check("MG3 " .. size[2] .. ": inside the panel", rows * line_h <= math.floor(size[2] * 0.94),
                 rows .. "x" .. line_h)
         end
+        -- An amount of 0 is a number; one the game does not know (below 0) its word.
+        W = mg_world()
+        W.amounts.food, W.amounts.goods_military = 0, -1
+        sv = select(2, mg_open(W))
+        eq("MG3 none and unknown", sv.cells[2][1].text .. "|" .. sv.cells[2][2].text, "FOOD 0|MILITARY SUPPLIES UNKNOWN")
     end)
 
     run_test("MG4 collect taxes: through BuildMessageAndApply, never its dialog; the amount actually moved; nothing due "
@@ -3475,6 +3480,12 @@ return function(h)
             .. "addtarget:triggerer_player,reset:SpawnAction:false,update:SpawnAction,removetarget:triggerer_player")
         eq("MG6 its line", mg_log(), "Issued a device catalog to Captain (at their feet if the inventory is full).")
         eq("MG6 no target left", next(W.targets), nil)
+        -- No controlled character: said, nothing issued.
+        Character.Controlled = nil
+        sv.cmd.decoration.button.OnClicked()
+        eq("MG6 no character: said", mg_log(), "No character to issue it to.")
+        eq("MG6 no character: none issued", #W.spawned, 1)
+        Character.Controlled = W.captain
         -- Again in the same moment, the item still to be spawned: none.
         W.calls = {}
         sv.cmd.device.button.OnClicked()
@@ -3553,6 +3564,10 @@ return function(h)
         box.Close()
         mg_frames(W, 1)
         eq("MG7 back: the tab", press("D5"), "tab+given")
+        -- A closed box stays in the list while it fades out (GUIMessageBox.Close): it covers nothing.
+        W.env.open_boxes[1] = { Closed = true, MessageBoxType = GUI.MessageBox.Type.Default, }
+        mg_frames(W, 1)
+        eq("MG7 a closed box still in the list: the tab", press("D5"), "tab+given")
         -- The list's plain frames (the round summary): no Closed, no type; reading either raises.
         W.env.open_boxes[1] = setmetatable({}, { __index = function(_, key)
             error("cannot access field " .. tostring(key) .. " of userdata<Barotrauma.GUIFrame>", 0)
