@@ -24,7 +24,10 @@
 -- The commands are read from an event instance of the tab's own, built the first time the tab is shown in a round
 -- (manager.build); one of another shape is dimmed "not available", said once. The status is read while the tab is
 -- shown, at most every STATUS_INTERVAL seconds and right after a command, the resources synced with the outpost's items
--- first each time the tab is shown (as the Trade tab does); a value that cannot be read shows "?", said once. The log
+-- first each time the tab is shown (as the Trade tab does); a value that cannot be read shows "?", said once. A read is
+-- spread over frames (manager.read_step, within STATUS_BUDGET a frame) and shown once complete; which resources are
+-- listed, and their names, are read once a showing. The status lines are worked out again only when the status, the
+-- texts or the commands changed, a command's line only when what it depends on changed. The log
 -- is shared by every window and kept until round end. Nothing of the DLC is touched until the tab is shown. Every
 -- button checks it is still live (the same Lua state, the tab not broken). Loaded by Lua/Autorun/init.lua via dofile.
 -- Client-side only.
@@ -36,8 +39,10 @@ local M = {}
 M.id = "manager"
 M.name = "Manager"
 M.SETTING = "OutpostManager"
--- Seconds between two reads of the status while the tab is shown.
+-- Seconds between two reads of the status while the tab is shown, and of a read one frame may take (on the window's
+-- clock), after one step at least.
 M.STATUS_INTERVAL = 2
+M.STATUS_BUDGET = 0.001
 -- Seconds the keys stay this tab's after the last frame that found them free (what the hotbar patch acts on).
 M.ARM_SECONDS = 0.25
 -- Seconds after a catalog is issued, or its issue raised, in which the same command issues no other (give).
@@ -83,13 +88,16 @@ local frame_ok = false
 local built, build_failed = nil, nil
 local said_left_out = {}
 -- The status: the outpost data static (nil until first read; false once its types were found missing), the last read
--- (manager.read_status's, with researched, tech_name and can_manage), when it was read (nil: at the next read), and
+-- (manager.read_step's, with researched, tech_name and can_manage), when it was read (nil: at the next read), and
 -- whether the next read syncs first.
 local api, status, status_at, sync_due = nil, nil, nil, true
+-- The status read in progress ({ r: manager.new_read's, stage }), and the resources' list kept for this showing
+-- (manager.read_step's cache).
+local status_job, res_cache = nil, nil
 local said_unread = {}
 local tech_name = nil
--- The log ({ { text, warn } }, oldest first).
-local log = {}
+-- The log ({ { text, warn } }, oldest first), and its version (one more at each line).
+local log, log_version = {}, 0
 -- The open question ({ view, shown: drawn at least once, so a key can answer it }), nil when none.
 local question = nil
 local issued_at = {} -- catalog command -> when it last issued one, or raised doing so (give)
@@ -227,6 +235,7 @@ end
 local function add_log(line, warn)
     log[#log + 1] = { text = line, warn = warn == true, }
     while #log > M.LOG_KEEP do table.remove(log, 1) end
+    log_version = log_version + 1
 end
 
 -- A failure's log line beside its console line, once per what (as the console's is, log_error_once).
@@ -238,6 +247,10 @@ local function warn_once(what, line)
 end
 
 -- Settings ----------------------------------------------------------------------------------------------------------
+
+local function switch_value()
+    return own_switch.Value
+end
 
 -- OutpostManager, looked up once at the first state (the add-on's own package), read live: on when missing or
 -- unreadable.
@@ -253,7 +266,7 @@ local function manager_on()
         if own_switch == nil then QO.log("setting " .. M.SETTING .. " not found; its default is used.") end
     end
     if own_switch == nil then return true end
-    local ok, value = pcall(function() return own_switch.Value end)
+    local ok, value = pcall(switch_value)
     return not ok or value ~= false
 end
 
@@ -290,10 +303,10 @@ local function say_unread(field, why)
     add_log(get_texts().value_unread, true)
 end
 
--- Reads the status (synced first when due): manager.read_status's, then whether the decoration catalog's research
--- passes (single player: the command is off in multiplayer) and whether the game's management screen exists. A failure
--- leaves "?", each said once; a sync that raised is said once and tried again at the next read.
-local function read_status()
+-- Starts a status read (synced first when due): manager.new_read's, then (step_status) whether the decoration catalog's
+-- research passes (single player: the command is off in multiplayer) and whether the game's management screen exists.
+-- A failure leaves "?", each said once; a sync that raised is said once and tried again at the next read.
+local function start_status()
     local ok, err = pcall(function()
         if api == false then error("its types were not found", 0) end
         if api == nil then
@@ -304,8 +317,18 @@ local function read_status()
             end
             api = opened
         end
-        local st = rules.read_status(api, sync_due, command("expedition"))
-        if sync_due and st.synced == true then sync_due = false end
+        status_job = { r = rules.new_read(api, sync_due, command("expedition"), res_cache), stage = "rules", }
+    end)
+    if not ok then
+        status = nil
+        say_unread("status", err)
+    end
+end
+
+-- The read's last step: the research and management checks, then the read becomes the status.
+local function finish_status(job)
+    local st = job.r.st
+    local ok, err = pcall(function()
         local deco = command("decoration")
         if deco ~= nil and not is_multiplayer() then
             local ok_r, passed = pcall(rules.researched, deco)
@@ -321,13 +344,16 @@ local function read_status()
         end
         local ok_m, can = pcall(rules.can_manage)
         if ok_m then st.can_manage = can else st.unread.management = tostring(can) end
-        status = st
     end)
+    status_job = nil
     if not ok then
         status = nil
         say_unread("status", err)
         return
     end
+    res_cache = job.r.cache
+    if job.r.sync and st.synced == true then sync_due = false end
+    status = st
     for field, why in pairs(status.unread) do
         if field ~= "synced" then
             say_unread(field, why)
@@ -336,6 +362,29 @@ local function read_status()
             QO.log("the outpost's items could not be counted into its resources (" .. tostring(why)
                 .. "); the amounts may be old.")
             add_log(get_texts().sync_failed, true)
+        end
+    end
+end
+
+-- One frame of the status read: its steps within STATUS_BUDGET (one at least), the status replaced once it is complete.
+-- A step that raises (no current location or outpost data) leaves "?", said once.
+local function step_status()
+    local job = status_job
+    local deadline = win.clock() + M.STATUS_BUDGET
+    local first = true
+    while status_job == job do
+        if not first and win.clock() >= deadline then return end
+        first = false
+        if job.stage == "rules" then
+            local ok, done = pcall(rules.read_step, job.r)
+            if not ok then
+                status_job, status = nil, nil
+                say_unread("status", done)
+                return
+            end
+            if done then job.stage = "checks" end
+        else
+            finish_status(job)
         end
     end
 end
@@ -509,7 +558,7 @@ local function pick(view, i)
     local ok, note = ready(key, view)
     if not ok then return say_dimmed(key, note) end
     RUN[key](view)
-    status_at = nil
+    status_at, status_job = nil, nil
 end
 
 -- The question's answers: Yes checks everything again, then sends; No (and Escape, leaving, closing, ...) says so.
@@ -527,7 +576,7 @@ local function answer_yes()
     local ok, note = ready("expedition", q.view)
     if not ok then return say_dimmed("expedition", note) end
     send_expedition()
-    status_at = nil
+    status_at, status_job = nil, nil
 end
 
 -- The keys ------------------------------------------------------------------------------------------------------------
@@ -583,18 +632,20 @@ local function is_covered()
     return false
 end
 
+local function is_nothing_on_keys()
+    if GUI.KeyboardDispatcher.Subscriber ~= nil or GUI.InputBlockingMenuOpen == true then return false end
+    if statics.crew.IsCommandInterfaceOpen == true then return false end
+    if statics.conversation.IsDialogOpen == true then return false end
+    return not is_covered()
+end
+
 -- Whether nothing else wants the keys now (the list at the top of this file), once a frame; unreadable: not, said once.
 local function are_keys_free(now)
     if keys_at == now then return keys_free_now end
     keys_at = now
     keys_free_now = false
     if not ensure_keys() then return false end
-    local ok, free = pcall(function()
-        if GUI.KeyboardDispatcher.Subscriber ~= nil or GUI.InputBlockingMenuOpen == true then return false end
-        if statics.crew.IsCommandInterfaceOpen == true then return false end
-        if statics.conversation.IsDialogOpen == true then return false end
-        return not is_covered()
-    end)
+    local ok, free = pcall(is_nothing_on_keys)
     if not ok then
         win.log_error_once("Manager.keys", free)
         warn_once("keys", get_texts().keys_off)
@@ -810,9 +861,9 @@ end
 -- each line as high as the panel allows (at most the window's line height).
 local function lay_out(view, sv, status_n)
     local w, h = sv.panel.Rect.Width, sv.panel.Rect.Height
-    local key = tostring(w) .. "x" .. tostring(h) .. ":" .. status_n
-    if sv.layout_key == key then return end
-    sv.layout_key = key
+    if sv.laid_w == w and sv.laid_h == h and sv.laid_n == status_n then return end
+    sv.laid_w, sv.laid_h, sv.laid_n = w, h, status_n
+    sv.logs_version = nil
     if sv.content ~= nil then
         local old = sv.content
         pcall(function() old.RectTransform.Parent = nil end)
@@ -866,25 +917,61 @@ local function lay_out(view, sv, status_n)
     pcall(function() content.Recalculate() end)
 end
 
+local RULE = string.rep("-", 48)
+
+-- The commands' lines (left: number and name; ok and note: ready's answer), worked out again only when what ready reads
+-- changed: the texts, the commands, the status, multiplayer, the research's name and the Trade tab's state in view.
+local function command_lines(view, sv, texts)
+    local seen = view ~= nil and view.tab_seen ~= nil and view.tab_seen.trade or nil
+    local seen_state, seen_tip = nil, nil
+    if seen ~= nil then seen_state, seen_tip = seen.state, seen.tip end
+    local mp, broken = is_multiplayer(), win.is_tab_broken("trade")
+    local c = sv.commands
+    if c ~= nil and c.texts == texts and c.built == built and c.build_failed == build_failed and c.status == status
+        and c.mp == mp and c.tech_name == tech_name and c.trade_tab == QO.trade_tab and c.broken == broken
+        and c.seen_state == seen_state and c.seen_tip == seen_tip then
+        return c
+    end
+    c = { texts = texts, built = built, build_failed = build_failed, status = status, mp = mp, tech_name = tech_name,
+        trade_tab = QO.trade_tab, broken = broken, seen_state = seen_state, seen_tip = seen_tip, }
+    for i, key in ipairs(M.COMMANDS) do
+        local ok, note = ready(key, view)
+        c[i] = { left = fill(texts.numbered, { n = i, command = texts.commands[key], }), note = note or "",
+            color = ok and "GREEN" or "DIM", }
+    end
+    sv.commands = c
+    return c
+end
+
 local function render(view, sv)
     local texts = get_texts()
     local now = get_time()
-    local stats = status_lines()
+    -- The status lines, again only when the status, the texts or the commands changed.
+    if sv.lines == nil or sv.lines_status ~= status or sv.lines_texts ~= texts or sv.lines_built ~= built then
+        sv.lines, sv.lines_status, sv.lines_texts, sv.lines_built = status_lines(), status, texts, built
+    end
+    local stats = sv.lines
     lay_out(view, sv, #stats)
-    show(sv.title, texts.title, "GREEN")
-    show(sv.rule, string.rep("-", 48), "GREEN")
-    for r, entry in ipairs(sv.stats) do show(entry, stats[r], "GREEN") end
-    for i, key in ipairs(M.COMMANDS) do
-        local ok, note = ready(key, view)
-        local entry = sv.cmd[key]
-        local color = ok and "GREEN" or "DIM"
-        show(entry.left, fill(texts.numbered, { n = i, command = texts.commands[key], }), color)
-        show(entry.right, note or "", color)
+    local lines = command_lines(view, sv, texts)
+    -- The title, the status and the commands, written again only when their lines or the layout changed.
+    if sv.drawn_content ~= sv.content or sv.drawn_stats ~= stats or sv.drawn_cmds ~= lines then
+        sv.drawn_content, sv.drawn_stats, sv.drawn_cmds = sv.content, stats, lines
+        show(sv.title, texts.title, "GREEN")
+        show(sv.rule, RULE, "GREEN")
+        for r, entry in ipairs(sv.stats) do show(entry, stats[r], "GREEN") end
+        for i, key in ipairs(M.COMMANDS) do
+            local entry, line = sv.cmd[key], lines[i]
+            show(entry.left, line.left, line.color)
+            show(entry.right, line.note, line.color)
+        end
     end
     local n = #sv.logs
-    for i = 1, n do
-        local item = log[#log - n + i]
-        show(sv.logs[i], item ~= nil and ("> " .. item.text) or "", (item ~= nil and item.warn) and "WARN" or "GREEN")
+    if sv.logs_version ~= log_version then
+        sv.logs_version = log_version
+        for i = 1, n do
+            local item = log[#log - n + i]
+            show(sv.logs[i], item ~= nil and ("> " .. item.text) or "", (item ~= nil and item.warn) and "WARN" or "GREEN")
+        end
     end
     local asking = question ~= nil
     if sv.asking ~= asking then
@@ -949,19 +1036,24 @@ function M.state(now)
     return "ok", texts.tab_tip
 end
 
--- Shown: the commands built (once a round), then the status read when due. Not shown (the tab left): the question is
--- No, and the next show syncs and reads at once.
+-- Shown: the commands built (once a round), then the status read when due, a step of it each frame until complete (the
+-- time: the timing line's "manager read"). Not shown (the tab left): the question is No, a read in progress dropped,
+-- and the next show syncs, lists the resources and reads at once.
 function M.read(now, shown)
     if not shown then
         answer_no()
         sync_due, status_at = true, nil
+        status_job, res_cache = nil, nil
         return
     end
+    local started = win.clock()
     ensure_built()
-    if status_at == nil or now - status_at >= M.STATUS_INTERVAL then
+    if status_job == nil and (status_at == nil or now - status_at >= M.STATUS_INTERVAL) then
         status_at = now
-        read_status()
+        start_status()
     end
+    if status_job ~= nil then step_status() end
+    site.timed("manager read", win.clock() - started)
 end
 
 function M.build(view)
@@ -971,16 +1063,24 @@ function M.build(view)
 end
 
 function M.render(view, sv)
-    return render(view, sv)
+    local started = win.clock()
+    local drawing = render(view, sv)
+    site.timed("manager draw", win.clock() - started)
+    return drawing
 end
 
--- Every frame: the question is No once no window is shown, or the tab can no longer be used or was left. Then a key
+-- Every frame: the question is No once no window is shown, or the tab can no longer be used or was left; with no window
+-- open a status read in progress is dropped (and the timing line said, once: site.windows_closed). Then a key
 -- press the hotbar patch kept for this tab, or one in a tick the keys are this tab's, is acted on if its window still
 -- shows the tab and still nothing else wants the keys (asked afresh: the GUI's clicks ran since the hotbar); then the
 -- keys are no longer this tab's until a window showing it finds them free again (render).
 function M.tick(any_open)
     local now = get_time()
     if question ~= nil and (not any_open or not frame_ok or question.view.tab ~= M.id) then answer_no() end
+    if not any_open then
+        status_job = nil
+        site.windows_closed()
+    end
     local view = armed_view
     keys_at = nil
     local ours = any_open and view ~= nil and view.tab == M.id and (hotbar_took or keys_ours(now)) and are_keys_free(now)
@@ -992,6 +1092,7 @@ end
 function M.on_open()
     texts_cache = nil
     sync_due, status_at = true, nil
+    status_job, res_cache = nil, nil
 end
 
 -- A window showing the tab put away or closed: its question is No.
@@ -1005,8 +1106,9 @@ function M.round_end()
     issued_at = {}
     built, build_failed = nil, nil
     status, status_at, sync_due = nil, nil, true
+    status_job, res_cache = nil, nil
     tech_name = nil
-    log = {}
+    log, log_version = {}, log_version + 1
     armed_until, armed_view, hotbar_took = nil, nil, false
 end
 
@@ -1022,7 +1124,7 @@ end
 -- The tab's state for tests and the console.
 function M.get_state()
     return { built = built, build_failed = build_failed, status = status, log = log, question = question,
-        armed_until = armed_until, keys = keys, }
+        armed_until = armed_until, keys = keys, reading = status_job ~= nil, }
 end
 
 -- qm: the Quartermaster table; addon: QuartermasterOutpost (its site, trade and manager loaded). Raises without the
@@ -1040,8 +1142,9 @@ function M.install(quartermaster, addon)
     frame_ok = false
     built, build_failed, said_left_out = nil, nil, {}
     api, status, status_at, sync_due = nil, nil, nil, true
+    status_job, res_cache = nil, nil
     said_unread, tech_name, warned = {}, nil, {}
-    log = {}
+    log, log_version = {}, 0
     question = nil
     armed_until, armed_view, keys_at, keys_free_now, hotbar_took = nil, nil, nil, false, false
     keys, patched, statics, colors = nil, false, nil, nil

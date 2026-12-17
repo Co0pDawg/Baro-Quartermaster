@@ -14936,7 +14936,8 @@ run_test("SL21 a read's work a frame is bounded by the mod's clock: it stops onc
 end)
 
 run_test("SL22 the game's list call: once per read and timed; the next periodic read no sooner than READ_INTERVAL and "
-    .. "50 times its duration after the last; at once after a sale; a slow one said once per load", function()
+    .. "500 times its duration after the last, 30 s at most; 50 times when the tab was left and is shown again; at once "
+    .. "after a sale; a slow one said once per load", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local tablet = Quartermaster.tablet
@@ -14953,21 +14954,38 @@ run_test("SL22 the game's list call: once per read and timed; the next periodic 
     end
     qm_think(env)
     local view = sl_view(W)
+    eq("SL22 a fast list (1 ms): READ_INTERVAL", sell.wait(0.001, false), sell.READ_INTERVAL)
+    check("SL22 a 10 ms list: 5 s", math.abs(sell.wait(0.010, false) - 5) < 0.001, tostring(sell.wait(0.010, false)))
+    eq("SL22 a 100 ms list: 30 s at most", sell.wait(0.1, false), 30)
+    check("SL22 a 100 ms list, the tab shown again: 5 s", math.abs(sell.wait(0.1, true) - 5) < 0.001,
+        tostring(sell.wait(0.1, true)))
+    eq("SL22 a very slow list, the tab shown again: 30 s at most", sell.wait(2, true), 30)
     sl_open(env, view)
     eq("SL22 shown: read at once, one list call", W.reads, 1)
-    for _ = 1, 4 do
+    for _ = 1, 29 do
         env.now = env.now + 1
         qm_frame(env)
     end
-    eq("SL22 4 s later (READ_INTERVAL passed): no read yet, 50 x 100 ms is 5 s", W.reads, 1)
+    eq("SL22 29 s later: no read yet", W.reads, 1)
     env.now = env.now + 1.01
     sl_settle(env, view)
-    eq("SL22 5 s later: read", W.reads, 2)
+    eq("SL22 30 s later: read", W.reads, 2)
     eq("SL22 a slow list said, with its numbers", qm_count_logs(env, "the game's list of sellable items took 100.0 ms",
         "5 items", "frames"), 1)
-    env.now = env.now + 5.01
+    -- Another tab and back: the old list shows meanwhile, read again once 5 s (50 x 100 ms) have passed since the last.
+    view.tab_buttons.manifest.OnClicked()
+    env.now = env.now + 4
+    qm_frame(env)
+    view.tab_buttons.sell.OnClicked()
+    qm_frame(env)
+    eq("SL22 back 4 s after the last read: not read again", W.reads, 2)
+    check("SL22 the last list still shown", Quartermaster.sell_tab.get_sell().result ~= nil, "no list")
+    env.now = env.now + 1.01
     sl_settle(env, view)
-    eq("SL22 the next: read", W.reads, 3)
+    eq("SL22 5 s after it: read", W.reads, 3)
+    env.now = env.now + 5.01
+    qm_frame(env)
+    eq("SL22 staying on the tab: the long wait again", W.reads, 3)
     eq("SL22 said once per load", qm_count_logs(env, "the game's list of sellable items took"), 1)
     -- A sale: the list read again at once.
     sl_click(view, "divingknife", 0, "qm_sell_more")

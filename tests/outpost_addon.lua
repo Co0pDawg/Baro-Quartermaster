@@ -913,7 +913,7 @@ return function(h)
     end)
 
     run_test("OA2 where it shows: the outpost place and the Transfer tab by terminals, away hidden, the setting, the walk "
-        .. "at most once a second and at once when a window opens", function()
+        .. "every SCAN_INTERVAL with both terminals found and at once when a window opens", function()
         local W = ox_world()
         local tab, site = QuartermasterOutpost.transfer_tab, QuartermasterOutpost.site
         local function states()
@@ -963,13 +963,19 @@ return function(h)
         Game.GameSession.Campaign = {}
         settle_scan()
         eq("OA2 back: ok", states(), "ok/ok")
-        -- The walk: one a second at most, over frames.
+        -- The walk, both terminals found: one every SCAN_INTERVAL (10 s) at most, over frames.
+        eq("OA2 the interval", site.SCAN_INTERVAL .. "/" .. site.SCAN_INTERVAL_MISSING, "10/3")
+        site.window_opened()
+        states() -- a walk starts now, and ends in this frame
         scans = W.outpost_scans
         for _ = 1, 30 do states() end
         eq("OA2 frames within a second: no new walk", W.outpost_scans, scans)
+        W.env.advance(W.env.now + site.SCAN_INTERVAL - 1)
+        for _ = 1, 3 do states() end
+        eq("OA2 a second short of SCAN_INTERVAL: no new walk", W.outpost_scans, scans)
         W.env.advance(W.env.now + 1)
         for _ = 1, 3 do states() end
-        eq("OA2 a second on: one new walk", W.outpost_scans, scans + 1)
+        eq("OA2 SCAN_INTERVAL on: one new walk", W.outpost_scans, scans + 1)
         site.window_opened()
         states()
         eq("OA2 a window opens: a walk at once", W.outpost_scans, scans + 2)
@@ -1376,10 +1382,11 @@ return function(h)
         end
         eq("OA9 all 10 aboard: 6 marked to sell, the 4 for you unmarked", aboard .. "/" .. marks, "10/6")
         eq("OA9 RemoveTag took an Identifier", W.tag_calls.remove >= 4, true)
-        -- Picked by hand: a marked tank taken with + loses its mark.
+        -- Picked by hand: a marked tank taken with + loses its mark (added once the read after the transfer ended).
+        ox_settle(W)
         local tank = ox_add(W, P.oxygentank, W.outpost, { into = W.out_cab, })
         tank.AddTag("qm_for_sale")
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         qm_find(sv.list.Content, "qm_xfer_row:oxygentank|0").FindChild("qm_xfer_more", true):OnClicked()
         eq("OA9 by hand: no split", tab.get_state().split.take["oxygentank|0"], nil)
@@ -1397,9 +1404,9 @@ return function(h)
         local tab = QuartermasterOutpost.transfer_tab
         local first = tab.get_state().result
         W.env.fail_sub_scan = true
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         eq("OA10 the last list kept", tab.get_state().result, first)
         local said = 0
@@ -1417,7 +1424,7 @@ return function(h)
         W.out_cab.OwnInventory._remove(gone)
         remove_from(W.outpost_items, gone)
         gone.Removed = true
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         eq("OA10 cut to the two left", tab.get_state().cart.take["oxygentank|0"], 2)
         stale.Buttons[1].OnClicked()
@@ -1673,7 +1680,7 @@ return function(h)
         end
         qm_find(view.root, "qm_xfer_more"):OnClicked()
         -- A read starting as Yes is clicked: dropped, so the one after the transfer is fresh.
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         local clock = Quartermaster.tablet.clock
         Quartermaster.tablet.clock = slow_clock()
         local box = boxed()
@@ -1688,14 +1695,14 @@ return function(h)
 
         local more = {}
         for i = 1, 3 do more[i] = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         for _ = 1, 4 do qm_find(view.root, "qm_xfer_more"):OnClicked() end
         tab.get_state().split.take["oxygentank|0"] = { for_you = 2, to_sell = 2, }
         W.out_cab.OwnInventory._remove(more[1])
         remove_from(W.outpost_items, more[1])
         more[1].Removed = true
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         local s = tab.get_state().split.take["oxygentank|0"]
         -- Three copies are left, two of them clean and full: a line Suggest filled is cut to those two.
@@ -1997,28 +2004,30 @@ return function(h)
         n = counting(W)
         local view, sv = ox_open(W)
         local at = n.reads
-        for _ = 1, 5 do wait(W, 0.5) end
+        local interval = QuartermasterOutpost.transfer_tab.READ_INTERVAL
+        eq("OA18 READ_INTERVAL", interval, 10)
+        for _ = 1, 5 do wait(W, (interval - 0.5) / 5) end
         eq("OA18 none before READ_INTERVAL", n.reads, at)
         wait(W, 0.6)
         eq("OA18 one at READ_INTERVAL", n.reads, at + 1)
         ox_settle(W)
         -- Failing: tried again READ_INTERVAL later, said once; a good read lets the next failure be said again.
         W.env.fail_sub_scan = true
-        wait(W, 3.1)
+        wait(W, interval + 0.1)
         ox_settle(W)
         at = n.reads
         for _ = 1, 5 do qm_frame(W.env) end
-        wait(W, 2.5)
+        wait(W, interval - 0.5)
         eq("OA18 failing: not again within READ_INTERVAL", n.reads, at)
         wait(W, 0.6)
         ox_settle(W)
         eq("OA18 failing: again after it", n.reads, at + 1)
         eq("OA18 failing: said once", said(W), 1)
         W.env.fail_sub_scan = false
-        wait(W, 3.1)
+        wait(W, interval + 0.1)
         ox_settle(W)
         W.env.fail_sub_scan = true
-        wait(W, 3.1)
+        wait(W, interval + 0.1)
         ox_settle(W)
         eq("OA18 a failure after a good read: said again", said(W), 2)
         -- A transfer that ends within the wait after a failure: the read after it starts at once.
@@ -2043,9 +2052,10 @@ return function(h)
         table.insert(W.outpost_items, 1, bad)
         ox_terminal(W, W.outpost)
         ox_terminal(W, W.main)
+        -- Five steps past SCAN_INTERVAL: a walk starts whatever was found.
         local function settle_scan()
             for _ = 1, 5 do
-                W.env.advance(W.env.now + 1.1)
+                W.env.advance(W.env.now + site.SCAN_INTERVAL / 5 + 0.1)
                 tab.state(W.env.now)
                 site.place.state(W.env.now)
             end
@@ -2604,6 +2614,582 @@ return function(h)
         check("OA28 spread over frames", frames >= 10, tostring(frames))
     end)
 
+    run_test("OA29 the list on a slow clock: a line built has its texts at once, one line a frame; a read's new texts "
+        .. "reach the lines a few a frame; a clicked line shows its quantity the next frame, ahead of the rest; a click "
+        .. "every frame leaves no line unwritten", function()
+        local W = ox_station()
+        local cab = ox_cab(W, W.outpost, { name = "bigcab", slots = 40, })
+        local sub_cab = ox_cab(W, W.main, { name = "bigsubcab", slots = 40, hull = W.hold, })
+        local types = {}
+        for i = 1, 30 do
+            types[i] = ox_type(W, "thing" .. i, string.format("Thing %02d", i), QM_CAT.Equipment)
+            ox_add(W, types[i], W.outpost, { into = cab, })
+        end
+        local _, sv = ox_open(W)
+        local tab = ox_tab()
+        local function key(i) return "thing" .. i .. "|0" end
+        local function entry(i) return sv.entries["take\1" .. key(i)] end
+        local function count_entries()
+            local n = 0
+            for _ in pairs(sv.entries) do n = n + 1 end
+            return n
+        end
+        for _ = 1, 100 do
+            if sv.walk == nil and sv.pass == nil then break end
+            qm_frame(W.env)
+        end
+        eq("OA29 listed", ox_line(sv, "take", key(30)), "1/Sub: 0/0/")
+        local clock = Quartermaster.tablet.clock
+        Quartermaster.tablet.clock = slow_clock()
+        -- Built again (a new width): one line a frame, each with its texts in the frame it is built.
+        sv.width = nil
+        local frames, most, unwritten = 0, 0, 0
+        repeat
+            local before = frames == 0 and 0 or count_entries()
+            qm_frame(W.env)
+            frames = frames + 1
+            local n = count_entries()
+            if n - before > most then most = n - before end
+            for _, e in pairs(sv.entries) do
+                if e.here_text ~= "1" or e.other_text ~= "Sub: 0" or e.qty_text ~= "0" then unwritten = unwritten + 1 end
+            end
+        until sv.walk == nil or frames > 100
+        eq("OA29 built again: one line a frame", most, 1)
+        check("OA29 over frames", frames >= 30, tostring(frames))
+        eq("OA29 each line written as it is built", unwritten, 0)
+        eq("OA29 the walk's end: nothing left to write", sv.pass, nil)
+        local right = 0
+        for i = 1, 30 do
+            if ox_line(sv, "take", key(i)) == "1/Sub: 0/0/" then right = right + 1 end
+        end
+        eq("OA29 every line listed and right", right, 30)
+        -- A copy of each aboard: the read's new texts a few lines a frame.
+        for i = 1, 30 do ox_add(W, types[i], W.main, { into = sub_cab, }) end
+        local version = tab.get_state().version
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        for _ = 1, 2000 do
+            qm_frame(W.env)
+            if tab.get_state().version ~= version then break end
+        end
+        check("OA29 the read ended", tab.get_state().version ~= version and not tab.get_state().reading)
+        local function sub_ones()
+            local k = 0
+            for i = 1, 30 do
+                if entry(i).other_text == "Sub: 1" then k = k + 1 end
+            end
+            return k
+        end
+        check("OA29 the new texts: not all in one frame", sub_ones() <= 2, tostring(sub_ones()))
+        -- The last line clicked: its quantity (and the rest of its texts) the next frame, before the pass gets there.
+        qm_find(sv.list.Content, "qm_xfer_row:" .. key(30)).FindChild("qm_xfer_more", true):OnClicked()
+        qm_frame(W.env)
+        eq("OA29 the clicked line the next frame", entry(30).qty_text .. "/" .. entry(30).other_text, "1/Sub: 1")
+        check("OA29 ahead of the rest", entry(29).other_text == "Sub: 0" and sub_ones() <= 5, tostring(sub_ones()))
+        -- A click every frame (the first line, more and less in turn): the pass goes on round the lines all the same.
+        for f = 1, 40 do
+            local row = qm_find(sv.list.Content, "qm_xfer_row:" .. key(1))
+            row.FindChild(f % 2 == 1 and "qm_xfer_more" or "qm_xfer_less", true):OnClicked()
+            qm_frame(W.env)
+            if f % 2 == 1 then eq("OA29 frame " .. f .. ": the clicked line", entry(1).qty_text, "1") end
+        end
+        eq("OA29 clicks every frame: every line written", sub_ones(), 30)
+        for _ = 1, 40 do
+            if sv.pass == nil then break end
+            qm_frame(W.env)
+        end
+        Quartermaster.tablet.clock = clock
+        right = 0
+        for i = 1, 29 do
+            if ox_line(sv, "take", key(i)) == "1/Sub: 1/0/" then right = right + 1 end
+        end
+        eq("OA29 in the end every line right", right .. "/" .. ox_line(sv, "take", key(30)), "29/1/Sub: 1/1/")
+    end)
+
+    run_test("OA30 the lines' order: by name, then quality, the same as the old comparator (name, then quality as a "
+        .. "number) on names that differ in case, spaces, punctuation and digits", function()
+        local W = ox_station()
+        local cab = ox_cab(W, W.outpost, { name = "bigcab", slots = 100, })
+        local names = { "Ab", "Ab c", "ab", "B", "a-b", "Zeta", "zeta", "Steel Bar", "Steel bar", "10 mm", "9 mm",
+            "\195\137b\195\168ne", "_under", "a b", "a  b", "A", "Ab", "b", }
+        local want_n = 0
+        for i, name in ipairs(names) do
+            local p = ox_type(W, "n" .. i, name, QM_CAT.Equipment)
+            local qs = i % 2 == 1 and { 3, 0, 2, 1, } or { 2, 0, }
+            for _, q in ipairs(qs) do ox_add(W, p, W.outpost, { into = cab, q = q, }) end
+            want_n = want_n + #qs
+        end
+        ox_open(W)
+        local lines = ox_tab().get_state().result.lines.take
+        local function old_before(a, b)
+            if a.name ~= b.name then return (a.name or "") < (b.name or "") end
+            local qa, qb = a.q, b.q
+            if type(qa) == "number" and type(qb) == "number" then return qa < qb end
+            return tostring(qa) < tostring(qb)
+        end
+        local old = {}
+        for i, line in ipairs(lines) do old[i] = line end
+        table.sort(old, old_before)
+        local function order(list)
+            local out = {}
+            for i, line in ipairs(list) do out[i] = tostring(line.name) .. "|" .. tostring(line.q) end
+            return table.concat(out, "\n")
+        end
+        eq("OA30 every line", #lines, want_n)
+        eq("OA30 the old comparator's order", order(lines), order(old))
+    end)
+
+    run_test("OA31 a read that shows the same: no new version, nothing written or laid out again, its fresh items kept "
+        .. "(a transfer moves them); a read after a failed one is a new version", function()
+        local W = ox_station()
+        local old = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        ox_add(W, W.P.steel, W.outpost, { into = W.out_cab, })
+        local _, sv = ox_open(W)
+        local tab = ox_tab()
+        local T = Quartermaster.tablet
+        local counts, wrapped = {}, {}
+        local function count(obj, name)
+            local real = obj[name]
+            wrapped[#wrapped + 1] = { obj, name, real, }
+            obj[name] = function(...)
+                counts[name] = (counts[name] or 0) + 1
+                return real(...)
+            end
+        end
+        count(T.ui, "set_text")
+        count(T.ui, "set_fit")
+        count(T.ui, "apply_layout")
+        count(T, "update_category_buttons")
+        local function written()
+            return (counts.set_text or 0) .. "/" .. (counts.set_fit or 0) .. "/" .. (counts.apply_layout or 0) .. "/"
+                .. (counts.update_category_buttons or 0)
+        end
+        -- The same lines from fresh copies: the old tank gone, a new one in its place.
+        remove_from(W.outpost_items, old)
+        old.Removed = true
+        local fresh = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        local version = tab.get_state().version
+        counts = {}
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        ox_settle(W)
+        eq("OA31 the same: no new version", tab.get_state().version, version)
+        eq("OA31 nothing written or laid out", written(), "0/0/0/0")
+        eq("OA31 the fresh copy kept", tab.get_state().result.by_key.take["oxygentank|0"].full[1], fresh)
+        qm_find(sv.list.Content, "qm_xfer_row:oxygentank|0").FindChild("qm_xfer_more", true):OnClicked()
+        sv.transfer.OnClicked()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        ox_settle(W)
+        eq("OA31 the transfer moved the fresh copy", tostring(fresh.Submarine == W.main) .. "/"
+            .. tostring(old.Submarine == W.main), "true/false")
+        -- A failed read, then one that shows the same as the last good one: a new version.
+        local site = QuartermasterOutpost.site
+        local population = site.population
+        site.population = function() error("simulated finish failure", 0) end
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        ox_settle(W)
+        site.population = population
+        local failed = tab.get_state().version
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        ox_settle(W)
+        check("OA31 a read after a failed one: a new version", tab.get_state().version > failed,
+            tab.get_state().version .. " after " .. failed)
+        version = tab.get_state().version
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        ox_settle(W)
+        eq("OA31 the one after that shows the same: no new version", tab.get_state().version, version)
+        for _, w in ipairs(wrapped) do w[1][w[2]] = w[3] end
+    end)
+
+    run_test("OA31b a read that differs from the last in any one thing the list shows is a new version, and the line's "
+        .. "text follows; Locate gets a read's fresh finders with the version unchanged", function()
+        local W = ox_station()
+        ox_add(W, W.P.steel, W.outpost, { into = W.out_cab, })
+        ox_add(W, W.P.steel, W.main, { into = W.sub_cab, })
+        local _, sv = ox_open(W)
+        local tab = ox_tab()
+        local key = "steel|0"
+        local locate = Quartermaster.tablet.locate
+        local real, pointed = locate.set_devices, 0
+        locate.set_devices = function(...)
+            pointed = pointed + 1
+            return real(...)
+        end
+        local function read_again()
+            local version = tab.get_state().version
+            W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+            ox_settle(W)
+            ox_settle(W)
+            return tab.get_state().version - version
+        end
+        eq("OA31b the same: no new version", read_again(), 0)
+        check("OA31b the same: Locate pointed at the fresh finders", pointed > 0, tostring(pointed))
+        locate.set_devices = real
+        -- The last result made to differ in one thing: the next read (the real items, unchanged) is a change from it.
+        local function line(which)
+            for _, l in ipairs(tab.get_state().result.lines[which]) do
+                if l.key == key then return l end
+            end
+            error("no line " .. which)
+        end
+        local cases = {
+            { "a Take line's count", function() line("take").count = 7 end, },
+            { "a Take line's name", function() line("take").name = "x" end, },
+            { "a Take line's label", function() line("take").label = "x" end, },
+            { "a Take line's quality", function() line("take").has_quality = "x" end, },
+            { "a Take line's categories", function() line("take").categories = { [99] = true, } end, },
+            { "a Take line fewer", function() table.remove(tab.get_state().result.lines.take) end, },
+            { "the sub's count on the Take side", function() tab.get_state().result.other.take[key] = 7 end, },
+            { "a Send line's count", function() line("send").count = 7 end, },
+            { "the outpost's count on the Send side", function() tab.get_state().result.other.send[key] = 7 end, },
+            { "the items left out", function() tab.get_state().result.skipped = 3 end, },
+        }
+        for _, case in ipairs(cases) do
+            case[2]()
+            eq("OA31b " .. case[1] .. ": a new version", read_again(), 1)
+            eq("OA31b " .. case[1] .. ": then the same", read_again(), 0)
+        end
+        eq("OA31b one on each side", ox_line(sv, "take", key), "1/Sub: 1/0/")
+        ox_add(W, W.P.steel, W.main, { into = W.sub_cab, })
+        eq("OA31b one more on the sub: a new version", read_again(), 1)
+        eq("OA31b its text follows", ox_line(sv, "take", key), "1/Sub: 2/0/")
+    end)
+
+    run_test("OA32 the read's budget: READ_BUDGET for the first read and one after a transfer, READ_BUDGET_ROUTINE for "
+        .. "the rest; a read at once when the tab is shown, after a transfer and when a window opens", function()
+        local W = ox_station()
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        ox_add(W, W.P.steel, W.outpost, { into = W.out_cab, })
+        local tab = ox_tab()
+        eq("OA32 the budgets", tab.READ_BUDGET .. "/" .. tab.READ_BUDGET_ROUTINE .. "/" .. tab.READ_INTERVAL,
+            "0.003/0.0015/10")
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        Quartermaster.tablet.clock = slow_clock()
+        local function finish()
+            for _ = 1, 500 do
+                if not tab.get_state().reading then return end
+                qm_frame(W.env)
+            end
+        end
+        local function show()
+            qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+            qm_frame(W.env)
+        end
+        show()
+        eq("OA32 the first read: at once, READ_BUDGET", tab.get_state().read_budget, tab.READ_BUDGET)
+        finish()
+        W.env.advance(W.env.now + tab.READ_INTERVAL - 1)
+        qm_frame(W.env)
+        eq("OA32 none before READ_INTERVAL", tab.get_state().reading, false)
+        W.env.advance(W.env.now + 1)
+        qm_frame(W.env)
+        eq("OA32 a routine read: READ_BUDGET_ROUTINE", tab.get_state().read_budget, tab.READ_BUDGET_ROUTINE)
+        finish()
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        qm_frame(W.env)
+        show()
+        eq("OA32 shown again: at once, READ_BUDGET_ROUTINE", tab.get_state().read_budget, tab.READ_BUDGET_ROUTINE)
+        finish()
+        -- A transfer: the read after it at once, with READ_BUDGET.
+        local sv = view.outpost_transfer
+        for _ = 1, 100 do
+            if sv.walk == nil and sv.pass == nil then break end
+            qm_frame(W.env)
+        end
+        qm_find(sv.list.Content, "qm_xfer_row:oxygentank|0").FindChild("qm_xfer_more", true):OnClicked()
+        sv.transfer.OnClicked()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        for _ = 1, 60 do
+            qm_frame(W.env)
+            if tab.get_state().reading then break end
+        end
+        eq("OA32 after a transfer: READ_BUDGET", tostring(QuartermasterOutpost.move.running()) .. "/"
+            .. tostring(tab.get_state().read_budget), "false/" .. tab.READ_BUDGET)
+        finish()
+        -- The window closed and opened again: at once.
+        W.put_away(W.captain)
+        for _ = 1, 3 do qm_frame(W.env) end
+        W.captain._held = { W.tablet, }
+        qm_frame(W.env)
+        view = h.qm_tablet_view(W)
+        if view.tab ~= "outpost_transfer" then show() end
+        eq("OA32 a window opened: at once, READ_BUDGET_ROUTINE", tab.get_state().read_budget, tab.READ_BUDGET_ROUTINE)
+    end)
+
+    run_test("OA33 the walk's cadence: at once when a window opens, then every SCAN_INTERVAL with a terminal found on "
+        .. "both sides, SCAN_INTERVAL_MISSING otherwise; between walks the terminals found are checked every "
+        .. "CHECK_INTERVAL, one detached, removed or off its side starting a walk at once; a check that raises is "
+        .. "logged once and starts a walk; a frame with nothing due walks and checks nothing", function()
+        local W = ox_world()
+        local site = QuartermasterOutpost.site
+        local tab = ox_tab()
+        local function frame()
+            tab.state(W.env.now)
+            site.place.state(W.env.now)
+        end
+        local checks = 0
+        for _, sub in ipairs({ W.main, W.outpost, }) do
+            local real = sub.IsEntityFoundOnThisSub
+            sub.IsEntityFoundOnThisSub = function(...)
+                checks = checks + 1
+                if W.check_raises then error("simulated check failure", 0) end
+                return real(...)
+            end
+        end
+        local function walks() return W.outpost_scans + W.sub_scans end
+        local function both() return site.found().outpost == true and site.found().sub == true end
+        eq("OA33 the intervals", site.SCAN_INTERVAL .. "/" .. site.SCAN_INTERVAL_MISSING .. "/" .. site.CHECK_INTERVAL,
+            "10/3/1")
+        site.clock = function() return 0 end -- a whole walk fits in one frame, however busy the machine
+        -- Only the outpost's terminal: a walk at once, then every SCAN_INTERVAL_MISSING.
+        local t_out = ox_terminal(W, W.outpost)
+        site.window_opened()
+        local n = walks()
+        frame()
+        eq("OA33 a window opens: a walk at once", walks(), n + 2)
+        eq("OA33 the outpost's terminal found", tostring(site.found().outpost) .. "/" .. tostring(site.found().sub),
+            "true/false")
+        n = walks()
+        W.env.advance(W.env.now + site.SCAN_INTERVAL_MISSING - 0.5)
+        frame()
+        eq("OA33 one side missing: none before SCAN_INTERVAL_MISSING", walks(), n)
+        W.env.advance(W.env.now + 0.5)
+        frame()
+        eq("OA33 one side missing: a walk at SCAN_INTERVAL_MISSING", walks(), n + 2)
+        -- Both found: frames with nothing due do nothing; a check every CHECK_INTERVAL; a walk every SCAN_INTERVAL.
+        local t_sub = ox_terminal(W, W.main)
+        W.env.advance(W.env.now + site.SCAN_INTERVAL_MISSING)
+        frame()
+        eq("OA33 both found", both(), true)
+        n, checks = walks(), 0
+        for _ = 1, 30 do frame() end
+        eq("OA33 frames with nothing due: nothing walked or checked", walks() .. "/" .. checks, n .. "/0")
+        W.env.advance(W.env.now + site.CHECK_INTERVAL)
+        frame()
+        eq("OA33 a check: each terminal once, nothing walked", walks() .. "/" .. checks, n .. "/2")
+        for _ = 1, 10 do frame() end
+        eq("OA33 one check a CHECK_INTERVAL", checks, 2)
+        for _ = 1, site.SCAN_INTERVAL - 2 do
+            W.env.advance(W.env.now + 1)
+            frame()
+        end
+        eq("OA33 both found: none before SCAN_INTERVAL", walks(), n)
+        W.env.advance(W.env.now + 1)
+        frame()
+        eq("OA33 both found: a walk at SCAN_INTERVAL", walks(), n + 2)
+        -- A terminal found that is gone: a walk at the next check, which finds it gone.
+        local other = { _clr_type = "Barotrauma.Submarine", ID = 901, TeamID = "Team1", Info = { Type = "Player", }, }
+        local cases = {
+            { "detached", function() for comp in t_sub.Components do comp.Attached = false end end,
+                function() for comp in t_sub.Components do comp.Attached = true end end, },
+            { "removed", function() t_out.Removed = true end, function() t_out.Removed = false end, },
+            { "off its side", function()
+                remove_from(W.sub_items, t_sub)
+                t_sub.Submarine = other
+            end, function() relocate(W, t_sub, W.main) end, },
+        }
+        for _, case in ipairs(cases) do
+            case[2]()
+            n = walks()
+            W.env.advance(W.env.now + site.CHECK_INTERVAL)
+            frame()
+            eq("OA33 " .. case[1] .. ": a walk at the next check", walks(), n + 2)
+            eq("OA33 " .. case[1] .. ": found gone", both(), false)
+            case[3]()
+            W.env.advance(W.env.now + site.SCAN_INTERVAL_MISSING)
+            frame()
+            eq("OA33 " .. case[1] .. ": back, found again", both(), true)
+        end
+        -- A check that raises: logged once, and a walk.
+        W.check_raises = true
+        n = walks()
+        W.env.advance(W.env.now + site.CHECK_INTERVAL)
+        frame()
+        eq("OA33 a check that raises: a walk", walks(), n + 2)
+        W.env.advance(W.env.now + site.CHECK_INTERVAL)
+        frame()
+        W.check_raises = false
+        site.clock = os.clock
+        eq("OA33 logged once", #logs_with(W.env, "Outpost.terminal check: simulated check failure"), 1)
+        eq("OA33 the findings kept", both(), true)
+    end)
+
+    run_test("OA34 the timing line: when no window is open any more after one showed an add-on tab, its worst frame of "
+        .. "add-on work and that frame's longest step, once, at SLOW_FRAME or more only; never for a window that showed "
+        .. "no add-on tab", function()
+        local W = ox_station()
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        local T = Quartermaster.tablet
+        -- The window's clock stands still but for 18 ms at the read's first pass, and 20 ms at the outpost's walk.
+        local t = 0
+        T.clock = function() return t end
+        local slow_pass, slow_walk = nil, nil
+        local new_pass = T.manifest.new_pass
+        T.manifest.new_pass = function(...)
+            if slow_pass ~= nil then t, slow_pass = t + slow_pass, nil end
+            return new_pass(...)
+        end
+        local get_items = W.outpost.GetItems
+        W.outpost.GetItems = function(...)
+            if slow_walk ~= nil then t = t + slow_walk end
+            return get_items(...)
+        end
+        local function said() return logs_with(W.env, "outpost tabs: worst frame") end
+        local function close()
+            W.put_away(W.captain)
+            for _ = 1, 3 do qm_frame(W.env) end
+        end
+        local function reopen()
+            W.captain._held = { W.tablet, }
+            ox_settle(W)
+            return h.qm_tablet_view(W)
+        end
+        eq("OA34 SLOW_FRAME", QuartermasterOutpost.site.SLOW_FRAME, 0.008)
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        slow_pass = 0.018
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        ox_settle(W)
+        eq("OA34 the slow pass ran", slow_pass, nil)
+        eq("OA34 nothing said while open", #said(), 0)
+        close()
+        eq("OA34 closed: the line", said()[1] ~= nil and said()[1]:match("outpost tabs: .*$") or nil,
+            "outpost tabs: worst frame 18.0 ms (transfer read)")
+        for _ = 1, 5 do qm_frame(W.env) end
+        eq("OA34 said once", #said(), 1)
+        -- Opened again, nothing slow: no line.
+        view = reopen()
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        ox_settle(W)
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        ox_settle(W)
+        close()
+        eq("OA34 under SLOW_FRAME: no line", #said(), 1)
+        -- A window on the Manifest only, its walk slow: no line.
+        slow_walk = 0.02
+        view = reopen()
+        slow_walk = nil
+        eq("OA34 the window on the Manifest", view.tab, "manifest")
+        close()
+        eq("OA34 no add-on tab shown: no line", #said(), 1)
+        T.manifest.new_pass = new_pass
+        -- The list's layout slow (20 ms, once): its own step, "transfer layout".
+        view = reopen()
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        ox_settle(W)
+        local slow_layout = nil
+        local ui = T.ui
+        local apply, append = ui.apply_layout, ui.append_layout
+        local function slow() if slow_layout ~= nil then t, slow_layout = t + slow_layout, nil end end
+        ui.apply_layout = function(...) slow() return apply(...) end
+        ui.append_layout = function(...) slow() return append(...) end
+        slow_layout = 0.02
+        qm_find(view.root, "qm_xfer_side:send").OnClicked()
+        for _ = 1, 5 do qm_frame(W.env) end
+        eq("OA34 the slow layout ran", slow_layout, nil)
+        close()
+        ui.apply_layout, ui.append_layout = apply, append
+        eq("OA34 the layout: its own step", said()[2] ~= nil and said()[2]:match("outpost tabs: .*$") or nil,
+            "outpost tabs: worst frame 20.0 ms (transfer layout)")
+    end)
+
+    run_test("OA35 the list shown as its lines come while it shows none or another side's: the reading text and the old "
+        .. "side's lines go at once, a shown line can be clicked and is kept written while the rest is built, the end "
+        .. "clears nothing again and leaves the list as one layout would; a side already built shows in one frame",
+        function()
+        local W = ox_station()
+        local cab = ox_cab(W, W.outpost, { name = "bigcab", slots = 40, })
+        local sub_cab = ox_cab(W, W.main, { name = "bigsubcab", slots = 40, hull = W.hold, })
+        for i = 1, 30 do
+            local p = ox_type(W, "thing" .. i, string.format("Thing %02d", i), QM_CAT.Equipment)
+            ox_add(W, p, W.outpost, { into = cab, })
+            ox_add(W, p, W.main, { into = sub_cab, })
+        end
+        -- A record that raises: the partial note on top.
+        ox_type(W, "oddity", "Oddity", QM_CAT.Equipment)
+        local odd = ox_add(W, W.P.oddity, W.outpost, { into = cab, })
+        rawset(odd, "Tags", nil)
+        local mt = getmetatable(odd)
+        local base_index = mt.__index
+        mt.__index = function(tbl, key)
+            if key == "Tags" then error("simulated Tags failure", 0) end
+            return base_index(tbl, key)
+        end
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        local tab = ox_tab()
+        Quartermaster.tablet.clock = slow_clock()
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        qm_frame(W.env)
+        local sv = view.outpost_transfer
+        local content = sv.list.Content
+        local function listed()
+            local out = {}
+            for _, c in ipairs(content._children) do out[#out + 1] = tostring(c.UserData) end
+            return out
+        end
+        local function one_shot(which)
+            local out = { "qm_partial", }
+            for _, line in ipairs(tab.get_state().result.lines[which]) do out[#out + 1] = "qm_xfer_row:" .. line.key end
+            return table.concat(out, ",")
+        end
+        local function on_list(entry)
+            for _, c in ipairs(content._children) do
+                if c == entry.layout then return true end
+            end
+            return false
+        end
+        -- The first list: the reading text until the read ends, then the lines as they come.
+        eq("OA35 reading", table.concat(listed(), ","), "qm_xfer_reading")
+        local clears = content.clear_calls or 0
+        for _ = 1, 2000 do
+            if tab.get_state().result ~= nil then break end
+            qm_frame(W.env)
+        end
+        local frames = 0
+        while sv.walk ~= nil and frames < 3 do
+            qm_frame(W.env)
+            frames = frames + 1
+        end
+        local shown = listed()
+        check("OA35 the first lines shown before the walk ends", sv.walk ~= nil and #shown >= 2
+            and shown[1] == "qm_partial" and shown[2]:find("^qm_xfer_row:") ~= nil, table.concat(shown, ","))
+        -- A shown line clicked while the rest is built: its quantity the next frame; Clear writes it back.
+        local first = sv.entries["take\1thing1|0"]
+        first.picker.more:OnClicked()
+        qm_frame(W.env)
+        eq("OA35 clicked during the walk", tostring(sv.walk ~= nil) .. "/" .. first.qty_text, "true/1")
+        sv.clear.OnClicked()
+        for _ = 1, 10 do
+            qm_frame(W.env)
+            if first.qty_text == "0" then break end
+        end
+        eq("OA35 cleared during the walk", tostring(sv.walk ~= nil) .. "/" .. first.qty_text, "true/0")
+        for _ = 1, 100 do
+            if sv.walk == nil then break end
+            qm_frame(W.env)
+        end
+        eq("OA35 the end: no second clear", (content.clear_calls or 0) - clears, 1)
+        eq("OA35 the list as one layout makes it", table.concat(listed(), ","), one_shot("take"))
+        -- The other side: no line of this one from the next frame on, its lines as they come.
+        qm_find(view.root, "qm_xfer_side:send").OnClicked()
+        qm_frame(W.env)
+        local old = 0
+        for key, entry in pairs(sv.entries) do
+            if key:find("^take\1") and on_list(entry) then old = old + 1 end
+        end
+        eq("OA35 the other side: the old side's lines gone at once", old, 0)
+        check("OA35 the other side: still walking, lines shown", sv.walk ~= nil and #listed() >= 2, tostring(#listed()))
+        for _ = 1, 100 do
+            if sv.walk == nil then break end
+            qm_frame(W.env)
+        end
+        eq("OA35 the other side's list", table.concat(listed(), ","), one_shot("send"))
+        -- Back to a side already built: in one frame.
+        qm_find(view.root, "qm_xfer_side:take").OnClicked()
+        qm_frame(W.env)
+        eq("OA35 back: one frame", tostring(sv.walk == nil) .. " " .. table.concat(listed(), ","), "true " .. one_shot("take"))
+    end)
+
     -- =============================================================================================================
     -- The Manager tab (manager.lua, manager_tab.lua)
     -- =============================================================================================================
@@ -3009,15 +3595,31 @@ return function(h)
                 return W.prefab_ev
             end,
         }
+        -- A resource: one object per id for the world (the list ResourceManager.Resources keeps), its Hidden, name and
+        -- amount read live; W.hidden_reads and W.name_reads count the reads of Hidden and of its prefab's Name.
+        W.resources, W.hidden_reads, W.name_reads = {}, 0, 0
         local function resource(id)
-            return { Hidden = W.hidden[id] == true,
-                Prefab = { Identifier = mg_identifier(id), Name = RawLString(W.names[id]), },
-                -- Resource.cs:83, 168-198: the number, and the words for it ("Unknown" below 0).
-                DisplayedAmountInt = math.floor(W.amounts[id]),
+            if W.resources[id] ~= nil then return W.resources[id] end
+            local prefab = setmetatable({ Identifier = mg_identifier(id), }, { __index = function(_, key)
+                if key ~= "Name" then return nil end
+                W.name_reads = W.name_reads + 1
+                return RawLString(W.names[id])
+            end, })
+            local r = setmetatable({ Prefab = prefab,
                 GetAmountText = function(flag)
                     assert(flag == false, "GetAmountText(false)")
                     return RawLString(W.amounts[id] < 0 and "Unknown" or "Average")
-                end, }
+                end, }, { __index = function(_, key)
+                if key == "Hidden" then
+                    W.hidden_reads = W.hidden_reads + 1
+                    return W.hidden[id] == true
+                end
+                -- Resource.cs:83, 168-198: the number, and the words for it ("Unknown" below 0).
+                if key == "DisplayedAmountInt" then return math.floor(W.amounts[id]) end
+                return nil
+            end, })
+            W.resources[id] = r
+            return r
         end
         W.manager = setmetatable({
             SyncResourcesWithLoadedOutpostItems = function()
@@ -3302,10 +3904,10 @@ return function(h)
             "[1] COLLECT TAXES | 1240 mk ready | GREEN / [2] SEND EXPEDITION | 15 Wealth | GREEN / "
             .. "[3] ARRANGE TRADES | opens the Trade tab | GREEN / [5] GET DEVICE CATALOG |  | GREEN")
         eq("MG3 manage dimmed without the game's screen", mg_line(sv, "manage"), "[4] MANAGE OUTPOST | not available now | DIM")
-        -- Read at most every 2 s.
+        -- Read at most every 2 s (a read starts with manager.new_read).
         local reads = 0
-        local real_read = QuartermasterOutpost.manager.read_status
-        QuartermasterOutpost.manager.read_status = function(...)
+        local real_read = QuartermasterOutpost.manager.new_read
+        QuartermasterOutpost.manager.new_read = function(...)
             reads = reads + 1
             return real_read(...)
         end
@@ -3330,7 +3932,7 @@ return function(h)
         eq("MG3 ?", sv.stats[1].text:sub(1, 15), "POPULATION .. ?")
         eq("MG3 said once", #logs_with(W.env, "the outpost's population could not be read"), 1)
         eq("MG3 and one log line", mg_log(), "A value could not be read (F3): it shows ?.")
-        QuartermasterOutpost.manager.read_status = real_read
+        QuartermasterOutpost.manager.new_read = real_read
         -- The cursor: shown, then hidden half a second later.
         local a = sv.prompt.text
         W.env.advance(W.env.now + 0.5)
@@ -4096,5 +4698,111 @@ return function(h)
         eq("MG13 under Features", english:match("OutpostManager%.DisplayCategory>([^<]*)<"), "Features")
         eq("MG13 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.3.0")
         eq("MG13 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.3.0")
+    end)
+
+    run_test("MG16 the status lines worked out again only when the status changed; which resources are listed is read "
+        .. "once per showing and per ResourceManager: a routine read reads amounts only, a Hidden change shows at the "
+        .. "next showing, a new ResourceManager is listed afresh", function()
+        local W = mg_world()
+        local view, sv = mg_open(W)
+        local function stats()
+            local out = {}
+            for _, entry in ipairs(sv.stats) do out[#out + 1] = entry.text end
+            return table.concat(out, "\n")
+        end
+        local lines, status = sv.lines, mg_tab().get_state().status
+        mg_frames(W, 60)
+        eq("MG16 no read: the same status, the same lines", tostring(mg_tab().get_state().status == status) .. "/"
+            .. tostring(sv.lines == lines), "true/true")
+        local names, hidden = W.name_reads, W.hidden_reads
+        check("MG16 the list read when shown", names > 0 and hidden > 0, names .. "/" .. hidden)
+        W.amounts.food = 47
+        mg_frames(W, 70)
+        check("MG16 a routine read: lines worked out again", sv.lines ~= lines)
+        eq("MG16 the new amount", sv.stats[1].text:sub(-23), "FOOD ............... 47")
+        eq("MG16 a routine read: no name or Hidden read", (W.name_reads - names) .. "/" .. (W.hidden_reads - hidden), "0/0")
+        -- Hidden now: listed until the tab is shown again.
+        W.hidden.food = true
+        mg_frames(W, 130)
+        check("MG16 Hidden: listed until shown again", stats():find("FOOD", 1, true) ~= nil)
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        mg_frames(W, 2)
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 5)
+        eq("MG16 Hidden: gone at the next showing", stats():find("FOOD", 1, true), nil)
+        -- Another ResourceManager (a new outpost data): listed afresh at the next routine read.
+        names = W.name_reads
+        local old = W.manager
+        W.manager = setmetatable({ SyncResourcesWithLoadedOutpostItems = old.SyncResourcesWithLoadedOutpostItems,
+            TryGetResource = old.TryGetResource, }, getmetatable(old))
+        mg_frames(W, 130)
+        check("MG16 a new ResourceManager: listed afresh", W.name_reads > names, W.name_reads .. "/" .. names)
+    end)
+
+    run_test("MG17 the status read over frames on a slow clock: the last status shown until the new one is complete, "
+        .. "new numbers within 10 frames of a command; a read in progress dropped when the tab is left, the window "
+        .. "closes or the round ends", function()
+        local W = mg_world()
+        local view, sv = mg_open(W)
+        local tab = mg_tab()
+        Quartermaster.tablet.clock = slow_clock()
+        local status = tab.get_state().status
+        W.amounts.food = 47
+        W.env.advance(W.env.now + tab.STATUS_INTERVAL)
+        qm_frame(W.env)
+        eq("MG17 a read in progress: the last status kept", tostring(tab.get_state().reading) .. "/"
+            .. tostring(tab.get_state().status == status) .. "/" .. sv.stats[1].text:sub(-23),
+            "true/true/FOOD ............... 48")
+        local frames = 1
+        while tab.get_state().reading and frames < 50 do
+            qm_frame(W.env)
+            frames = frames + 1
+        end
+        check("MG17 over frames", frames >= 3, tostring(frames))
+        eq("MG17 complete: the new status", tostring(tab.get_state().status ~= status) .. "/"
+            .. sv.stats[1].text:sub(-23), "true/FOOD ............... 47")
+        -- A command: its numbers within 10 frames.
+        mg_click(W, sv, "collect")
+        frames = 1
+        while mg_line(sv, "collect") ~= "[1] COLLECT TAXES | nothing due | DIM" and frames < 50 do
+            mg_frames(W, 1)
+            frames = frames + 1
+        end
+        check("MG17 collected: the new numbers within 10 frames", frames <= 10, tostring(frames))
+        -- A command picked while a read is in progress: that read (its numbers from before) dropped at once.
+        W.env.advance(W.env.now + tab.STATUS_INTERVAL)
+        qm_frame(W.env)
+        eq("MG17 a read in progress again", tab.get_state().reading, true)
+        sv.cmd.trade.button.OnClicked()
+        eq("MG17 a command picked: the read dropped", tab.get_state().reading, false)
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 30)
+        -- Dropped: the tab left, the window closed, the round's end.
+        local function start()
+            W.env.advance(W.env.now + tab.STATUS_INTERVAL)
+            qm_frame(W.env)
+            return tab.get_state().reading
+        end
+        eq("MG17 a read started", start(), true)
+        status = tab.get_state().status
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        qm_frame(W.env)
+        eq("MG17 the tab left: dropped, the status kept", tostring(tab.get_state().reading) .. "/"
+            .. tostring(tab.get_state().status == status), "false/true")
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        qm_frame(W.env)
+        eq("MG17 shown again: a read at once", tab.get_state().reading, true)
+        W.put_away(W.captain)
+        qm_frame(W.env)
+        eq("MG17 the window closed: dropped", tab.get_state().reading, false)
+        W.captain._held = { W.tablet, }
+        mg_frames(W, 3)
+        if h.qm_tablet_view(W).tab ~= "manager" then
+            qm_find(h.qm_tablet_view(W).root, "qm_tab:manager").OnClicked()
+        end
+        mg_frames(W, 30)
+        eq("MG17 a read started again", start(), true)
+        W.env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+        eq("MG17 the round's end: dropped", tab.get_state().reading, false)
     end)
 end

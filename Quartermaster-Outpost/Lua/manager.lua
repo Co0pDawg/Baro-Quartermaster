@@ -251,16 +251,41 @@ local function amount_text(r)
     return localized(r.GetAmountText(false))
 end
 
--- Reads the status the manager's status report gives: the population (its dweller manager's), the uncollected taxes, and
--- every resource that is not Hidden, by its prefab's identifier and name, with its amount (amount_text), in the
--- manager's own order, without the population again (the resource M.POPULATION_ID, Economy/Resources.xml:156); and, for
--- the expedition, the amount of the check's resource and its name (expedition: the command, or nil). The resources are
--- synced with the outpost's items first when sync. A value that cannot be read is nil, why in unread[field] (with no
--- ResourceManager only unread.manager, for all it holds). Raises only when there is no current location or outpost data.
-function M.read_status(api, sync, expedition)
-    local data, location = M.place(api)
+-- Resources one step of the status read reads the amounts of at most.
+M.RESOURCES_PER_STEP = 4
+
+-- A resource's amount (Resource.Amount, through TryGetResource), as trade.amount reads it but without its name; raises
+-- as trade.amount does when the resource is missing or has no amount.
+local function amount_only(manager, resource)
+    local found, r = manager.TryGetResource(resource)
+    if found ~= true or r == nil then error("the resource " .. id_text(resource) .. " was not found", 0) end
+    local amount = tonumber(r.Amount)
+    if amount == nil then error("the resource " .. id_text(resource) .. " has no amount", 0) end
+    return amount
+end
+
+-- The status the manager's status report gives, read in steps (M.read_step, one each call until it returns true): the
+-- population (its dweller manager's), the uncollected taxes and the sync in one; then every resource that is not Hidden,
+-- by its prefab's identifier and name, with its amount (amount_text), in the manager's own order, without the
+-- population again (the resource M.POPULATION_ID, Economy/Resources.xml:156), RESOURCES_PER_STEP a step; then, for the
+-- expedition, the amount of the check's resource and its name (expedition: the command, or nil). The resources are
+-- synced with the outpost's items first when sync. Which resources are listed, their ids and names, and the check's
+-- resource name are worked out once and kept in r.cache (cache: the caller's from an earlier read, or nil): again only
+-- for another ResourceManager object or a read that syncs; otherwise a step reads amounts only. A value that cannot be
+-- read is nil, why in unread[field] (with no ResourceManager only unread.manager, for all it holds). r.st is the status
+-- once the read is complete. A step raises only when there is no current location or outpost data.
+function M.new_read(api, sync, expedition, cache)
+    return { api = api, sync = sync, expedition = expedition, cache = cache, stage = "base", next = 1, st = nil,
+        manager = nil, list = nil, }
+end
+
+local STEPS = {}
+
+function STEPS.base(r)
+    local data, location = M.place(r.api)
     local st = { data = data, location = location, population = nil, taxes = nil, resources = nil, check_amount = nil,
         synced = false, unread = {}, }
+    r.st = st
     local function read(field, fn)
         local ok, value = pcall(fn)
         if ok and value ~= nil then
@@ -274,33 +299,76 @@ function M.read_status(api, sync, expedition)
     read("manager", function() return data.ResourceManager end)
     local manager = st.manager
     st.manager = nil
-    if manager == nil then return st end
-    if sync then
+    if manager == nil then return "done" end
+    r.manager = manager
+    if r.sync then
         read("synced", function()
             manager.SyncResourcesWithLoadedOutpostItems()
             return true
         end)
     end
-    read("resources", function()
-        local list = {}
-        for r in iter_clr(manager.Resources) do
-            if r ~= nil and r.Hidden ~= true and id_text(r.Prefab.Identifier) ~= M.POPULATION_ID then
-                list[#list + 1] = { id = id_text(r.Prefab.Identifier), name = localized(r.Prefab.Name),
-                    text = amount_text(r), }
+    if r.cache == nil or r.sync or r.cache.manager ~= manager then r.cache = { manager = manager, list = nil, } end
+    r.list = {}
+    return "resources"
+end
+
+-- The resources: the list worked out in one step when it is not known, else RESOURCES_PER_STEP amounts a step.
+function STEPS.resources(r)
+    local cache = r.cache
+    local ok, err = pcall(function()
+        if cache.list == nil then
+            local list = {}
+            local n = 0
+            for res in iter_clr(r.manager.Resources) do
+                if res ~= nil and res.Hidden ~= true and id_text(res.Prefab.Identifier) ~= M.POPULATION_ID then
+                    n = n + 1
+                    list[n] = { res = res, id = id_text(res.Prefab.Identifier), name = localized(res.Prefab.Name), }
+                end
             end
+            cache.list = list
+            r.next = 1
         end
-        return list
+        local list = cache.list
+        local last = math.min(#list, r.next + M.RESOURCES_PER_STEP - 1)
+        for i = r.next, last do
+            local e = list[i]
+            r.list[i] = { id = e.id, name = e.name, text = amount_text(e.res), }
+        end
+        r.next = last + 1
     end)
-    if expedition ~= nil then
-        local ok, amount, name = pcall(trade.amount, manager, expedition.resource)
-        if ok then
-            st.check_amount = amount
-            if type(name) == "string" and name ~= "" then st.check_name = name end
-        else
-            st.unread.check_amount = tostring(amount)
-        end
+    if not ok then
+        cache.list = nil
+        r.st.unread.resources = tostring(err)
+        return "expedition"
     end
-    return st
+    if r.next <= #cache.list then return "resources" end
+    r.st.resources = r.list
+    return "expedition"
+end
+
+function STEPS.expedition(r)
+    local st, cache, expedition = r.st, r.cache, r.expedition
+    if expedition == nil then return "done" end
+    local ok, amount, name
+    if cache.check_name == nil then
+        ok, amount, name = pcall(trade.amount, r.manager, expedition.resource)
+        if ok then cache.check_name = type(name) == "string" and name or "" end
+    else
+        ok, amount = pcall(amount_only, r.manager, expedition.resource)
+    end
+    if ok then
+        st.check_amount = amount
+        if cache.check_name ~= "" then st.check_name = cache.check_name end
+    else
+        st.unread.check_amount = tostring(amount)
+    end
+    return "done"
+end
+
+-- One step of a status read (M.new_read); returns whether it is complete.
+function M.read_step(r)
+    r.stage = STEPS[r.stage](r)
+    return r.stage == "done"
 end
 
 -- Whether the decoration catalog's research check passes now (its whole group reset, the check updated once: its

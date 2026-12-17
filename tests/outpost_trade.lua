@@ -1167,4 +1167,38 @@ return function(h)
         eq("TR11 the message", last_message(W), "Arranged 0 of 2 shipments. Buy food: no outpost nearby could sell more. "
             .. "Sell ore: no outpost nearby could buy more.")
     end)
+
+    run_test("TR12 the stock's names read once per showing: a re-read reads the amounts only and keeps the names; shown "
+        .. "again, the names are read again", function()
+        local W = tr_world()
+        -- Each resource's DisplayName read counted.
+        local reads = 0
+        local real = W.manager.TryGetResource
+        W.manager.TryGetResource = function(id)
+            local found, r = real(id)
+            if r == nil then return found, r end
+            local name = r.DisplayName
+            r.DisplayName = nil
+            return found, setmetatable(r, { __index = function(_, key)
+                if key ~= "DisplayName" then return nil end
+                reads = reads + 1
+                return name
+            end, })
+        end
+        local view = tr_open(W)
+        check("TR12 shown: the names read", reads > 0, tostring(reads))
+        eq("TR12 a name", tab().get_state().stock.names.buyore, "Ores and Minerals")
+        local first = reads
+        W.amounts.goods_mining = 12
+        W.env.advance(W.env.now + tab().STOCK_INTERVAL + 0.1)
+        frames(W, 2)
+        eq("TR12 a re-read: the new amount", tab().get_state().stock.have.buyore, 12)
+        eq("TR12 a re-read: no name read", reads, first)
+        eq("TR12 the names kept", tab().get_state().stock.names.buyore, "Ores and Minerals")
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        frames(W, 2)
+        qm_find(view.root, "qm_tab:trade").OnClicked()
+        frames(W, 2)
+        eq("TR12 shown again: the names read again", reads, 2 * first)
+    end)
 end
