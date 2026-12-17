@@ -3275,8 +3275,8 @@ return function(h)
         eq("MG2 one load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.0)."), 1)
     end)
 
-    run_test("MG3 the look and the status: dark panel, green monospaced text, population, Wealth and taxes then the other "
-        .. "resources not Hidden in the manager's order; synced the first time; read every 2 s and right after a command; "
+    run_test("MG3 the look and the status: dark panel, green monospaced text, the status in three "
+        .. "columns, numbers lined up, no Hidden resource; synced the first time; read every 2 s and right after a command; "
         .. "? said once; the cursor blinks; search does not filter; the log keeps 4 lines at every size", function()
         local W = mg_world()
         local view, sv = mg_open(W)
@@ -3286,14 +3286,16 @@ return function(h)
             .. "TERMINAL in true")
         local g = sv.title.block.TextColor
         eq("MG3 green", g.R .. "," .. g.G .. "," .. g.B, "90,230,110")
-        local function cells(r)
+        local function stats()
             local out = {}
-            for _, cell in ipairs(sv.cells[r]) do out[#out + 1] = cell.text end
-            return table.concat(out, "|")
+            for _, entry in ipairs(sv.stats) do out[#out + 1] = entry.text end
+            return table.concat(out, "\n")
         end
-        eq("MG3 status row 1", cells(1), "POPULATION 14|WEALTH 62|TAXES DUE 1240 mk|")
-        eq("MG3 status row 2", cells(2), "FOOD 48|MILITARY SUPPLIES 22|ESSENTIALS 31|ORES AND MINERALS 17")
-        eq("MG3 the Hidden resource left out: two rows", #sv.cells, 2)
+        eq("MG3 the status, the Hidden resource left out", stats(), table.concat({
+            "POPULATION .. 14   WEALTH .......... 62   FOOD ............... 48",
+            "                   TAXES DUE .. 1240 mk   MILITARY SUPPLIES .. 22",
+            "                                          ESSENTIALS ......... 31",
+            "                                          ORES AND MINERALS .. 17", }, "\n"))
         eq("MG3 synced once", W.syncs, 1)
         eq("MG3 the commands", mg_line(sv, "collect") .. " / " .. mg_line(sv, "expedition") .. " / "
             .. mg_line(sv, "trade") .. " / " .. mg_line(sv, "device"),
@@ -3321,11 +3323,11 @@ return function(h)
         mg_frames(W, 2)
         qm_find(view.root, "qm_tab:manager").OnClicked()
         mg_frames(W, 2)
-        eq("MG3 shown again: synced again, the new amount", W.syncs .. " " .. sv.cells[2][1].text, "2 FOOD 28")
+        eq("MG3 shown again: synced again, the new amount", W.syncs .. " " .. sv.stats[1].text:sub(-23), "2 FOOD ............... 28")
         -- A value that cannot be read: ?, said once.
         W.dwellers = mg_userdata(W, {})
         mg_frames(W, 300)
-        eq("MG3 ?", sv.cells[1][1].text, "POPULATION ?")
+        eq("MG3 ?", sv.stats[1].text:sub(1, 15), "POPULATION .. ?")
         eq("MG3 said once", #logs_with(W.env, "the outpost's population could not be read"), 1)
         eq("MG3 and one log line", mg_log(), "A value could not be read (F3): it shows ?.")
         QuartermasterOutpost.manager.read_status = real_read
@@ -3343,7 +3345,7 @@ return function(h)
         for _, size in ipairs({ { 560, 300, }, { 840, 450, }, { 1120, 600, }, }) do
             sv.panel.RectTransform.Resize({ X = size[1], Y = size[2], })
             mg_frames(W, 1)
-            local rows = 2 + #sv.cells + 1 + 6 + 1 + #sv.logs + 1
+            local rows = 2 + #sv.stats + 1 + 6 + 1 + #sv.logs + 1
             local line_h = sv.title.block.RectTransform.NonScaledSize.Y
             check("MG3 " .. size[2] .. ": at least 4 log lines", #sv.logs >= 4, tostring(#sv.logs))
             check("MG3 " .. size[2] .. ": inside the panel", rows * line_h <= math.floor(size[2] * 0.94),
@@ -3353,7 +3355,37 @@ return function(h)
         W = mg_world()
         W.amounts.food, W.amounts.goods_military = 0, -1
         sv = select(2, mg_open(W))
-        eq("MG3 none and unknown", sv.cells[2][1].text .. "|" .. sv.cells[2][2].text, "FOOD 0|MILITARY SUPPLIES UNKNOWN")
+        eq("MG3 none and unknown", sv.stats[1].text:sub(-28) .. "|" .. sv.stats[2].text:sub(-28),
+            "FOOD ..................... 0|MILITARY SUPPLIES .. UNKNOWN")
+        -- A grown outpost's whole list, in the game's order: the people, the place, the stores (food first, a resource
+        -- named in no column last), and at every size each line of the same length and at the same scale.
+        W = mg_world()
+        W.amounts = { wealth = 763, reactor = 1, security = 52, researchstation = 1, goods_essentials = 94, happiness = 100,
+            producedgoods = 1222, bunks = 26, goods_military = 31, goods_research = 21, food = 121, goods_mining = 97, }
+        W.names = { wealth = "Wealth", reactor = "Reactor", security = "Security", researchstation = "Research Station",
+            goods_essentials = "Basic Supplies (Essentials)", happiness = "Happiness", producedgoods = "Basic Supplies",
+            bunks = "Bunks", goods_military = "Military Supplies", goods_research = "Research Supplies", food = "Food",
+            goods_mining = "Ores and Materials", }
+        W.order = { "wealth", "reactor", "security", "researchstation", "goods_essentials", "happiness", "producedgoods",
+            "bunks", "goods_military", "goods_research", "food", "goods_mining", }
+        W.balance = 0
+        sv = select(2, mg_open(W))
+        eq("MG3 a grown outpost", stats(), table.concat({
+            "POPULATION .. 14   WEALTH .......... 763   FOOD ........................ 121",
+            "BUNKS ....... 26   TAXES DUE ...... 0 mk   BASIC SUPPLIES (ESSENTIALS) .. 94",
+            "HAPPINESS .. 100   REACTOR ........... 1   BASIC SUPPLIES ............. 1222",
+            "SECURITY .... 52   RESEARCH STATION .. 1   MILITARY SUPPLIES ............ 31",
+            "                                           RESEARCH SUPPLIES ............ 21",
+            "                                           ORES AND MATERIALS ........... 97", }, "\n"))
+        for _, size in ipairs({ { 560, 300, }, { 875, 450, }, { 1120, 600, }, }) do
+            sv.panel.RectTransform.Resize({ X = size[1], Y = size[2], })
+            mg_frames(W, 1)
+            check("MG3 grown " .. size[2] .. ": at least 4 log lines", #sv.logs >= 4, tostring(#sv.logs))
+            for r, entry in ipairs(sv.stats) do
+                eq("MG3 grown " .. size[2] .. ": line " .. r .. " as long as the first", #entry.text, #sv.stats[1].text)
+                eq("MG3 grown " .. size[2] .. ": line " .. r .. " shrinks to fit", entry.block.AutoScaleHorizontal, true)
+            end
+        end
     end)
 
     run_test("MG4 collect taxes: through BuildMessageAndApply, never its dialog; the amount actually moved; nothing due "
@@ -3811,7 +3843,7 @@ return function(h)
         local W = mg_world({ mp = true, })
         W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
         local view, sv = mg_open(W)
-        eq("MG10 the status", sv.cells[1][1].text, "POPULATION 14")
+        eq("MG10 the status", sv.stats[1].text:sub(1, 16), "POPULATION .. 14")
         local out = {}
         for _, key in ipairs({ "collect", "expedition", "manage", "device", "decoration", }) do
             out[#out + 1] = sv.cmd[key].right.text
@@ -3963,7 +3995,7 @@ return function(h)
         W.manager = nil
         sv = select(2, mg_open(W))
         mg_frames(W, 300)
-        eq("MG14 no resources at all", sv.cells[2][1].text .. " | " .. mg_line(sv, "expedition"),
+        eq("MG14 no resources at all", sv.stats[1].text:sub(-11) .. " | " .. mg_line(sv, "expedition"),
             "RESOURCES ? | [2] SEND EXPEDITION | cannot be read | DIM")
         eq("MG14 no resources at all: one log line", mg_log_count(), 1)
         -- The items' sync raises: the amounts stay, said once, tried again.
@@ -3971,9 +4003,9 @@ return function(h)
         W.answers.sync = "raise"
         sv = select(2, mg_open(W))
         mg_frames(W, 300)
-        eq("MG14 the sync raises: the amounts shown, said once", sv.cells[2][1].text .. " | " .. mg_log() .. " | "
+        eq("MG14 the sync raises: the amounts shown, said once", sv.stats[1].text:sub(-23) .. " | " .. mg_log() .. " | "
             .. mg_log_count() .. "/" .. #logs_with(W.env, "simulated sync failure"),
-            "FOOD 48 | The outpost's items could not be counted (F3): the amounts may be old. | 1/1")
+            "FOOD ............... 48 | The outpost's items could not be counted (F3): the amounts may be old. | 1/1")
         W.answers.sync = nil
         mg_frames(W, 130)
         eq("MG14 the sync tried again", W.syncs, 1)

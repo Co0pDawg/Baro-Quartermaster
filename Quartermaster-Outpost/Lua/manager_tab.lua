@@ -47,11 +47,18 @@ M.BLINK_SECONDS = 0.5
 -- Log lines shown at least (on a low panel every line gets lower first, lay_out), and kept.
 M.MIN_LOG = 4
 M.LOG_KEEP = 50
--- The panel's inner area (share of the panel), the status columns, and a command line's two columns.
+-- The panel's inner area (share of the panel), and a command line's two columns.
 M.INSET = 0.94
-M.STATUS_COLUMNS = 4
--- The currency's resource, shown on the first status row between the population and the taxes.
-M.WEALTH = "wealth"
+-- The status columns, left to right, each in shown order: the people, the place, and the stores, which also takes every
+-- resource named in none. "#population" and "#taxes" are the manager's own values; the rest are resource identifiers.
+M.STATUS_COLUMNS = {
+    { "#population", "bunks", "happiness", "security", },
+    { "wealth", "#taxes", "reactor", "researchstation", },
+    { "food", },
+}
+-- The fewest dots between a status name and its value, and the spaces between two status columns.
+M.STATUS_DOTS = 2
+M.STATUS_GAP = 3
 M.COLUMNS = { command = 0.52, note = 0.48, }
 M.PROMPT_COLUMNS = { text = 0.6, yes = 0.2, no = 0.2, }
 -- The commands, in shown order; a number key picks the same place.
@@ -121,9 +128,8 @@ local function get_texts()
             missing_outpost = text("qmoutpost.missingoutpost",
                 "Attach a Quartermaster Terminal at the outpost to use this tab."),
             title = text("qmmanager.title", "OUTPOST MANAGEMENT TERMINAL"),
-            population = text("qmmanager.population", "POPULATION [value]"),
-            taxes = text("qmmanager.taxes", "TAXES DUE [value]"),
-            resource = text("qmmanager.resource", "[name] [value]"),
+            population = text("qmmanager.population", "POPULATION"),
+            taxes = text("qmmanager.taxes", "TAXES DUE"),
             resources_unknown = text("qmmanager.resourcesunknown", "RESOURCES ?"),
             unknown = text("qmmanager.unknown", "?"),
             commands = {
@@ -740,45 +746,71 @@ local function line_button(parent_rt, size, user_data, on_click)
     return b
 end
 
--- The status rows' cells: the population, the Wealth (the currency, when listed) and the taxes on the first row, then
--- the other resources in the manager's order, STATUS_COLUMNS a row.
-local function status_rows()
+-- The status columns (M.STATUS_COLUMNS): lists of { name, value }; value nil is a line without one.
+local function status_columns()
     local st = status
     local texts = get_texts()
     local unknown = texts.unknown
-    local function resource(r)
-        return fill(texts.resource, { name = string.upper(r.name), value = string.upper(r.text), })
-    end
-    local first = { fill(texts.population, { value = st ~= nil and st.population or unknown, }), }
-    local rest = {}
-    if st ~= nil and st.resources ~= nil then
-        for _, r in ipairs(st.resources) do
-            if r.id == M.WEALTH and #first == 1 then
-                first[2] = resource(r)
-            else
-                rest[#rest + 1] = resource(r)
-            end
+    local known = {
+        ["#population"] = { name = texts.population, value = tostring(st ~= nil and st.population or unknown), },
+        ["#taxes"] = { name = texts.taxes, value = (st ~= nil and st.taxes ~= nil) and ui.format_money(st.taxes)
+            or unknown, },
+    }
+    local listed = st ~= nil and st.resources or {}
+    for _, r in ipairs(listed) do known[r.id] = { name = string.upper(r.name), value = string.upper(r.text), } end
+    local columns, placed = {}, {}
+    for c, ids in ipairs(M.STATUS_COLUMNS) do
+        columns[c] = {}
+        for _, id in ipairs(ids) do
+            placed[id] = true
+            columns[c][#columns[c] + 1] = known[id]
         end
-    else
-        rest[1] = texts.resources_unknown
     end
-    first[#first + 1] = fill(texts.taxes, { value = (st ~= nil and st.taxes ~= nil) and ui.format_money(st.taxes)
-        or unknown, })
-    local rows = { first, }
-    for i, cell in ipairs(rest) do
-        local r = math.floor((i - 1) / M.STATUS_COLUMNS) + 2
-        rows[r] = rows[r] or {}
-        rows[r][#rows[r] + 1] = cell
+    local last = columns[#columns]
+    for _, r in ipairs(listed) do
+        if not placed[r.id] then last[#last + 1] = known[r.id] end
     end
-    return rows
+    if st == nil or st.resources == nil then last[#last + 1] = { name = texts.resources_unknown, } end
+    return columns
 end
 
--- The lines, laid out again when the panel's size or the number of status rows changed: the title, a rule, the status
--- rows (STATUS_COLUMNS cells each), the commands, the log (what is left, at least MIN_LOG lines when the panel is tall
--- enough) and the prompt, each line as high as the panel allows (at most the window's line height).
-local function lay_out(view, sv, status_rows_n)
+-- The status lines: each column's names at its left and values at its right, dots between. Every line has the same
+-- number of characters, so in the monospaced font the columns line up and a narrow panel scales all of them alike
+-- (a block scales by its own text's width).
+local function status_lines()
+    local columns = status_columns()
+    local widths, count = {}, 0
+    for c, column in ipairs(columns) do
+        widths[c] = 0
+        for _, stat in ipairs(column) do
+            local w = #stat.name
+            if stat.value ~= nil then w = w + #stat.value + M.STATUS_DOTS + 2 end
+            widths[c] = math.max(widths[c], w)
+        end
+        count = math.max(count, #column)
+    end
+    local lines = {}
+    for r = 1, count do
+        local parts = {}
+        for c, column in ipairs(columns) do
+            local stat = column[r] or { name = "", }
+            if stat.value ~= nil then
+                parts[c] = stat.name .. " " .. string.rep(".", widths[c] - #stat.name - #stat.value - 2) .. " " .. stat.value
+            else
+                parts[c] = stat.name .. string.rep(" ", widths[c] - #stat.name)
+            end
+        end
+        lines[r] = table.concat(parts, string.rep(" ", M.STATUS_GAP))
+    end
+    return lines
+end
+
+-- The lines, laid out again when the panel's size or the number of status lines changed: the title, a rule, the status
+-- lines, the commands, the log (what is left, at least MIN_LOG lines when the panel is tall enough) and the prompt,
+-- each line as high as the panel allows (at most the window's line height).
+local function lay_out(view, sv, status_n)
     local w, h = sv.panel.Rect.Width, sv.panel.Rect.Height
-    local key = tostring(w) .. "x" .. tostring(h) .. ":" .. status_rows_n
+    local key = tostring(w) .. "x" .. tostring(h) .. ":" .. status_n
     if sv.layout_key == key then return end
     sv.layout_key = key
     if sv.content ~= nil then
@@ -792,19 +824,15 @@ local function lay_out(view, sv, status_rows_n)
     sv.content = content
     sv.width = math.max(1, math.floor(w * M.INSET))
     local inner_h = math.max(1, math.floor(h * M.INSET))
-    local fixed = 2 + status_rows_n + 1 + #M.COMMANDS + 1 + 1
+    local fixed = 2 + status_n + 1 + #M.COMMANDS + 1 + 1
     local line_h = math.max(1, math.min(ui.line_height(), math.floor(inner_h / (fixed + M.MIN_LOG))))
     local log_n = math.max(0, math.floor(inner_h / line_h) - fixed)
     local font = mono_font()
     sv.title = block(row(sv, line_h, "qm_manager_title").RectTransform, 1.0, "qm_manager_title_text", font)
     sv.rule = block(row(sv, line_h, "qm_manager_rule").RectTransform, 1.0, "qm_manager_rule_text", font)
-    sv.cells = {}
-    for r = 1, status_rows_n do
-        local rr = row(sv, line_h, "qm_manager_status:" .. r)
-        sv.cells[r] = {}
-        for c = 1, M.STATUS_COLUMNS do
-            sv.cells[r][c] = block(rr.RectTransform, 1 / M.STATUS_COLUMNS, "qm_manager_cell", font)
-        end
+    sv.stats = {}
+    for r = 1, status_n do
+        sv.stats[r] = block(row(sv, line_h, "qm_manager_status:" .. r).RectTransform, 1.0, "qm_manager_status_text", font)
     end
     row(sv, line_h, "qm_manager_gap")
     sv.cmd = {}
@@ -841,13 +869,11 @@ end
 local function render(view, sv)
     local texts = get_texts()
     local now = get_time()
-    local rows = status_rows()
-    lay_out(view, sv, #rows)
+    local stats = status_lines()
+    lay_out(view, sv, #stats)
     show(sv.title, texts.title, "GREEN")
     show(sv.rule, string.rep("-", 48), "GREEN")
-    for r, cells in ipairs(sv.cells) do
-        for c, cell in ipairs(cells) do show(cell, rows[r][c] or "", "GREEN") end
-    end
+    for r, entry in ipairs(sv.stats) do show(entry, stats[r], "GREEN") end
     for i, key in ipairs(M.COMMANDS) do
         local ok, note = ready(key, view)
         local entry = sv.cmd[key]

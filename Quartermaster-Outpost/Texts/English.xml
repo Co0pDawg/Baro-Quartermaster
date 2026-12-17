@@ -94,9 +94,8 @@
   <qmmanager.tabtip>Run the outpost manager's services from a terminal.</qmmanager.tabtip>
   <qmmanager.unavailable>The Manager tab is off until the next load after an error. See the console (F3).</qmmanager.unavailable>
   <qmmanager.title>OUTPOST MANAGEMENT TERMINAL</qmmanager.title>
-  <qmmanager.population>POPULATION [value]</qmmanager.population>
-  <qmmanager.taxes>TAXES DUE [value]</qmmanager.taxes>
-  <qmmanager.resource>[name] [value]</qmmanager.resource>
+  <qmmanager.population>POPULATION</qmmanager.population>
+  <qmmanager.taxes>TAXES DUE</qmmanager.taxes>
   <qmmanager.resourcesunknown>RESOURCES ?</qmmanager.resourcesunknown>
   <qmmanager.unknown>?</qmmanager.unknown>
   <qmmanager.collect>COLLECT TAXES</qmmanager.collect>
