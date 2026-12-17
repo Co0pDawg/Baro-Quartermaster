@@ -338,6 +338,13 @@ end)
 -- Part 2: Integration tests loading the real Quartermaster/Lua/Autorun/init.lua against stubs
 -- =================================================================================================
 
+-- The share of its row a component was last given by the mod, before the row's layout stretched it.
+local function asked_size(comp)
+    local rt = comp.RectTransform
+    if rt.stretched ~= nil and rt.stretched == rt.RelativeSize then return rt.asked end
+    return rt.RelativeSize
+end
+
 local function new_env(opts)
     opts = opts or {}
     local env = {
@@ -854,7 +861,31 @@ local function new_env(opts)
                 end
             end
         end
-        function comp.Recalculate() end
+        -- GUILayoutGroup.Recalculate for a horizontal row that stretches (GUILayoutGroup.cs:124-244): the children not
+        -- ignored share the row, and the stretched share is written over each one's RelativeSize, so a row laid out
+        -- twice starts from the first result, as in the game. Other layouts are not mirrored.
+        function comp.Recalculate()
+            if comp.Stretch ~= true or comp.IsHorizontal ~= true then return end
+            local sum, n = 0, 0
+            for _, c in ipairs(comp._children) do
+                if c.IgnoreLayoutGroups ~= true then
+                    sum = sum + c.RectTransform.RelativeSize.X
+                    n = n + 1
+                end
+            end
+            if sum <= 0 then return end
+            local factor = 1 / (sum + (n - 1) * (comp.RelativeSpacing or 0))
+            for _, c in ipairs(comp._children) do
+                if c.IgnoreLayoutGroups ~= true then
+                    local rt = c.RectTransform
+                    local rs = rt.RelativeSize
+                    if rt.stretched ~= rs then rt.asked = rs end -- the share the mod set, for asked_size
+                    rt.stretched = { X = rs.X * factor, Y = rs.Y, }
+                    rt.RelativeSize = rt.stretched
+                    if c.fit_label ~= nil then c.fit_label() end
+                end
+            end
+        end
         -- GUIComponent.AddToGUIUpdateList: records what the game would update and draw this frame.
         function comp.AddToGUIUpdateList(_ignore_children, _order)
             env.gui_update_list[#env.gui_update_list + 1] = comp
@@ -1011,6 +1042,34 @@ local function new_env(opts)
             -- Its hover colour starts black, as the game's button style has it.
             btn.TextBlock = { AutoScaleHorizontal = false, HoverTextColor = { R = 0, G = 0, B = 0, A = 255, }, }
             btn.TextBlock.OverrideTextColor = override_text_color(btn.TextBlock)
+            -- The label's scale (GUITextBlock.SetTextPos, GUITextBlock.cs:476-480): with AutoScaleHorizontal it is
+            -- lowered when the text is wider than the button, on a layout and when TextScale is set, and never raised.
+            -- The button's width: its share of its parents' up to the frame, at 1920x1080 (0.4 of it).
+            local block, scale = btn.TextBlock, 1
+            function btn.fit_label()
+                if block.AutoScaleHorizontal ~= true then return end
+                local w, c = 768, btn
+                while c ~= nil and c.RectTransform.RelativeSize ~= nil do
+                    w = w * c.RectTransform.RelativeSize.X
+                    c = c.Parent
+                end
+                local px = stub_font.MeasureString(text).X
+                if px * scale > w then scale = math.max(0.1, w / px) - 0.01 end
+            end
+            setmetatable(block, {
+                __index = function(_, key)
+                    if key == "TextScale" then return scale end
+                    return nil
+                end,
+                __newindex = function(t, key, value)
+                    if key ~= "TextScale" then
+                        rawset(t, key, value)
+                        return
+                    end
+                    scale = value
+                    btn.fit_label()
+                end,
+            })
             return btn
         end,
     }
@@ -1215,10 +1274,16 @@ local function new_env(opts)
             return setmetatable({ _mode = n, }, { __tostring = function() return MODE_NAMES[n] end, })
         end
         local mode = opts_m.hull_status and 1 or 3
+        -- The buttons in their own row (GUIButton.Parent); CreateGUI builds new ones, in a new row (mm.recreate_gui).
         local tab_buttons = {}
-        for n = 1, 3 do
-            tab_buttons[n] = { _clr_type = "Barotrauma.GUIButton", UserData = mode_value(n), Selected = n == mode, }
+        local function build_tab_buttons()
+            local row = { _clr_type = "Barotrauma.GUILayoutGroup", Visible = true, }
+            for n = 1, 3 do
+                tab_buttons[n] = { _clr_type = "Barotrauma.GUIButton", UserData = mode_value(n), Selected = n == mode,
+                    Parent = row, }
+            end
         end
+        build_tab_buttons()
         local priv = {
             searchedPrefab = nil,
             miniMapFrame = opts_m.framed and { _clr_type = "Barotrauma.GUIFrame", } or nil,
@@ -1252,6 +1317,7 @@ local function new_env(opts)
                 mm.hud_updates[#mm.hud_updates + 1] = { character = character, dt = dt, cam = cam, }
                 if mm.recreate_gui then
                     mm.recreate_gui = false
+                    build_tab_buttons()
                     mm.GuiFrame.ClearChildren()
                 end
             end
@@ -17104,7 +17170,7 @@ run_test("SG8 the Sell footer: with Suggest hidden, as before Suggest (cart 0.56
         local out = {}
         for _, c in ipairs(sv.footer._children) do
             if c.Visible ~= false and not c.IgnoreLayoutGroups then
-                out[#out + 1] = tostring(c.UserData) .. "=" .. tostring(c.RectTransform.RelativeSize.X)
+                out[#out + 1] = tostring(c.UserData) .. "=" .. tostring(asked_size(c).X)
             end
         end
         return table.concat(out, ",")
@@ -17261,8 +17327,8 @@ run_test("WN2 the Sell rows show each item's icon left of its name, as a Manifes
     check("WN2 the item's inventory icon, as the Manifest's", first.Sprite == W.P.knife.InventoryIcon
         and manifest_icon.Sprite == W.P.revolver.InventoryIcon)
     eq("WN2 the name right after it", head._children[2].UserData, "qm_sell_name")
-    eq("WN2 the same size as a Manifest row's icon", first.RectTransform.RelativeSize.X .. "x" .. first.RectTransform.RelativeSize.Y,
-        manifest_icon.RectTransform.RelativeSize.X .. "x" .. manifest_icon.RectTransform.RelativeSize.Y)
+    eq("WN2 the same size as a Manifest row's icon", asked_size(first).X .. "x" .. asked_size(first).Y,
+        asked_size(manifest_icon).X .. "x" .. asked_size(manifest_icon).Y)
     eq("WN2 not focusable (clicks and tooltips are the row's)", first.CanBeFocused, false)
     local rev = sl_head(view, "revolver")._children[1]
     check("WN2 each row its own item's icon", rev.Sprite == W.P.revolver.InventoryIcon)
@@ -17333,7 +17399,7 @@ run_test("WN3 a held tablet's Item Finder tab has the Manifest's close button, i
     local close_w = view.close_button.RectTransform.RelativeSize.X / wn_width_sum(header) * root_rs.X
     local g_rs, g_off = group.RectTransform.RelativeSize, group.RectTransform.RelativeOffset
     local g_width, g_n = wn_width_sum(group)
-    local g_sum = g_width + (g_n - 1) * group.RelativeSpacing
+    local g_sum = g_width + (g_n - 1) * (group.RelativeSpacing or 0)
     local finder_close_w = close.RectTransform.RelativeSize.X / g_sum * g_rs.X
     eq("WN3 top right", group.RectTransform.Anchor, "TopRight")
     check("WN3 inset from the right as the Manifest's", math.abs(g_off.X - (1 - root_rs.X) / 2) < 0.002, tostring(g_off.X))
@@ -18208,14 +18274,45 @@ run_test("MD6b a window opened with Sell off and a tab module on: Sell hidden on
         end
         eq("MD6b " .. name .. ": four tabs", shown, 4)
     end
-    -- The finder's row starts right of its mode buttons: three of 0.25 in a group 0.5 of the finder's inner frame
-    -- (MiniMap.cs:241-264), the frame less GUIStyle.ItemFrameMargin (50 pixels wide at 1920x1080, scaled with the
-    -- screen, GUIStyle.cs:207-211, 310), centred; at the frame's 768 pixels they end at 294.
-    local margin = 50
-    local mode_right = (margin / 2 + 0.375 * (frame_px - margin)) / frame_px
-    local row_left = 1 - tablet.FINDER_TABS_OFFSET[1] - tablet.FINDER_TABS_SIZE[1]
-    check("MD6b the finder's row clears its mode buttons (" .. string.format("%.0f of %.0f", row_left * frame_px,
-        mode_right * frame_px) .. " pixels)", row_left > mode_right)
+    -- The finder's own mode buttons, under its row of tabs, are hidden, and the new ones after its CreateGUI too.
+    eq("MD6b the finder's mode buttons hidden", mm.tab_buttons[1].Parent.Visible, false)
+    local old_row = mm.tab_buttons[1].Parent
+    mm.recreate_gui = true
+    mm.UpdateHUD(W.captain, 0.02, nil) -- the game's own, for a tablet in the hand
+    qm_frame(env)
+    check("MD6b new ones after a rebuild", mm.tab_buttons[1].Parent ~= old_row)
+    eq("MD6b hidden again", mm.tab_buttons[1].Parent.Visible, false)
+    -- The same row on both frames: every part at the same place and width.
+    local function row_look(set)
+        local out = {}
+        for i, part in ipairs(set.row) do out[i] = string.format("%.4f", part[1].RectTransform.RelativeSize.X) end
+        return table.concat(out, " ") .. " x " .. string.format("%.3f", #set.row)
+    end
+    local f_set = view.finder.buttons
+    eq("MD6b the two rows the same", row_look(f_set), row_look(view.tab_buttons))
+    -- A tab hidden and shown again, twice over: the row and the labels' sizes as they were, whatever came before.
+    local function labels_look(set)
+        local out = {}
+        for _, id in ipairs({ "manifest", "finder", "sell", "stub", }) do
+            out[#out + 1] = string.format("%.2f", set[id].TextBlock.TextScale)
+        end
+        return table.concat(out, " ")
+    end
+    local widths, scales = row_look(f_set), labels_look(f_set)
+    f_set.sell.TextBlock.TextScale = 0.2
+    for _ = 1, 2 do
+        env.settings.SellingEnabled.Value = false
+        qm_frame(env)
+        env.settings.StubTab.Value = false
+        qm_frame(env)
+        env.settings.SellingEnabled.Value = true
+        qm_frame(env)
+        env.settings.StubTab.Value = true
+        qm_frame(env)
+    end
+    eq("MD6b toggled: the widths as before", row_look(f_set), widths)
+    eq("MD6b toggled: the labels as before", labels_look(f_set), scales)
+    eq("MD6b toggled: the header too", row_look(view.tab_buttons), widths)
 
     -- A tab whose switch is off when its window opens, its state with no tooltip: hidden on both frames.
     env = new_env({ multiplayer = false, })
@@ -18315,7 +18412,7 @@ run_test("MD8 the Item Finder row's close button is as wide as the Manifest's an
     local close_w = view.close_button.RectTransform.RelativeSize.X / wn_width_sum(view.close_button.Parent)
         * root.RectTransform.RelativeSize.X
     local g_width, g_n = wn_width_sum(group)
-    local g_sum = g_width + (g_n - 1) * group.RelativeSpacing
+    local g_sum = g_width + (g_n - 1) * (group.RelativeSpacing or 0)
     local finder_close_w = close.RectTransform.RelativeSize.X / g_sum * group.RectTransform.RelativeSize.X
     check("MD8 WN3 with four tabs: as wide as the Manifest's", math.abs(finder_close_w - close_w) < 0.002,
         finder_close_w .. " vs " .. close_w)
@@ -21387,11 +21484,11 @@ local function buy_tests()
             eq("BY18 Sell: said", bw_last_message(env2), "Quartermaster was reloaded; nothing was sold.")
         end)
 
-        run_test("BY19 a tab module may not take the id close_for (the window's own field)", function()
+        run_test("BY19 a tab module may not take the id row (the window's own field)", function()
             local env = new_env({ multiplayer = false, })
-            local stub = md_stub_tab(env, { id = "close_for", })
+            local stub = md_stub_tab(env, { id = "row", })
             md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
-            eq("BY19 refused, said once", qm_count_logs(env, "qm_stub_tab disabled", "the tab id close_for is taken"), 1)
+            eq("BY19 refused, said once", qm_count_logs(env, "qm_stub_tab disabled", "the tab id row is taken"), 1)
         end)
 
         run_test("BY14b the read a unit of work a frame once past its budget: a store begun or one stock entry walked, an "
@@ -21882,6 +21979,9 @@ local function outpost_tests()
         eq("OP2 none ok: nothing built", qm_find(view.root, "qm_search_row"), nil)
         eq("OP2 none ok: the outpost never counted", W.outpost_scans, 0)
         local at = op_index(view.root, view.search)
+        -- Where the root's vertical layout put the box (GUILayoutGroup.Recalculate writes a child's offsets).
+        view.search.RectTransform.RelativeOffset = { X = 0, Y = 0.03, }
+        view.search.RectTransform.AbsoluteOffset = { X = 0, Y = 37, }
 
         W.place_state = "ok"
         qm_frame(env)
@@ -21889,7 +21989,9 @@ local function outpost_tests()
         check("OP2 ok: the switch built", row ~= nil)
         eq("OP2 ok: the row where the search box was", view.root._children[at], row)
         eq("OP2 ok: the search box first in it", row._children[1], view.search)
-        eq("OP2 ok: shortened", view.search.RectTransform.RelativeSize.X, Quartermaster.tablet.PLACE_SEARCH_WIDTH)
+        local s_rt = view.search.RectTransform
+        eq("OP2 ok: the box at the top of its row, not a row lower", s_rt.RelativeOffset.Y .. "/" .. s_rt.AbsoluteOffset.Y, "0/0")
+        eq("OP2 ok: shortened", asked_size(view.search).X, Quartermaster.tablet.PLACE_SEARCH_WIDTH)
         local sub_b, out_b = op_button(view, "sub"), op_button(view, "outpost")
         eq("OP2 ok: the labels", sub_b.Text.Value .. "|" .. out_b.Text.Value, "Submarine|Outpost")
         eq("OP2 ok: both shown, the submarine selected", tostring(sub_b.Visible) .. "/" .. tostring(out_b.Visible) .. "/"

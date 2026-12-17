@@ -37,6 +37,8 @@ M.SETTING = "OutpostManager"
 M.STATUS_INTERVAL = 2
 -- Seconds the keys stay this tab's after the last frame that found them free (what the hotbar patch acts on).
 M.ARM_SECONDS = 0.25
+-- Seconds after a catalog is issued in which the same command issues no other (give).
+M.ISSUE_SECONDS = 0.1
 -- Seconds the cursor is shown, then hidden.
 M.BLINK_SECONDS = 0.5
 -- Log lines shown at least (the status rows give way first), and kept.
@@ -80,6 +82,7 @@ local tech_name = nil
 local log = {}
 -- The open question ({ view }), nil when none.
 local question = nil
+local issued_at = {} -- catalog command -> when it last issued one (give)
 -- The keys: until when they are this tab's (nil: not), the view that took them, the frame they were last checked in
 -- (keys_at) and its answer; the keys themselves (looked up once), and whether the hotbar patch is in.
 local armed_until, armed_view = nil, nil
@@ -177,6 +180,7 @@ local function get_texts()
             given = text("qmmanager.given",
                 "Issued [item] to [name] (at their feet if the inventory is full)."),
             carrying = text("qmmanager.carrying", "[name] already carries [item]: none issued."),
+            just_issued = text("qmmanager.justissued", "One was issued just now: none issued."),
             give_failed = text("qmmanager.givefailed",
                 "Issuing [item] failed (F3). It may have been issued: check the inventory and the floor."),
             no_character = text("qmmanager.nocharacter", "No character to issue it to."),
@@ -440,6 +444,11 @@ local function give(key)
     local item = texts.items[key]
     local ctl = shared.controlled_character()
     if ctl == nil then return add_log(texts.no_character, true) end
+    -- The game spawns the item a moment later (SpawnAction queues it), so the check for one already carried cannot see a
+    -- catalog issued in this same moment, by a key and a click together.
+    local now = get_time()
+    if issued_at[key] ~= nil and now - issued_at[key] < M.ISSUE_SECONDS then return add_log(texts.just_issued, true) end
+    issued_at[key] = now
     local name = tostring(ctl.Name)
     local ok, result = pcall(rules.give, command(key), built.event, ctl)
     if not ok then return failed("give." .. key, result, fill(texts.give_failed, { item = item, })) end
@@ -528,10 +537,13 @@ local function ensure_keys()
 end
 
 -- A message box that covers the screen: any but an in-game notification, a vote or a hint (a conversation's own box is
--- in-game; the conversation itself is ruled out with IsDialogOpen).
+-- in-game; the conversation itself is ruled out with IsDialogOpen). The list also holds plain frames, with no Closed and
+-- no type (the round summary, GameSession.cs:1613; the death prompt, DeathPrompt.cs:402): reading those raises, and
+-- they cover the screen.
 local function is_covered()
     for box in shared.iter_clr(GUI.MessageBox.MessageBoxes) do
-        if box ~= nil and box.Closed ~= true then
+        local has_closed, closed = pcall(function() return box.Closed end)
+        if box ~= nil and not (has_closed and closed == true) then
             local ok, kind = pcall(function() return box.MessageBoxType end)
             local notice = false
             if ok then
@@ -935,6 +947,7 @@ end
 -- Round end: the round's commands, status, question and log are forgotten, and the keys let go.
 function M.round_end()
     question = nil
+    issued_at = {}
     built, build_failed = nil, nil
     status, status_at, sync_due = nil, nil, true
     tech_name = nil

@@ -234,11 +234,23 @@ function M.place(api)
     return data, location
 end
 
--- Reads the status as the manager's status report has it: the population (its dweller manager's), the uncollected
--- taxes, and every resource that is not Hidden, by its prefab's identifier and name, with its amount text, in the
--- manager's own order; and, for the expedition, the amount of the check's resource and its name (expedition: the
--- command, or nil). The resources are synced with the outpost's items first when sync. A value that cannot be read is
--- nil, why in unread[field]. Raises only when there is no current location or outpost data.
+M.POPULATION_ID = "currentpopulation"
+
+-- A resource's amount as the management screen's number (Resource.DisplayedAmountInt, rounded down); its words where the
+-- game knows none (below 0: "Unknown", Resource.cs:168-175). GetAmountText(false) alone is a word ("Average"), never the
+-- number.
+local function amount_text(r)
+    local n = tonumber(r.DisplayedAmountInt)
+    if n ~= nil and n >= 0 then return tostring(math.floor(n)) end
+    return localized(r.GetAmountText(false))
+end
+
+-- Reads the status the manager's status report gives: the population (its dweller manager's), the uncollected taxes, and
+-- every resource that is not Hidden, by its prefab's identifier and name, with its amount (amount_text), in the
+-- manager's own order, without the population again (the resource M.POPULATION_ID, Economy/Resources.xml:156); and, for
+-- the expedition, the amount of the check's resource and its name (expedition: the command, or nil). The resources are
+-- synced with the outpost's items first when sync. A value that cannot be read is nil, why in unread[field]. Raises only
+-- when there is no current location or outpost data.
 function M.read_status(api, sync, expedition)
     local data, location = M.place(api)
     local st = { data = data, location = location, population = nil, taxes = nil, resources = nil, check_amount = nil,
@@ -270,9 +282,9 @@ function M.read_status(api, sync, expedition)
     read("resources", function()
         local list = {}
         for r in iter_clr(manager.Resources) do
-            if r ~= nil and r.Hidden ~= true then
+            if r ~= nil and r.Hidden ~= true and id_text(r.Prefab.Identifier) ~= M.POPULATION_ID then
                 list[#list + 1] = { id = id_text(r.Prefab.Identifier), name = localized(r.Prefab.Name),
-                    text = localized(r.GetAmountText(false)), }
+                    text = amount_text(r), }
             end
         end
         return list

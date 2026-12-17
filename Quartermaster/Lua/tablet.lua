@@ -148,39 +148,28 @@ M.TAB_FINDER = "finder"
 M.TABLET_CHECK_INTERVAL = 1.0
 -- The no-tablet message's colour: GUIStyle.Red (GUIStyle.cs:273), passed as a Color (GUI.AddMessage, GUI.cs:2647).
 M.MESSAGE_COLOR = { 245, 105, 105, 255, }
--- The tab buttons and the close button on the finder's frame, in one row: its share of the frame, top right (the
--- finder's own mode buttons are at its top left, its search bar at its bottom, MiniMap.cs:241-316), and its inset from
--- the corner. The row ends where the Manifest's header does, so its close button is in the Manifest's close button's
--- place: inset by the Manifest root's margins ((1 - 0.92) / 2 and (1 - 0.9) / 2), as high as the header (0.08 of the
--- root, stretched by 1 / 1.03 for the root's two 0.015 gaps, of 0.9 of the frame: 0.07). 0.56 wide, so it starts at
--- 0.4 of the frame, right of the mode buttons: three of 0.25 in a group 0.5 of the inner frame, which is the frame less
--- GUIStyle.ItemFrameMargin (50 pixels wide at 1920x1080, scaled with the screen; GUIStyle.cs:207-211, 310), centred:
--- they end at 0.375 + 0.125 * 50 / 768 = 0.383 of a 768-pixel frame, whatever the resolution.
-M.FINDER_TABS_SIZE = { 0.56, 0.07, }
+-- The finder's row (the title, the tab buttons and the close button, built as the Manifest's header is: build_tab_row):
+-- its share of the finder's frame, top right, and its inset from the corner, so that it lies where the Manifest's header
+-- does and nothing moves on a change of tab: as wide as the Manifest's root, inset by its margins ((1 - 0.92) / 2 and
+-- (1 - 0.9) / 2), as high as the header (0.08 of the root, stretched by 1 / 1.03 for the root's two 0.015 gaps, of 0.9 of
+-- the frame: 0.07). It lies over the finder's own mode buttons (top left, MiniMap.cs:241-263), which are hidden
+-- (locate.hide_mode_buttons): the tablet's finder has one mode. The finder's search bar is at its bottom.
+M.FINDER_TABS_SIZE = { 0.92, 0.07, }
 M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
--- The Manifest's root (its share of the frame), and its header: the title, the tabs and the close button, shares of
--- the header. A tab's share is HEADER_TAB_WIDTH (FINDER_TAB_WIDTH on the finder's frame) times its label's weight: its
--- width at the game's font plus a button's padding (ui.button_px), over the mean of all the tabs' (add_tab_buttons), so
--- a long label gets the room a short one does not need and the row's sum is what equal tabs would take. Three tabs fill
--- the header: 0.36 + 3 * 0.18 + 0.1 = 1; each tab more stretches it (hidden tabs leave the row and the others
--- stretch, GUILayoutGroup.Recalculate, GUILayoutGroup.cs:124-196). With seven (Manifest, Item Finder, Sell, Buy and the
--- add-on's Transfer, Trade and Manager) it stretches by 1 / 1.72: a tab of mean weight is 0.18 / 1.72 * 0.92 = 0.096 of
--- the frame, 74 pixels at 1920x1080 (a 768-pixel frame); at about 8 pixels a capital and 10 pixels of padding each side
--- the weights run from 44 (Buy) to 108 (Item Finder), mean 73, so Buy gets 45 pixels and Item Finder 110: every label
--- whole. The window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
+-- The Manifest's root (its share of the frame), and the header: the title, the tabs and the close button, shares of
+-- the row. A tab's share is HEADER_TAB_WIDTH times its label's weight: its width at the game's font plus a button's
+-- padding (ui.button_px), over the mean of all the tabs' (add_tab_buttons), so a long label gets the room a short one
+-- does not need and the row's sum is what equal tabs would take. Three tabs fill the row: 0.36 + 3 * 0.18 + 0.1 = 1;
+-- each tab more stretches it (hidden tabs leave the row and the others stretch, GUILayoutGroup.Recalculate,
+-- GUILayoutGroup.cs:124-196; layout_row). With seven (Manifest, Item Finder, Sell,
+-- Buy and the add-on's Transfer, Trade and Manager) it stretches by 1 / 1.72: a tab of mean weight is 0.18 / 1.72 * 0.92
+-- = 0.096 of the frame, 74 pixels at 1920x1080 (a 768-pixel frame); at about 8 pixels a capital and 10 pixels of padding
+-- each side the weights run from 44 (Buy) to 108 (Item Finder), mean 73, so Buy gets 45 pixels and Item Finder 110: every
+-- label whole. The window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
 M.ROOT_SIZE = { 0.92, 0.9, }
 M.HEADER_TITLE_WIDTH = 0.36
 M.HEADER_TAB_WIDTH = 0.18
 M.HEADER_CLOSE_WIDTH = 0.1
--- The finder row's tabs' shares (of mean weight, as the header's) and the gap between its buttons. Its close button's
--- share is worked out from the tabs shown (fit_finder_close), so that it is as wide as the Manifest's, and so in its
--- place, however many tabs show (with tabs of mean weight: 0.153 with three, 0.092 of the frame; 0.168 with four, 0.078
--- of the frame; 0.186 with six; 0.192 with seven). With seven a tab of mean weight is then 0.25 / 2.012 * 0.56 = 0.070
--- of the frame, 53 pixels at 1920x1080, Item Finder 79 and Buy 32: each label scaled to about three quarters of its
--- size to fit (AutoScaleHorizontal), as the row is only 0.56 of the frame (right of the finder's own mode buttons).
-M.FINDER_TAB_WIDTH = 0.25
-M.FINDER_TAB_SPACING = 0.01
-M.FINDER_CLOSE_WIDTH = 0.153
 M.ESCAPE_PATCH_ID = "Quartermaster.tablet.escape"
 -- A frame's time when the think hook gives none (seconds).
 M.DEFAULT_DT = 1 / 60
@@ -211,7 +200,7 @@ local RESERVED_IDS = {}
 for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame", "query", "expanded", "category", "closed",
     "is_hotkey", "tab", "finder_state", "locate_on", "entries", "placeholders", "note", "layout", "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate", "root",
-    "tab_buttons", "tab_seen", "close_button", "close_for", "search", "body", "category_column", "category_buttons", "list",
+    "tab_buttons", "tab_seen", "close_button", "row", "group", "search", "body", "category_column", "category_buttons", "list",
     "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_ids",
     "places_version", "places_tab", }) do
     RESERVED_IDS[name] = true
@@ -713,40 +702,26 @@ local function same_place(from, to)
 end
 
 -- Shows or hides a tab button, out of its row while hidden (GUILayoutGroup skips only children with IgnoreLayoutGroups,
--- GUILayoutGroup.cs:131, 202), the row laid out again when that changes (set.shown: { [id] = shown } as last set).
+-- GUILayoutGroup.cs:131, 202; set.shown: { [id] = shown } as last set). Returns whether that changed.
 local function show_button(set, id, shown)
-    if set.shown[id] == shown then return end
+    if set.shown[id] == shown then return false end
     set.shown[id] = shown
     local button = set[id]
     button.Visible = shown
     button.IgnoreLayoutGroups = not shown
-    pcall(function() button.Parent.Recalculate() end)
+    return true
 end
 
--- The finder row's close button as wide as the Manifest's, so in its place, with n tabs shown in each row, s their
--- weights' sum (set.weights, add_tab_buttons): the header's close is HEADER_CLOSE_WIDTH / (title + s * HEADER_TAB_WIDTH
--- + close) of the root; the finder row's c / (s * FINDER_TAB_WIDTH + n gaps + c) of the row; c solves the two equal. Set
--- only when the tabs shown change (set.close_for).
-local function fit_finder_close(set)
-    -- The Manifest's, always shown; then the others as show_button last set them.
-    local n, s = 1, set.weights[M.TAB_MANIFEST] or 1
-    local ids = { M.TAB_MANIFEST, }
-    for id, shown in pairs(set.shown) do
-        if shown then
-            n = n + 1
-            s = s + (set.weights[id] or 1)
-            ids[#ids + 1] = id
-        end
+-- Lays a row of tabs out again, from each part's own share (set.row: { { component, share }, ... }). The shares are set
+-- first because GUILayoutGroup.Recalculate writes the stretched size over each child's RelativeSize
+-- (GUILayoutGroup.cs:207-221, 240-244): a tab shown later would keep the share of a row with fewer tabs. Each label is
+-- then fitted from its full size, as AutoScaleHorizontal only ever scales a text down (GUITextBlock.cs:476-480).
+local function layout_row(set)
+    for _, part in ipairs(set.row) do part[1].RectTransform.RelativeSize = Vector2(part[2], 1.0) end
+    set.group.Recalculate()
+    for _, part in ipairs(set.row) do
+        if part.is_tab and part[1].Visible then part[1].TextBlock.TextScale = 1.0 end
     end
-    table.sort(ids)
-    local key = table.concat(ids, "\1")
-    if set.close == nil or set.close_for == key then return end
-    set.close_for = key
-    local header = M.HEADER_TITLE_WIDTH + s * M.HEADER_TAB_WIDTH + M.HEADER_CLOSE_WIDTH
-    local close_share = M.HEADER_CLOSE_WIDTH * M.ROOT_SIZE[1]
-    local c = close_share * (s * M.FINDER_TAB_WIDTH + n * M.FINDER_TAB_SPACING) / (M.FINDER_TABS_SIZE[1] * header - close_share)
-    set.close.RectTransform.RelativeSize = Vector2(c, 1.0)
-    pcall(function() set.close.Parent.Recalculate() end)
 end
 
 -- Highlights the shown tab's button on both frames. The Item Finder's is greyed when it cannot be shown, with why, and
@@ -761,7 +736,7 @@ local function update_tab_buttons(view)
         set.finder.Selected = view.tab == M.TAB_FINDER
         set.finder.Enabled = view.finder_state == "ok"
         set.finder.ToolTip = make_rich_string(texts.finder[view.finder_state] or texts.finder.none, false)
-        show_button(set, "finder", view.finder_state ~= "off")
+        local changed = show_button(set, "finder", view.finder_state ~= "off")
         for _, tab in ipairs(tabs) do
             local id = tab.id
             local seen = view.tab_seen[id]
@@ -772,11 +747,11 @@ local function update_tab_buttons(view)
                 button.Selected = view.tab == id
                 button.Enabled = state == "ok"
                 button.ToolTip = make_rich_string(tip, false)
-                show_button(set, id, state ~= "hidden")
+                if show_button(set, id, state ~= "hidden") then changed = true end
             end
         end
+        if changed then try("tabs.layout", function() layout_row(set) end) end
     end
-    if sets[2] ~= nil then fit_finder_close(sets[2]) end
 end
 
 -- A tab module's panel shown in place of the Manifest's list while view shows that tab, else the list again, in the
@@ -882,18 +857,17 @@ local function pick_tab(view, tab)
 end
 
 -- The tab buttons (style GUITabButton) in a horizontal layout group: Manifest, Item Finder, then each tab module's
--- (its label); on_pick(tab) handles a click. Each is width times its label's weight (the label's width at the game's
--- font with a button's padding, ui.button_px, over the mean of all the labels'; buttons.weights). A label still too long
--- for its button is scaled down to fit, as the game's own buttons do (GUITextBlock.AutoScaleHorizontal;
--- CampaignMode.cs:386).
-local function add_tab_buttons(parent_rt, width, on_pick)
+-- (its label); on_pick(tab) handles a click. Each is HEADER_TAB_WIDTH times its label's weight (the label's width at the
+-- game's font with a button's padding, ui.button_px, over the mean of all the labels'). A label still too long for its
+-- button is scaled down to fit, as the game's own buttons do (GUITextBlock.AutoScaleHorizontal; CampaignMode.cs:386).
+-- The buttons go in set by tab id, and in set.row with their shares.
+local function add_tab_buttons(set, parent_rt, on_pick)
     local texts = get_texts()
     local specs = { { M.TAB_MANIFEST, texts.tab_manifest, }, { M.TAB_FINDER, texts.tab_finder, }, }
     for _, tab in ipairs(tabs) do
         local label = tab_call(tab, "label")
         specs[#specs + 1] = { tab.id, type(label) == "string" and label or tab.id, }
     end
-    local buttons = { shown = {}, weights = {}, }
     local total = 0
     for _, spec in ipairs(specs) do
         spec[3] = ui.button_px(spec[2])
@@ -902,8 +876,8 @@ local function add_tab_buttons(parent_rt, width, on_pick)
     for _, spec in ipairs(specs) do
         local tab = spec[1]
         local weight = total > 0 and spec[3] * #specs / total or 1
-        buttons.weights[tab] = weight
-        local button = GUI.Button(GUI.RectTransform(Vector2(width * weight, 1.0), parent_rt), make_raw_lstring(spec[2]),
+        local share = M.HEADER_TAB_WIDTH * weight
+        local button = GUI.Button(GUI.RectTransform(Vector2(share, 1.0), parent_rt), make_raw_lstring(spec[2]),
             GUI.Alignment.Center, "GUITabButton")
         button.UserData = "qm_tab:" .. tab
         pcall(function() button.TextBlock.AutoScaleHorizontal = true end)
@@ -911,45 +885,64 @@ local function add_tab_buttons(parent_rt, width, on_pick)
             try("tab.OnClicked", function() on_pick(tab) end)
             return true
         end
-        buttons[tab] = button
+        set[tab] = button
+        set.row[#set.row + 1] = { button, share, is_tab = true, }
     end
-    return buttons
+end
+
+-- A row of tabs in group (a horizontal layout group): the title, the tab buttons, then the close button. The Manifest's
+-- header and the finder's row are both built here, so a tab has the same place and size in each. on_pick(tab) and
+-- on_close() handle the clicks. Returns the button set: { [tab id] = its button, close, shown, row, group }.
+local function build_tab_row(group, on_pick, on_close)
+    group.Stretch = true
+    local title = GUI.TextBlock(
+        GUI.RectTransform(Vector2(M.HEADER_TITLE_WIDTH, 1.0), group.RectTransform),
+        make_rich_string(get_texts().title, false),
+        nil,
+        GUI.Style.SubHeadingFont or GUI.Style.Font,
+        GUI.Alignment.CenterLeft
+    )
+    title.CanBeFocused = false
+    local set = { shown = {}, row = { { title, M.HEADER_TITLE_WIDTH, }, }, group = group, }
+    add_tab_buttons(set, group.RectTransform, on_pick)
+    local close_button = GUI.Button(GUI.RectTransform(Vector2(M.HEADER_CLOSE_WIDTH, 1.0), group.RectTransform),
+        make_raw_lstring(""), GUI.Alignment.Center, "GUICancelButton")
+    close_button.UserData = "qm_close"
+    close_button.OnClicked = function()
+        try("close.OnClicked", on_close)
+        return true
+    end
+    set.close = close_button
+    set.row[#set.row + 1] = { close_button, M.HEADER_CLOSE_WIDTH, }
+    return set
 end
 
 local close_view
 
--- The tab buttons on the finder's frame, top right, then the Manifest's close button (build_view): the same style, in
--- the same place (M.FINDER_TABS_OFFSET), closing the window that shows this finder (f.view). The finder's own
--- CreateGUI clears its frame's children (MiniMap.cs:223-225), again whenever the frame's size changes
+-- The row of tabs on the finder's frame, as the Manifest's header and in the same place (M.FINDER_TABS_OFFSET), its close
+-- button closing the window that shows this finder (f.view); the finder's own mode buttons under it hidden. The finder's
+-- own CreateGUI clears its frame's children (MiniMap.cs:223-225), again whenever the frame's size changes
 -- (MiniMap.cs:731-733), and a cleared child's Parent is null (RectTransform.ClearChildren, RectTransform.cs:807-813):
--- the kept group, the close button in it, is then put back, one read a frame.
+-- the kept group is then put back and the new mode buttons hidden, one read a frame.
 local function ensure_finder_tabs(f)
     local group = f.group
+    if group ~= nil and group.RectTransform.Parent ~= nil then return end
+    try("finder.mode_buttons", function() locate.hide_mode_buttons(f.comp) end)
     if group ~= nil then
-        if group.RectTransform.Parent == nil then group.RectTransform.Parent = f.frame.RectTransform end
+        group.RectTransform.Parent = f.frame.RectTransform
         return
     end
     group = GUI.LayoutGroup(GUI.RectTransform(Vector2(M.FINDER_TABS_SIZE[1], M.FINDER_TABS_SIZE[2]),
-        f.frame.RectTransform, GUI.Anchor.TopRight), true)
+        f.frame.RectTransform, GUI.Anchor.TopRight), true, GUI.Anchor.CenterLeft)
     group.UserData = TABS_TAG
-    group.Stretch = true
-    group.RelativeSpacing = M.FINDER_TAB_SPACING
     pcall(function()
         group.RectTransform.RelativeOffset = Vector2(M.FINDER_TABS_OFFSET[1], M.FINDER_TABS_OFFSET[2])
     end)
     f.group = group
-    f.buttons = add_tab_buttons(group.RectTransform, M.FINDER_TAB_WIDTH, function(tab) pick_tab(f.view, tab) end)
-    local close_button = GUI.Button(GUI.RectTransform(Vector2(M.FINDER_CLOSE_WIDTH, 1.0), group.RectTransform),
-        make_raw_lstring(""), GUI.Alignment.Center, "GUICancelButton")
-    close_button.UserData = "qm_close"
-    close_button.OnClicked = function()
-        try("close.OnClicked", function()
-            if f.view ~= nil then close_view(f.view) end
-        end)
-        return true
-    end
-    f.buttons.close = close_button
-    group.Recalculate()
+    f.buttons = build_tab_row(group, function(tab) pick_tab(f.view, tab) end, function()
+        if f.view ~= nil then close_view(f.view) end
+    end)
+    layout_row(f.buttons)
 end
 
 -- The state of a view's Item Finder tab: "off" (the switch), "none" (no tablet, or one without a finder), "away"
@@ -1136,7 +1129,6 @@ local keep_bar_space = ui.keep_bar_space
 -- rendered_category, rendered_locate (locate.version) (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
-    local texts = get_texts()
     local view = {
         item = item,
         frame = frame,
@@ -1175,29 +1167,8 @@ local function build_view(item, frame)
     view.root = root
 
     local header = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.08), root.RectTransform), true, GUI.Anchor.CenterLeft)
-    header.Stretch = true
-    local title = GUI.TextBlock(
-        GUI.RectTransform(Vector2(M.HEADER_TITLE_WIDTH, 1.0), header.RectTransform),
-        make_rich_string(texts.title, false),
-        nil,
-        GUI.Style.SubHeadingFont or GUI.Style.Font,
-        GUI.Alignment.CenterLeft
-    )
-    title.CanBeFocused = false
-    -- The tab buttons, between the title and the close button (the finder's frame has the same).
-    view.tab_buttons = add_tab_buttons(header.RectTransform, M.HEADER_TAB_WIDTH, function(tab) pick_tab(view, tab) end)
-    local close_button = GUI.Button(
-        GUI.RectTransform(Vector2(M.HEADER_CLOSE_WIDTH, 1.0), header.RectTransform),
-        make_raw_lstring(""),
-        GUI.Alignment.Center,
-        "GUICancelButton"
-    )
-    close_button.UserData = "qm_close"
-    close_button.OnClicked = function()
-        try("close.OnClicked", function() close_view(view) end)
-        return true
-    end
-    view.close_button = close_button
+    view.tab_buttons = build_tab_row(header, function(tab) pick_tab(view, tab) end, function() close_view(view) end)
+    view.close_button = view.tab_buttons.close
 
     local search = make_search_box(GUI.RectTransform(Vector2(1.0, 0.07), root.RectTransform))
     search.UserData = "qm_search"
@@ -1613,7 +1584,12 @@ local function build_place_switch(view)
     row.Stretch = true
     row.RelativeSpacing = M.PLACE_SPACING
     row.RectTransform.RepositionChildInHierarchy(root.RectTransform.GetChildIndex(view.search.RectTransform))
-    view.search.RectTransform.Parent = row.RectTransform
+    local search_rt = view.search.RectTransform
+    search_rt.Parent = row.RectTransform
+    -- The root's layout placed the box down the window (its vertical offsets), and a horizontal row keeps a child's
+    -- vertical offsets (GUILayoutGroup.cs:209-212): without this the box is drawn a row too low, behind the list.
+    search_rt.RelativeOffset = Vector2(0, 0)
+    search_rt.AbsoluteOffset = Point(0, 0)
     local ids = { M.PLACE_SUB, }
     local labels = { get_texts().place_sub, }
     for _, place in ipairs(places) do

@@ -239,6 +239,15 @@ local function show_finder_tab(comp)
     finder.Selected = true
 end
 
+-- Hides a tablet's finder's own mode buttons (Hull Status, Electrical View, Item Finder; MiniMap.cs:241-263): it has the
+-- last mode only, the window's tabs go in their place, and nothing in the game shows them again until CreateGUI builds
+-- new ones (UpdateHUD sets only their Enabled, MiniMap.cs:761-763). The row they share is hidden with them.
+function M.hide_mode_buttons(comp)
+    local first = as_list(comp.modeSwitchButtons)[1]
+    if first == nil then error("the device's mode buttons were not found", 0) end
+    first.Parent.Visible = false
+end
+
 -- Drops the located row; clear: its device's search too (not when the device is gone).
 local function drop_located(clear)
     local old = located

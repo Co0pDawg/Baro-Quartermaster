@@ -2819,15 +2819,17 @@ return function(h)
         end
         obj.Reset = function(flag)
             call("reset:" .. short .. ":" .. tostring(flag))
+            obj._reset_quiet()
+        end
+        -- BinaryOptionAction.Reset resets its whole group, however deep; an action that finished runs again only then.
+        obj._reset_quiet = function()
             rawset(obj, "_s", nil)
+            rawset(obj, "_finished", nil)
             for _, group in ipairs({ rawget(obj, "Success"), rawget(obj, "Failure"), }) do
                 for _, sub in ipairs(group.Actions) do
                     if type(sub) == "table" and rawget(sub, "_reset_quiet") ~= nil then sub._reset_quiet() end
                 end
             end
-        end
-        obj._reset_quiet = function()
-            rawset(obj, "_s", nil)
         end
         if success ~= nil or failure ~= nil then
             obj.Update = function(dt)
@@ -2856,7 +2858,8 @@ return function(h)
                 call("update:" .. short)
                 local how = W.answers.ModifyResourceAction
                 if how == "raise" then error("simulated charge failure", 0) end
-                if how == "noop" then return end
+                if how == "noop" or rawget(obj, "_finished") then return end
+                rawset(obj, "_finished", true)
                 local sign = tostring(rawget(obj, "Operation")) == "Subtract" and -1 or 1
                 W.amounts[a.resource] = (W.amounts[a.resource] or 0) + sign * (tonumber(a.value) or 0)
             end
@@ -2946,10 +2949,12 @@ return function(h)
         W.spawned, W.dialogs, W.conversations, W.expeditions, W.managed, W.instances = {}, 0, 0, 0, 0, 0
         W.syncs, W.prefab_asks, W.method_exposed, W.researched = 0, 0, false, true
         W.balance, W.crew_money, W.population, W.owned = 1240, 0, 14, true
-        W.amounts = { wealth = 62, food = 48, goods_military = 22, goods_essentials = 31, goods_mining = 17, secret = 5, }
+        W.amounts = { wealth = 62, food = 48, goods_military = 22, goods_essentials = 31, goods_mining = 17, secret = 5,
+            currentpopulation = 14, }
         W.names = { wealth = "Wealth", food = "Food", goods_military = "Military Supplies", goods_essentials = "Essentials",
-            goods_mining = "Ores and Minerals", secret = "Secret", }
-        W.order = { "wealth", "food", "goods_military", "goods_essentials", "goods_mining", "secret", }
+            goods_mining = "Ores and Minerals", secret = "Secret",
+            currentpopulation = "Population", }
+        W.order = { "wealth", "food", "goods_military", "goods_essentials", "goods_mining", "currentpopulation", "secret", }
         W.hidden = { secret = true, }
         W.tech_names = { dwellerfacilities = "Dweller Facilities", }
         W.ui_instance = nil
@@ -3006,9 +3011,11 @@ return function(h)
         local function resource(id)
             return { Hidden = W.hidden[id] == true,
                 Prefab = { Identifier = mg_identifier(id), Name = RawLString(W.names[id]), },
+                -- Resource.cs:83, 168-198: the number, and the words for it ("Unknown" below 0).
+                DisplayedAmountInt = math.floor(W.amounts[id]),
                 GetAmountText = function(flag)
                     assert(flag == false, "GetAmountText(false)")
-                    return RawLString(tostring(W.amounts[id]))
+                    return RawLString(W.amounts[id] < 0 and "Unknown" or "Average")
                 end, }
         end
         W.manager = setmetatable({
@@ -3468,7 +3475,12 @@ return function(h)
             .. "addtarget:triggerer_player,reset:SpawnAction:false,update:SpawnAction,removetarget:triggerer_player")
         eq("MG6 its line", mg_log(), "Issued a device catalog to Captain (at their feet if the inventory is full).")
         eq("MG6 no target left", next(W.targets), nil)
+        -- Again in the same moment, the item still to be spawned: none.
+        W.calls = {}
+        sv.cmd.device.button.OnClicked()
+        eq("MG6 twice in one moment: one", #W.spawned .. " " .. mg_log(), "1 One was issued just now: none issued.")
         W.captain._items[#W.captain._items + 1] = { Prefab = { Identifier = "devicecatalog", }, }
+        W.env.advance(W.env.now + mg_tab().ISSUE_SECONDS + 0.01)
         W.calls = {}
         mg_click(W, sv, "device")
         eq("MG6 already carried", mg_log() .. " / " .. mg_calls(W), "Captain already carries a device catalog: none issued. / ")
@@ -3503,6 +3515,8 @@ return function(h)
         mg_frames(W, 1)
         -- One press: either the hotbar ran or the tab acted, never both, never neither.
         local function press(name)
+            W.env.advance(W.env.now + mg_tab().ISSUE_SECONDS)
+            mg_frames(W, 1)
             local n = mg_log_count()
             local spawned = #W.spawned
             local ran = mg_press(W, name)
@@ -3539,6 +3553,15 @@ return function(h)
         box.Close()
         mg_frames(W, 1)
         eq("MG7 back: the tab", press("D5"), "tab+given")
+        -- The list's plain frames (the round summary): no Closed, no type; reading either raises.
+        W.env.open_boxes[1] = setmetatable({}, { __index = function(_, key)
+            error("cannot access field " .. tostring(key) .. " of userdata<Barotrauma.GUIFrame>", 0)
+        end, })
+        mg_frames(W, 1)
+        eq("MG7 the round summary: the hotbar", press("D5"), "hotbar")
+        eq("MG7 the round summary: no error", #logs_with(W.env, "of userdata<Barotrauma.GUIFrame>"), 0)
+        W.env.open_boxes[1] = nil
+        mg_frames(W, 1)
         -- The hold expires: no frame for longer than ARM_SECONDS.
         W.env.advance(W.env.now + mg_tab().ARM_SECONDS + 0.05)
         local ran = false
@@ -3617,6 +3640,7 @@ return function(h)
         local view, sv = mg_open(W)
         mg_click(W, sv, "device")
         W.captain._items[#W.captain._items + 1] = { Prefab = { Identifier = "devicecatalog", }, }
+        W.env.advance(W.env.now + mg_tab().ISSUE_SECONDS)
         mg_click(W, sv, "device")
         mg_click(W, sv, "collect")
         eq("MG9 one line a command", mg_log_count(), 3)
@@ -3695,12 +3719,14 @@ return function(h)
         win.close_view(nil)
         local buttons = view.tab_buttons
         local n, sum = 0, 0
-        for _, w in pairs(buttons.weights) do
-            n = n + 1
-            sum = sum + w
+        for _, part in ipairs(buttons.row) do
+            if part.is_tab then
+                n = n + 1
+                sum = sum + part[2]
+            end
         end
         eq("MG12 seven tabs", n, 7)
-        check("MG12 the weights average 1", math.abs(sum / n - 1) < 1e-9, tostring(sum / n))
+        check("MG12 the weights average 1", math.abs(sum / n / win.HEADER_TAB_WIDTH - 1) < 1e-9, tostring(sum / n))
     end)
 
     run_test("MG13 the package: every qmmanager text the code reads, with its English as the fallback, and no other; the "
