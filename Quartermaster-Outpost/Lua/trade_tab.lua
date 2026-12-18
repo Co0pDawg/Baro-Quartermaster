@@ -11,7 +11,8 @@
 -- round (and after a reload); a build that fails greys the tab until round end, said once. The stock (the Wealth and
 -- each good) is read while the tab is shown, at most every STOCK_INTERVAL seconds, and synced with the outpost's items
 -- first when the tab is shown, a window opens or a job has ended (a sync whose read fails is tried again at the next
--- read); a stock that cannot be read shows "?" and leaves only the per-line cap (the game's own check still refuses what
+-- read); the goods' names are read once a showing, later reads only their amounts. A stock that cannot be read shows "?"
+-- and leaves only the per-line cap (the game's own check still refuses what
 -- cannot be paid), said once. Nothing of the DLC is touched until the tab is shown. A job in progress stops, said, at
 -- round end, on leaving the outpost, with the setting turned off, in multiplayer, when the tab breaks and when the Lua
 -- state stops (cl_reloadlua: the "stop" hook). Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
@@ -51,6 +52,8 @@ local trades, trades_failed = nil, nil
 -- read at the next frame) and whether the next read syncs first (cleared once a synced read succeeded).
 local stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
 local stock_said = false
+-- The goods' names read this showing, by resource id (false: none), nil until the next read reads them.
+local names_cache = nil
 local said_left_out = {}
 local cart, cart_version = {}, 0
 local box = nil -- the open yes/no box ({ box, close })
@@ -154,6 +157,10 @@ end
 
 -- Settings ----------------------------------------------------------------------------------------------------------
 
+local function switch_value()
+    return own_switch.Value
+end
+
 -- OutpostTrade, looked up once at the first state (the add-on's own package), read live: on when missing or
 -- unreadable.
 local function trade_on()
@@ -168,7 +175,7 @@ local function trade_on()
         if own_switch == nil then QO.log("setting " .. M.SETTING .. " not found; its default is used.") end
     end
     if own_switch == nil then return true end
-    local ok, value = pcall(function() return own_switch.Value end)
+    local ok, value = pcall(switch_value)
     return not ok or value ~= false
 end
 
@@ -206,8 +213,19 @@ local function clamp_cart()
     if rules.clamp(trades.list, cart, wealth_now(), have_now()) then cart_version = cart_version + 1 end
 end
 
--- Reads the stock (synced first when sync): the Wealth (the Buy checks' resource) and each line's good. A read that
--- fails leaves "?" and is said once; missing types are not looked for again until a reload. Returns whether it read.
+-- A resource's amount (Resource.Amount, through TryGetResource), as trade.amount reads it but without its name; raises
+-- as trade.amount does when the resource is missing or has no amount.
+local function amount_only(manager, resource)
+    local found, r = manager.TryGetResource(resource)
+    if found ~= true or r == nil then error("the resource " .. rules.id_text(resource) .. " was not found", 0) end
+    local amount = tonumber(r.Amount)
+    if amount == nil then error("the resource " .. rules.id_text(resource) .. " has no amount", 0) end
+    return amount
+end
+
+-- Reads the stock (synced first when sync): the Wealth (the Buy checks' resource) and each line's good, its name only
+-- the first time this showing (names_cache). A read that fails leaves "?" and is said once; missing types are not looked
+-- for again until a reload. Returns whether it read.
 local function read_stock(sync)
     if trades == nil then return end
     local ok, err = pcall(function()
@@ -224,9 +242,17 @@ local function read_stock(sync)
         if sync then manager.SyncResourcesWithLoadedOutpostItems() end
         local read = { wealth = nil, have = {}, names = {}, }
         local amounts = {}
+        local names = names_cache or {}
         local function amount_of(resource, id)
             if amounts[id] == nil then
-                local n, name = rules.amount(manager, resource)
+                local n, name
+                if names[id] ~= nil then
+                    n = amount_only(manager, resource)
+                    name = names[id] or nil
+                else
+                    n, name = rules.amount(manager, resource)
+                    names[id] = name or false
+                end
                 amounts[id] = { n = n, name = name, }
             end
             return amounts[id]
@@ -239,7 +265,7 @@ local function read_stock(sync)
                 read.have[t.key], read.names[t.key] = a.n, a.name
             end
         end
-        stock = read
+        stock, names_cache = read, names
     end)
     if not ok then
         stock = nil
@@ -556,18 +582,20 @@ end
 
 -- Shown: the trades built (once a round), then the stock read when due (at once, synced first, when the tab was just
 -- shown, a window opened or a job ended; a synced read that fails syncs again at the next read). Not shown (the tab
--- left or no longer usable): its yes/no box closed, and the next show syncs.
+-- left or no longer usable): its yes/no box closed, and the next show syncs and reads the names again. The time it took
+-- is the timing line's "trade read"; a frame of the panel's, its "trade draw".
 function M.read(now, shown)
     if not shown then
         close_box_now()
-        sync_due, stock_at = true, nil
+        sync_due, stock_at, names_cache = true, nil, nil
         return
     end
-    if ensure_trades() == nil then return end
-    if stock_at == nil or now - stock_at >= M.STOCK_INTERVAL then
+    local started = win.clock()
+    if ensure_trades() ~= nil and (stock_at == nil or now - stock_at >= M.STOCK_INTERVAL) then
         stock_at = now
         if read_stock(sync_due) then sync_due = false end
     end
+    site.timed("trade read", win.clock() - started)
 end
 
 function M.build(view)
@@ -576,19 +604,23 @@ function M.build(view)
 end
 
 function M.render(view, sv)
-    return render(view, sv)
+    local started = win.clock()
+    local drawing = render(view, sv)
+    site.timed("trade draw", win.clock() - started)
+    return drawing
 end
 
 -- Every frame: a job in progress takes its frame (one shipment); an open yes/no box closes as No once the tab is no
--- longer usable.
-function M.tick()
+-- longer usable; with no window open the timing line is said, once (site.windows_closed).
+function M.tick(any_open)
     if job ~= nil then step_job() end
     if box ~= nil and (not frame_ok or win.is_tab_broken(M.id)) then close_box_now() end
+    if any_open == false then site.windows_closed() end
 end
 
 function M.on_open()
     texts_cache = nil
-    sync_due, stock_at = true, nil
+    sync_due, stock_at, names_cache = true, nil, nil
 end
 
 -- A window showing the tab put away or closed: its yes/no box closes as No.
@@ -601,7 +633,7 @@ function M.round_end()
     finish("round")
     close_box_now()
     trades, trades_failed = nil, nil
-    stock, stock_at, sync_due = nil, nil, true
+    stock, stock_at, sync_due, names_cache = nil, nil, true, nil
     stock_version = stock_version + 1
     cart, cart_version = {}, cart_version + 1
 end
@@ -634,7 +666,7 @@ function M.install(quartermaster, addon)
     frame_ok = false
     trades, trades_failed = nil, nil
     stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
-    stock_said, said_left_out = false, {}
+    stock_said, said_left_out, names_cache = false, {}, nil
     cart, cart_version = {}, 0
     box, job, last_said = nil, nil, nil
     -- cl_reloadlua: the old Lua state's think hook is gone with it, so the job in progress is stopped, said, from the

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Quartermaster H&H - Outpost's texts: the terminal's name and description, the Transfer tab's and the outpost place's
-     texts (qmoutpost.*), the Trade tab's (qmtrade.*; Lua/*.lua read them by tag, each with the same English text as its
-     fallback), and the settings' texts
+     texts (qmoutpost.*), the Trade tab's (qmtrade.*), the Manager tab's (qmmanager.*; Lua/*.lua read them by tag, each
+     with the same English text as its fallback), and the settings' texts
      (LuaCs looks them up as <package name>.<setting>.<field>, the package name XML-encoded: a space is _x0020_ and & is
      _x0026_). -->
 <infotexts language="English" nowhitespace="false" translatedname="English">
@@ -90,6 +90,73 @@
   <qmtrade.nobuyer>no outpost nearby could buy more</qmtrade.nobuyer>
   <qmtrade.nowealth>not enough Wealth</qmtrade.nowealth>
   <qmtrade.nostock>not enough in stock</qmtrade.nostock>
+  <qmmanager.tab>Manager</qmmanager.tab>
+  <qmmanager.tabtip>Run the outpost manager's services from a terminal.</qmmanager.tabtip>
+  <qmmanager.unavailable>The Manager tab is off until the next load after an error. See the console (F3).</qmmanager.unavailable>
+  <qmmanager.title>OUTPOST MANAGEMENT TERMINAL</qmmanager.title>
+  <qmmanager.population>POPULATION</qmmanager.population>
+  <qmmanager.taxes>TAXES DUE</qmmanager.taxes>
+  <qmmanager.resourcesunknown>RESOURCES ?</qmmanager.resourcesunknown>
+  <qmmanager.unknown>?</qmmanager.unknown>
+  <qmmanager.collect>COLLECT TAXES</qmmanager.collect>
+  <qmmanager.expedition>SEND EXPEDITION</qmmanager.expedition>
+  <qmmanager.trade>ARRANGE TRADES</qmmanager.trade>
+  <qmmanager.manage>MANAGE OUTPOST</qmmanager.manage>
+  <qmmanager.device>GET DEVICE CATALOG</qmmanager.device>
+  <qmmanager.decoration>GET DECORATION CATALOG</qmmanager.decoration>
+  <qmmanager.numbered>[[n]] [command]</qmmanager.numbered>
+  <qmmanager.taxesready>[money] ready</qmmanager.taxesready>
+  <qmmanager.price>[price] [resource]</qmmanager.price>
+  <qmmanager.openstrade>opens the Trade tab</qmmanager.openstrade>
+  <qmmanager.opensmanage>opens the game's own screen</qmmanager.opensmanage>
+  <qmmanager.singleplayer>single player only</qmmanager.singleplayer>
+  <qmmanager.notavailable>not available</qmmanager.notavailable>
+  <qmmanager.reading>reading...</qmmanager.reading>
+  <qmmanager.nothingdue>nothing due</qmmanager.nothingdue>
+  <qmmanager.notenough>not enough [resource]</qmmanager.notenough>
+  <qmmanager.unreadable>cannot be read</qmmanager.unreadable>
+  <qmmanager.needsresearch>needs research</qmmanager.needsresearch>
+  <qmmanager.needstech>needs [tech]</qmmanager.needstech>
+  <qmmanager.notnow>not available now</qmmanager.notnow>
+  <qmmanager.tradeoff>the Trade tab is off</qmmanager.tradeoff>
+  <qmmanager.tradebroken>the Trade tab is off after an error</qmmanager.tradebroken>
+  <qmmanager.trademissing>the Trade tab did not load</qmmanager.trademissing>
+  <qmmanager.tradegreyed>the Trade tab cannot be used now</qmmanager.tradegreyed>
+  <qmmanager.dimmed>[command]: [reason].</qmmanager.dimmed>
+  <qmmanager.collected>Taxes collected: [money] added to the crew's account.</qmmanager.collected>
+  <qmmanager.collectnone>No taxes are due: nothing collected.</qmmanager.collectnone>
+  <qmmanager.collectnotowned>The outpost is not the crew's: nothing collected.</qmmanager.collectnotowned>
+  <qmmanager.collectfailed>Collecting the taxes failed (F3). Some may have been moved: check the crew's account.</qmmanager.collectfailed>
+  <qmmanager.question>SEND AN EXPEDITION FOR [price] [resource]?</qmmanager.question>
+  <qmmanager.yes>[Y] YES</qmmanager.yes>
+  <qmmanager.no>[N] NO</qmmanager.no>
+  <qmmanager.notsent>Expedition not sent.</qmmanager.notsent>
+  <qmmanager.sent>Expedition sent: [price] [resource] paid.</qmmanager.sent>
+  <qmmanager.short>Not enough [resource]: no expedition sent.</qmmanager.short>
+  <qmmanager.nodestination>No destination in reach: no expedition sent, nothing paid.</qmmanager.nodestination>
+  <qmmanager.maybe>The expedition may have left (F3). Nothing was paid: check the map before sending another.</qmmanager.maybe>
+  <qmmanager.unpaid>The expedition left, but may not have been paid for (F3).</qmmanager.unpaid>
+  <qmmanager.checkerror>The expedition's check gave no answer (F3): no expedition sent.</qmmanager.checkerror>
+  <qmmanager.expeditionfailed>Sending the expedition failed (F3): no expedition sent.</qmmanager.expeditionfailed>
+  <qmmanager.tradeshown>Trade tab opened.</qmmanager.tradeshown>
+  <qmmanager.tradenotshown>The Trade tab could not be shown.</qmmanager.tradenotshown>
+  <qmmanager.managed>Outpost management opened.</qmmanager.managed>
+  <qmmanager.managefailed>Opening outpost management failed (F3).</qmmanager.managefailed>
+  <qmmanager.deviceitem>a device catalog</qmmanager.deviceitem>
+  <qmmanager.decorationitem>a decoration catalog</qmmanager.decorationitem>
+  <qmmanager.given>Issued [item] to [name] (at their feet if the inventory is full).</qmmanager.given>
+  <qmmanager.carrying>[name] already carries [item]: none issued.</qmmanager.carrying>
+  <qmmanager.justissued>One was asked for just now: no second one issued.</qmmanager.justissued>
+  <qmmanager.givefailed>Issuing [item] failed (F3). It may have been issued: check the inventory and the floor.</qmmanager.givefailed>
+  <qmmanager.nocharacter>No character to issue it to.</qmmanager.nocharacter>
+  <qmmanager.readfailed>The outpost manager's services could not be read (F3).</qmmanager.readfailed>
+  <qmmanager.syncfailed>The outpost's items could not be counted (F3): the amounts may be old.</qmmanager.syncfailed>
+  <qmmanager.valueunread>A value could not be read (F3): it shows ?.</qmmanager.valueunread>
+  <qmmanager.keysoff>The number keys may not work (F3): click the commands instead.</qmmanager.keysoff>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayName>Outpost Manager tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayName>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Description>At your own outpost, the Quartermaster window's Manager tab runs the outpost manager's services from a terminal: collect the taxes, send an expedition, arrange trades, manage the outpost and get the catalogs.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Tooltip>Shows the Manager tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost. Every service is the game's own; single player only, but for arranging trades.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayCategory>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayName>Outpost Trade tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayName>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>At your own outpost, the Quartermaster window's Trade tab arranges several of the outpost manager's trades with the neighbouring outposts at once.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>Shows the Trade tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost. Prices and partners are the game's own; single player only.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>

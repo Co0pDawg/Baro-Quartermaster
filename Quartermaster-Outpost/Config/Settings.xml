@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Quartermaster H&H - Outpost's settings, loaded by Lua For Barotrauma through ModConfig.xml; texts in
      Texts/English.xml. Both are read while the game runs. OutpostTransfer: the window's Transfer tab at the own outpost.
-     OutpostTrade: the window's Trade tab at the own outpost.
+     OutpostTrade: the window's Trade tab at the own outpost. OutpostManager: the window's Manager tab there.
      OutpostKeep: how much Suggest leaves at, or sends to, the outpost (Less: half, Normal, More: double). -->
 <Configuration>
   <Settings>
     <Setting Name="OutpostTransfer" Type="bool" Value="true" />
     <Setting Name="OutpostTrade" Type="bool" Value="true" />
+    <Setting Name="OutpostManager" Type="bool" Value="true" />
     <Setting Name="OutpostKeep" Type="listString" Value="Normal">
       <Values>
         <Value Value="Less" />

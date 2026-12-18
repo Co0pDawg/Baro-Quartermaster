@@ -122,9 +122,23 @@ files["Quartermaster-Outpost/Lua/Autorun/init.lua"] = {
 
 -- The add-on's tests (run by tests/run_tests.lua) load Quartermaster and the add-on afresh in each world, so they set
 -- both tables, and change the stub world's globals as run_tests.lua does.
+-- The Manager tab's tests (in the same file) also wrap LuaUserData's RegisterType, MakeFieldAccessible and
+-- MakeMethodAccessible, add the keys the tab reads to Keys and PlayerInput.KeyHit, and set the GUI fields it reads (the
+-- message box types, the monospaced font, the keyboard's subscriber, an input-blocking menu) and
+-- ItemPrefab.GetItemPrefab.
+local addon_test_writes = { "Quartermaster", "QuartermasterOutpost", "Game", "ConfigService", "Character", "Submarine",
+    "LuaUserData", "Keys", "PlayerInput", "GUI", "ItemPrefab", }
+local addon_test_reads = {}
+for _, name in ipairs(luacs_globals) do
+    local written = false
+    for _, w in ipairs(addon_test_writes) do
+        if w == name then written = true end
+    end
+    if not written then addon_test_reads[#addon_test_reads + 1] = name end
+end
 files["tests/outpost_addon.lua"] = {
-    globals = { "Quartermaster", "QuartermasterOutpost", "Game", "ConfigService", "Character", "Submarine", },
-    read_globals = luacs_globals,
+    globals = addon_test_writes,
+    read_globals = addon_test_reads,
 }
 
 -- The Trade tab's tests set the same tables, and change the stub world's Game, ConfigService and LuaUserData per world

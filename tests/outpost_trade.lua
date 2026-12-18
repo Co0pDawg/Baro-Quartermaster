@@ -953,7 +953,7 @@ return function(h)
         eq("TR8 the add-on installed", QuartermasterOutpost.installed, true)
         eq("TR8 the Trade tab left out", QuartermasterOutpost.trade_tab, nil)
         eq("TR8 said", #logs_with(W.env, ADDON_LOG .. "the Trade tab is off: simulated add_tab failure"), 1)
-        eq("TR8 the load line still", #logs_with(W.env, ADDON_LOG .. "loaded (v0.2.0)."), 1)
+        eq("TR8 the load line still", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.0)."), 1)
         frames(W, 5)
         local view = h.qm_tablet_view(W)
         eq("TR8 the Transfer tab there", qm_find(view.root, "qm_tab:outpost_transfer") ~= nil, true)
@@ -974,7 +974,7 @@ return function(h)
     end)
 
     run_test("TR9 the package: every qmtrade text the code reads, with its English as the fallback, and no other; the "
-        .. "setting OutpostTrade (bool, on) under Features; version 0.2.0 in init.lua and the filelist", function()
+        .. "setting OutpostTrade (bool, on) under Features; version 0.3.0 in init.lua and the filelist", function()
         local function read(path)
             local f = assert(io.open(addon_dir .. "/" .. path, "rb"))
             local text = f:read("*a")
@@ -998,8 +998,8 @@ return function(h)
         eq("TR9 under Features", english:match("<" .. P .. "DisplayCategory>([^<]*)<"), "Features")
         check("TR9 the setting, bool, on", read("Config/Settings.xml"):find('<Setting Name="OutpostTrade" Type="bool" '
             .. 'Value="true" />', 1, true) ~= nil)
-        eq("TR9 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.2.0")
-        eq("TR9 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.2.0")
+        eq("TR9 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.3.0")
+        eq("TR9 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.3.0")
     end)
 
     run_test("TR10 the yes/no box's life: one box however often Arrange is clicked; Escape, leaving the tab, closing the "
@@ -1166,5 +1166,39 @@ return function(h)
         arrange(W, sv)
         eq("TR11 the message", last_message(W), "Arranged 0 of 2 shipments. Buy food: no outpost nearby could sell more. "
             .. "Sell ore: no outpost nearby could buy more.")
+    end)
+
+    run_test("TR12 the stock's names read once per showing: a re-read reads the amounts only and keeps the names; shown "
+        .. "again, the names are read again", function()
+        local W = tr_world()
+        -- Each resource's DisplayName read counted.
+        local reads = 0
+        local real = W.manager.TryGetResource
+        W.manager.TryGetResource = function(id)
+            local found, r = real(id)
+            if r == nil then return found, r end
+            local name = r.DisplayName
+            r.DisplayName = nil
+            return found, setmetatable(r, { __index = function(_, key)
+                if key ~= "DisplayName" then return nil end
+                reads = reads + 1
+                return name
+            end, })
+        end
+        local view = tr_open(W)
+        check("TR12 shown: the names read", reads > 0, tostring(reads))
+        eq("TR12 a name", tab().get_state().stock.names.buyore, "Ores and Minerals")
+        local first = reads
+        W.amounts.goods_mining = 12
+        W.env.advance(W.env.now + tab().STOCK_INTERVAL + 0.1)
+        frames(W, 2)
+        eq("TR12 a re-read: the new amount", tab().get_state().stock.have.buyore, 12)
+        eq("TR12 a re-read: no name read", reads, first)
+        eq("TR12 the names kept", tab().get_state().stock.names.buyore, "Ores and Minerals")
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        frames(W, 2)
+        qm_find(view.root, "qm_tab:trade").OnClicked()
+        frames(W, 2)
+        eq("TR12 shown again: the names read again", reads, 2 * first)
     end)
 end
