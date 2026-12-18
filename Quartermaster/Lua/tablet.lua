@@ -83,6 +83,13 @@
 --   state(now)    once a frame while a window is open: "ok", or anything else for hidden.
 --   sub()         read in each frame its state is "ok": the Submarine to list (its sub.GetItems(true), the crew read only
 --                 for their finders: manifest.new_pass's source); nil counts as hidden.
+--   finder()      optional, read in each frame its state is "ok": an item on the place's sub whose MiniMap shows the
+--                 place (a fixed device, M.add_device), or nil. While the place is listed the hotkey's window shows
+--                 that device's finder on its Item Finder tab (with or without a tablet) when it is not removed, has a
+--                 finder and counts for the controlled character (locate.is_fixed_finder_allowed: the team's, and from
+--                 the device's sub or one docked to it of any type); else the hotkey tablet's, as without it. Locate
+--                 counts that device across the dock too (locate.set_place_finder). Held and fixed devices' windows keep
+--                 their own item's finder.
 -- Each call is guarded: a place that throws is logged once ("tablet error (logged once) in place <id>.<call>") and hidden
 -- for the load. While at least one place is "ok" the Manifest's search row has a switch right of a shortened search box
 -- (Submarine | <label>, the listed place's button selected); with none "ok", or while a tab module shows, the row is the
@@ -264,7 +271,7 @@ local tab_status = {}
 local broken = {}
 local last_reader = nil
 local last_readers = {}
--- The places (M.add_place), in the order added; by id; each one's this-frame status ({ [id] = { ok, sub } }); the ones
+-- The places (M.add_place), in the order added; by id; each one's this-frame status ({ [id] = { ok, sub, finder } }); the ones
 -- that threw ({ [id] = true }); the listed place's id and its sub (nil for the submarine); whether any place is "ok"; and
 -- a version bumped whenever which places are "ok", or the listed one, changes (each window's switch follows it).
 local places = {}
@@ -273,6 +280,8 @@ local place_status = {}
 local broken_places = {}
 local place_id = M.PLACE_SUB
 local place_sub = nil
+-- The listed place's finder device (finder(), update_place_device): its item and item ID, nil when none.
+local place_device, place_device_id = nil, nil
 local any_place_ok = false
 local places_version = 0
 -- Back on the submarine from another place, until a pass ends: the submarine is to be counted again, so a tab that waits
@@ -460,6 +469,32 @@ local function get_finder(item)
         dev = { item = item, comp = comp, id = id, tablet = true, fixed = fixed, }, }
     finders[id] = f
     return f
+end
+
+-- item when it can be a place's finder device: not removed, a fixed device (M.add_device) with a finder; else nil.
+local function place_device_of(item)
+    if item == nil or item.Removed == true or device_ids == nil then return nil end
+    local prefab = item.Prefab
+    if prefab == nil or prefab.Identifier == nil or not device_ids[tostring(prefab.Identifier)] then return nil end
+    if get_finder(item) == nil then return nil end
+    return item
+end
+
+-- The listed place's finder device (its finder(), kept in its status) brought up to date, and Locate told its item ID
+-- when that changed; none while the submarine is listed. A device that throws is logged once and counts as none.
+local function update_place_device()
+    local st = place_id ~= M.PLACE_SUB and place_status[place_id] or nil
+    local ok, item = pcall(place_device_of, st ~= nil and st.finder or nil)
+    if not ok then
+        log_error_once("place finder", item)
+        item = nil
+    end
+    place_device = item
+    local id = item ~= nil and item.ID or nil
+    if id ~= place_device_id then
+        place_device_id = id
+        try("Locate.place finder", function() locate.set_place_finder(id) end)
+    end
 end
 
 -- The controlled character, nil when none or dead.
@@ -963,9 +998,16 @@ local function ensure_finder_tabs(f)
 end
 
 -- The state of a view's Item Finder tab: "off" (the switch), "none" (no tablet, or one without a finder), "away"
--- (the tablet's own-sub rule, locate.is_tablet_finder_allowed) or "ok"; and the finder. Reads nothing when off.
+-- (the tablet's own-sub rule, locate.is_tablet_finder_allowed) or "ok"; and the finder. Reads nothing when off. The
+-- hotkey's window shows the listed place's finder device instead while it counts for ctl (the places at the top of
+-- this file; locate.is_fixed_finder_allowed, one that throws logged once and not counted).
 local function finder_state(view, finder_on, ctl)
     if not finder_on then return "off", nil end
+    if view.is_hotkey and place_device ~= nil then
+        local ok, allowed = pcall(locate.is_fixed_finder_allowed, place_device, ctl)
+        if not ok then log_error_once("place finder", allowed) end
+        if ok and allowed == true then return "ok", get_finder(place_device) end
+    end
     local tablet = view.is_hotkey and hotkey_tablet or view.item
     if tablet == nil or tablet.Removed == true then return "none", nil end
     local f = get_finder(tablet)
@@ -1004,6 +1046,13 @@ close_view = function(view)
     leave_tab(view)
     if view.is_hotkey then
         hotkey_open = false
+        -- A place's finder device (finder_state) is let go: its own window may show that finder next, and the closed
+        -- window would still write its tab row (break_tab). The next open takes its finder again.
+        local f = view.finder
+        if f ~= nil and (hotkey_tablet == nil or f.id ~= hotkey_tablet.ID) then
+            hide_finder(f)
+            view.finder, view.finder_state = nil, nil
+        end
         return
     end
     view.closed = true
@@ -1580,6 +1629,7 @@ set_place = function(id)
     places_version = places_version + 1
     for _, view in ipairs(all_views()) do view.list.BarScroll = 0 end
     try("Locate.place", function() locate.set_place(place_sub) end)
+    update_place_device()
 end
 
 -- A switch button clicked: the place listed when it is "ok" (the submarine always).
@@ -1655,15 +1705,17 @@ local function update_place_switch(view)
     view.place_row.Recalculate()
 end
 
--- Once a frame while a window is open, with places added: each place's state (and sub while "ok"); the listed place no
--- longer "ok" goes back to the submarine.
+-- Once a frame while a window is open, with places added: each place's state (and sub and finder while "ok"; a finder
+-- that throws hides the place at once); the listed place no longer "ok" goes back to the submarine, else its finder
+-- device is brought up to date.
 local function update_places(now)
     local any = false
     for _, place in ipairs(places) do
-        local ok, sub = false, nil
+        local ok, sub, finder = false, nil, nil
         if place_call(place, "state", now) == "ok" then
             sub = place_call(place, "sub")
-            ok = sub ~= nil
+            if sub ~= nil and place.finder ~= nil then finder = place_call(place, "finder") end
+            ok = sub ~= nil and not broken_places[place.id]
         end
         local st = place_status[place.id]
         if st.ok ~= ok then
@@ -1671,12 +1723,18 @@ local function update_places(now)
             places_version = places_version + 1
         end
         st.sub = sub
+        st.finder = ok and finder or nil
         if ok then any = true end
     end
     any_place_ok = any
     if place_id ~= M.PLACE_SUB then
         local st = place_status[place_id]
-        if st.ok then place_sub = st.sub else set_place(M.PLACE_SUB) end
+        if st.ok then
+            place_sub = st.sub
+            update_place_device()
+        else
+            set_place(M.PLACE_SUB)
+        end
     end
 end
 
@@ -1774,7 +1832,8 @@ end
 
 -- GameScreen.AddToGUIUpdateList (after): GUI.Update and GUI.Draw handle only what was added this frame, so the
 -- hotkey's window, parented to the canvas like an item's window, is added here while it is open.
--- On the Item Finder tab the tablet's finder is added instead, as the game adds a held item's component
+-- On the Item Finder tab its finder (the tablet's, or the listed place's device's) is added instead, as the game adds a
+-- held item's component
 -- (CharacterHUD.AddToGUIUpdateList, CharacterHUD.cs:313-337): MiniMap.AddToGUIUpdateList adds its frame, its room
 -- tooltip and, while its search bar is selected, the bar's popup (MiniMap.cs:497-505).
 local function add_hotkey_window()
@@ -2352,6 +2411,7 @@ function M.round_end()
     last_scan = nil
     -- The next round lists the submarine.
     place_id, place_sub, place_recount = M.PLACE_SUB, nil, false
+    place_device, place_device_id = nil, nil
     places_version = places_version + 1
     device_holdables = {}
     -- The tab modules forget this round's too.
@@ -2385,7 +2445,7 @@ function M.add_place(place)
     end
     places[#places + 1] = place
     place_by_id[place.id] = place
-    place_status[place.id] = { ok = false, sub = nil, }
+    place_status[place.id] = { ok = false, sub = nil, finder = nil, }
     places_version = places_version + 1
     return true
 end
@@ -2493,6 +2553,7 @@ function M.install()
     last_reader, last_readers = nil, {}
     places, place_by_id, place_status, broken_places = {}, {}, {}, {}
     place_id, place_sub, any_place_ok, places_version, place_recount = M.PLACE_SUB, nil, false, 0, false
+    place_device, place_device_id = nil, nil
     device_ids, device_holdables = nil, {}
     manifest.FINDER_IDS = { [M.TABLET_ID] = true, }
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.

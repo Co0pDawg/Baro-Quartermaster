@@ -463,7 +463,8 @@ return function(h)
         W.docked = true
         -- Submarine.IsEntityFoundOnThisSub(entity, includingConnectedSubs) (Submarine.cs:2540-2565): on this sub, or with
         -- connected subs on one docked to it (the main sub and the outpost while W.docked, and W.links' pairs { a, b }
-        -- while not pair.off; docking chains) of the same TeamID and Info.Type.
+        -- while not pair.off; docking chains) of the same TeamID (any with allowDifferentTeam, the 3rd argument) and
+        -- Info.Type (any with allowDifferentType, the 4th; Submarine.cs:2558).
         W.links = {}
         local function group(sub)
             local pairs_on = {}
@@ -487,12 +488,12 @@ return function(h)
             return seen
         end
         function W.sub_rule(sub)
-            sub.IsEntityFoundOnThisSub = function(entity, connected)
+            sub.IsEntityFoundOnThisSub = function(entity, connected, any_team, any_type)
                 local on = entity ~= nil and entity.Submarine or nil
                 if on == nil then return false end
                 if on == sub then return true end
-                return connected == true and group(sub)[on] == true and on.TeamID == sub.TeamID
-                    and on.Info ~= nil and sub.Info ~= nil and on.Info.Type == sub.Info.Type
+                return connected == true and group(sub)[on] == true and (any_team == true or on.TeamID == sub.TeamID)
+                    and (any_type == true or (on.Info ~= nil and sub.Info ~= nil and on.Info.Type == sub.Info.Type))
             end
         end
         W.sub_rule(main)
@@ -3198,6 +3199,92 @@ return function(h)
         qm_find(view.root, "qm_xfer_side:take").OnClicked()
         qm_frame(W.env)
         eq("OA35 back: one frame", tostring(sv.walk == nil) .. " " .. table.concat(listed(), ","), "true " .. one_shot("take"))
+    end)
+
+    run_test("OA36 the outpost place's finder(): the first terminal the walk found attached at the outpost and still "
+        .. "attached and not removed, checked without a walk; detached, removed or away: nil", function()
+        local W = ox_world()
+        local site = QuartermasterOutpost.site
+        local function settle_scan()
+            for _ = 1, 5 do
+                W.env.advance(W.env.now + 1.1)
+                site.place.state(W.env.now)
+            end
+        end
+        settle_scan()
+        eq("OA36 no terminal: nil", site.place.finder(), nil)
+        ox_terminal(W, W.outpost, { detached = true, })
+        local t1 = ox_terminal(W, W.outpost)
+        local t2 = ox_terminal(W, W.outpost)
+        ox_terminal(W, W.main)
+        settle_scan()
+        eq("OA36 the first attached at the outpost", site.place.finder(), t1)
+        local scans = W.outpost_scans
+        for comp in t1.Components do
+            comp.Attached = false
+        end
+        eq("OA36 the first detached since: the next one, at once", site.place.finder(), t2)
+        eq("OA36 no walk for it", W.outpost_scans, scans)
+        t2.Removed = true
+        eq("OA36 that one removed: nil", site.place.finder(), nil)
+        for comp in t1.Components do
+            comp.Attached = true
+        end
+        t2.Removed = false
+        W.docked = false
+        site.place.state(W.env.now + 0.1)
+        eq("OA36 away from the outpost: nil", site.place.finder(), nil)
+    end)
+
+    run_test("OA37 end to end: F5 aboard the sub with the outpost listed, the Item Finder tab shows the outpost terminal's "
+        .. "finder and Locate on an outpost row searches it; back on the submarine the tab has the tablet's again", function()
+        local W = ox_world()
+        local tablet = Quartermaster.tablet
+        -- Each terminal with its MiniMap, as the add-on's XML has it (a prefab's components are read once).
+        local function with_minimap(t, items)
+            local m = W.env.new_minimap({ hud = true, framed = true, items = items, })
+            m.DrawHudWhenEquipped = false
+            m.Item = t
+            t._components[#t._components + 1] = m
+            return m
+        end
+        local t_out = ox_terminal(W, W.outpost)
+        local mm = with_minimap(t_out, function() return W.outpost_items end)
+        local t_sub = ox_terminal(W, W.main)
+        with_minimap(t_sub, function() return W.sub_items end)
+        local tablet_mm = h.qm_finder_tablet(W.env, W, W.tablet)
+        ox_add(W, ox_type(W, "wrench", "Wrench", QM_CAT.Equipment), W.outpost)
+        W.captain.Submarine = W.main
+        for _, it in ipairs({ W.captain, W.tablet, t_out, t_sub, }) do it.WorldPosition = { X = 0, Y = 0, } end
+        W.put_away(W.captain)
+        ox_settle(W)
+        h.qm_press(W.env)
+        ox_settle(W)
+        local hv, open = tablet.get_hotkey_view()
+        eq("OA37 the hotkey's window", open, true)
+        eq("OA37 the submarine listed: the tablet's finder", hv.finder ~= nil and hv.finder.comp == tablet_mm, true)
+        qm_find(hv.root, "qm_place:outpost").OnClicked()
+        ox_settle(W)
+        eq("OA37 the outpost listed", tablet.place(), "outpost")
+        check("OA37 the terminal's finder", hv.finder ~= nil and hv.finder.comp == mm and hv.finder_state == "ok")
+        local row = qm_find(hv.list.Content, "qm_row:wrench")
+        local button = row ~= nil and row.FindChild("qm_locate", true) or nil
+        check("OA37 an outpost row's Locate ready", button ~= nil and button.Enabled == true,
+            table.concat(h.qm_tablet_logs(W.env), " | "))
+        GUI.MouseOn = button
+        row.OnClicked()
+        button.OnClicked()
+        GUI.MouseOn = nil
+        qm_frame(W.env)
+        eq("OA37 searched on the terminal", #mm.searches .. "/" .. #tablet_mm.searches, "1/0")
+        eq("OA37 the Item Finder tab", hv.tab, tablet.TAB_FINDER)
+        eq("OA37 its frame shown", tostring(mm.GuiFrame.Visible) .. "/" .. tostring(tablet_mm.GuiFrame.Visible), "true/false")
+        hv.tab_buttons.manifest.OnClicked()
+        qm_find(hv.root, "qm_place:sub").OnClicked()
+        ox_settle(W)
+        check("OA37 back on the submarine: the tablet's finder", hv.finder ~= nil and hv.finder.comp == tablet_mm)
+        eq("OA37 the terminal's frame hidden", mm.GuiFrame.Visible, false)
+        eq("OA37 nothing logged", table.concat(h.qm_tablet_logs(W.env), " | "), "")
     end)
 
     -- =============================================================================================================

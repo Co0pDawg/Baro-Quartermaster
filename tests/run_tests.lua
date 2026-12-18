@@ -7502,10 +7502,14 @@ local function qm_locate_world(env)
     W.docked_sub = { _clr_type = "Barotrauma.Submarine", TeamID = "Team1", }
     W.other_sub = { _clr_type = "Barotrauma.Submarine", TeamID = "Team2", }
     -- Submarine.IsEntityFoundOnThisSub (Submarine.cs:2540-2565): on this sub, or with connected subs on a docked one
-    -- of the same team and type.
-    function sub.IsEntityFoundOnThisSub(entity, connected)
+    -- of the same team and type; with allowDifferentType (the 4th argument) also on a docked one of another type
+    -- (W.docked_types: { [sub] = true }, a docked outpost) of the same team unless allowDifferentTeam (Submarine.cs:2558).
+    W.docked_types = {}
+    function sub.IsEntityFoundOnThisSub(entity, connected, any_team, any_type)
         local on = entity.Submarine
-        return on == sub or (connected == true and on ~= nil and on == W.docked_sub)
+        if on == sub or (connected == true and on ~= nil and on == W.docked_sub) then return true end
+        return connected == true and any_type == true and on ~= nil and W.docked_types[on] == true
+            and (any_team == true or on.TeamID == sub.TeamID)
     end
     for _, it in ipairs(W.sub_items) do
         it.Submarine = sub
@@ -21836,11 +21840,12 @@ local function outpost_tests()
     local function container() return { _clr_type = QM_COMP .. "ItemContainer", } end
 
     -- The Locate world, the captain's tablet a finder tablet, the main sub of type Player (Submarine.Info.Type), and the
-    -- crew's own outpost (Level.IsLoadedTeam1Outpost: type Outpost, team Team1, OutpostGenerator.cs:2108): W.outpost_sub,
-    -- its items W.outpost_items (outpost.GetItems(true) gives them; the main sub's never include them, Submarine.cs:
-    -- 2540-2565), W.at_outpost(it) moves an item there. On it, in its store room: a cabinet with two Diving Knives, a Wire
-    -- loose, a revolver an outpost NPC carries (W.npc, in Character.CharacterList, not crew) and a welding tool the
-    -- captain carries. W.place: a place listing it, "ok" while W.place_state is "ok" (W.add_place adds it).
+    -- crew's own outpost (Level.IsLoadedTeam1Outpost: type Outpost, team Team1, OutpostGenerator.cs:2108), docked to the
+    -- main sub (W.docked_types): W.outpost_sub, its items W.outpost_items (outpost.GetItems(true) gives them; the main
+    -- sub's never include them, Submarine.cs:2540-2565), W.at_outpost(it) moves an item there. On it, in its store room: a
+    -- cabinet with two Diving Knives, a Wire loose, a revolver an outpost NPC carries (W.npc, in Character.CharacterList,
+    -- not crew) and a welding tool the captain carries. W.place: a place listing it, "ok" while W.place_state is "ok"
+    -- (W.add_place adds it).
     local function op_world(env)
         local W = qm_locate_world(env)
         W.mm = qm_finder_tablet(env, W, W.tablet)
@@ -21854,6 +21859,8 @@ local function outpost_tests()
             return make_iter(list)
         end
         function outpost.IsEntityFoundOnThisSub(entity) return entity.Submarine == outpost end
+        -- The main sub docked to it: found from the main sub only by the call that allows another type.
+        W.docked_types[outpost] = true
         function W.at_outpost(it)
             for i = #W.sub_items, 1, -1 do
                 if W.sub_items[i] == it then table.remove(W.sub_items, i) end
@@ -22663,6 +22670,265 @@ local function outpost_tests()
         op_pick(env, view, "outpost")
         eq("OP13 ashore, the outpost listed: ready on its terminal", qm_locate_look(view, "divingknife"), "ready")
         eq("OP13 nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    -- The place finder world: op_world with a stub tab module, the Quartermaster Terminal a fixed device, one attached at
+    -- the outpost (W.term, its MiniMap W.term_mm) that W.place's finder() returns (W.place_finder), and the captain aboard
+    -- the main sub with his tablet stowed in its armory cabinet (opts.stow false: in his hands). opts.needs_tablet false:
+    -- HotkeyNeedsTablet off.
+    local function op_pf_world(opts)
+        opts = opts or {}
+        local env = new_env({ multiplayer = false, })
+        if opts.needs_tablet == false then env.settings.HotkeyNeedsTablet.Value = false end
+        local stub = md_stub_tab(env)
+        md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
+        local W = op_world(env)
+        W.env, W.stub = env, stub
+        W.term, W.term_mm = op_terminal(env, W, W.outpost_sub, function() return W.outpost_items end)
+        Quartermaster.tablet.add_device("quartermasterterminal")
+        W.place_finder = W.term
+        W.place.finder = function() return W.place_finder end
+        W.add_place()
+        if opts.stow ~= false then qm_stow(W) end
+        return W
+    end
+    -- The hotkey's window opened, the outpost listed. Returns the view.
+    local function op_pf_open(W)
+        qm_press(W.env)
+        qm_think(W.env)
+        local hv = Quartermaster.tablet.get_hotkey_view()
+        op_pick(W.env, hv, "outpost")
+        return hv
+    end
+    -- Which finder a view has: "device", "tablet", "nil" or "other", and its Item Finder tab's state.
+    local function op_pf_finder(W, view)
+        local f = view.finder
+        local which = f == nil and "nil" or (f.comp == W.term_mm and "device") or (f.comp == W.mm and "tablet") or "other"
+        return which .. "/" .. tostring(view.finder_state)
+    end
+
+    run_test("OP14 the hotkey's window, a place's finder device listed: aboard the sub its Item Finder tab shows the "
+        .. "outpost terminal's finder (drawn and updated by the mod), Locate on an outpost row searches it and shows the "
+        .. "tab; the submarine picked: the tablet's again, the search dropped; ashore too; with no tablet still the device's",
+        function()
+        local W = op_pf_world()
+        local env, tablet = W.env, Quartermaster.tablet
+        qm_press(env)
+        qm_think(env)
+        local hv = tablet.get_hotkey_view()
+        eq("OP14 the submarine listed: the tablet's finder", op_pf_finder(W, hv), "tablet/ok")
+        op_pick(env, hv, "outpost")
+        eq("OP14 the outpost listed, aboard: the device's finder", op_pf_finder(W, hv), "device/ok")
+        eq("OP14 on the Manifest: both finders hidden", tostring(W.term_mm.GuiFrame.Visible) .. "/"
+            .. tostring(W.mm.GuiFrame.Visible), "false/false")
+        hv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("OP14 the Item Finder tab shows the device's frame", qm_tab_look(hv, W.term_mm), "finder")
+        check("OP14 the device's finder drawn, the tablet's not", qm_shown(env, W.term_mm.GuiFrame)
+            and not qm_shown(env, W.mm.GuiFrame) and W.mm.GuiFrame.Visible == false)
+        eq("OP14 the device's finder updated by the mod", #W.term_mm.hud_updates, 1)
+        hv.tab_buttons.manifest.OnClicked()
+        qm_frame(env)
+        eq("OP14 an outpost row: ready", qm_locate_look(hv, "divingknife"), "ready")
+        qm_click_locate(env, hv, "divingknife")
+        eq("OP14 Locate searched the device", #W.term_mm.searches .. "/" .. #W.mm.searches, "1/0")
+        eq("OP14 Locate showed the Item Finder tab", qm_tab_look(hv, W.term_mm), "finder")
+        eq("OP14 located", tablet.locate.located_pid(), "divingknife")
+        for _ = 1, 5 do qm_frame(env) end
+        eq("OP14 still located aboard", tablet.locate.located_pid(), "divingknife")
+        hv.tab_buttons.manifest.OnClicked()
+        op_pick(env, hv, "sub")
+        eq("OP14 the submarine picked: the tablet's finder", op_pf_finder(W, hv), "tablet/ok")
+        check("OP14 the submarine picked: the search dropped", tablet.locate.located_pid() == nil
+            and W.term_mm.searchedPrefab == nil)
+        hv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("OP14 the Item Finder tab: the tablet's frame", qm_tab_look(hv, W.mm), "finder")
+        check("OP14 the device's frame hidden, not drawn", W.term_mm.GuiFrame.Visible == false
+            and not qm_shown(env, W.term_mm.GuiFrame))
+        hv.tab_buttons.manifest.OnClicked()
+        -- Ashore at the outpost: the same.
+        W.captain.Submarine = W.outpost_sub
+        op_pick(env, hv, "outpost")
+        eq("OP14 ashore: the device's finder", op_pf_finder(W, hv), "device/ok")
+        eq("OP14 nothing logged", #qm_tablet_logs(env), 0)
+
+        -- HotkeyNeedsTablet off and no tablet: the submarine's tab has none, the outpost's the device's.
+        W = op_pf_world({ needs_tablet = false, })
+        env, tablet = W.env, Quartermaster.tablet
+        qm_unlist(W, W.tablet)
+        qm_press(env)
+        qm_think(env)
+        hv = tablet.get_hotkey_view()
+        eq("OP14 no tablet: no finder on the submarine", op_pf_finder(W, hv), "nil/none")
+        op_pick(env, hv, "outpost")
+        eq("OP14 no tablet, the outpost listed: the device's finder", op_pf_finder(W, hv), "device/ok")
+        hv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("OP14 no tablet: its Item Finder tab", qm_tab_look(hv, W.term_mm), "finder")
+        eq("OP14 no tablet: nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    run_test("OP15 a place's finder device refused falls back to the hotkey tablet's finder and state: none, removed, not "
+        .. "a fixed device, no MiniMap, another team, the player's sub not docked to it, in the water, a finder() that "
+        .. "throws (logged once, the place hidden)", function()
+        local cases = {
+            { "none", function(W) W.place_finder = nil end, "tablet/ok", },
+            { "removed", function(W) W.term.Removed = true end, "tablet/ok", },
+            { "not a fixed device", function(W)
+                W.place_finder = W.finder(nil, 0, { hud = true, framed = true, sub = W.outpost_sub, })
+            end, "tablet/ok", },
+            { "no MiniMap", function(W)
+                W.place_finder = W.at_outpost(W.item(W.P.terminal, { holdable(true), { _clr_type = QM_COMP .. "ItemComponent",
+                    CanBeSelected = true, GuiFrame = W.env.new_frame(), }, }, { hull = W.hulls.engine, }))
+            end, "tablet/ok", },
+            { "another team", function(W)
+                W.env.settings.HotkeyNeedsTablet.Value = false
+                W.captain.TeamID = "Team2"
+            end, "nil/none", },
+            { "not docked", function(W) W.docked_types[W.outpost_sub] = nil end, "tablet/ok", },
+            { "in the water", function(W) W.captain.Submarine = nil end, "tablet/ok", },
+        }
+        for _, case in ipairs(cases) do
+            local W = op_pf_world()
+            case[2](W)
+            local hv = op_pf_open(W)
+            local label = "OP15 " .. case[1]
+            eq(label .. ": the outpost listed", Quartermaster.tablet.place(), "outpost")
+            eq(label .. ": today's finder", op_pf_finder(W, hv), case[3])
+            hv.tab_buttons.finder.OnClicked()
+            qm_frame(W.env)
+            check(label .. ": the device's finder never drawn", not qm_shown(W.env, W.term_mm.GuiFrame)
+                and W.term_mm.gui_adds == 0)
+            eq(label .. ": an outpost row's Locate not ready (no device in reach)", qm_locate_look(hv, "divingknife") ~= "ready",
+                true)
+            eq(label .. ": nothing logged", #qm_tablet_logs(W.env), 0)
+        end
+
+        local W = op_pf_world()
+        local hv = op_pf_open(W)
+        eq("OP15 throws: first the device's", op_pf_finder(W, hv), "device/ok")
+        W.place.finder = function() error("simulated place finder failure", 0) end
+        qm_frame(W.env)
+        eq("OP15 throws: the place hidden at once, the submarine listed", Quartermaster.tablet.place(), "sub")
+        for _ = 1, 2 do qm_frame(W.env) end
+        eq("OP15 throws: logged once", qm_count_logs(W.env, "tablet error", "place outpost.finder", "simulated place"), 1)
+        eq("OP15 throws: the tablet's finder", op_pf_finder(W, hv), "tablet/ok")
+        eq("OP15 throws: the device's frame hidden", W.term_mm.GuiFrame.Visible, false)
+    end)
+
+    run_test("OP16 a held tablet's window with a place's finder device listed keeps its own finder, and Locate on an "
+        .. "outpost row searches the device across the dock; without finder() that row is greyed as before", function()
+        local W = op_pf_world({ stow = false, })
+        qm_think(W.env)
+        local view = qm_tablet_view(W)
+        op_pick(W.env, view, "outpost")
+        eq("OP16 its own finder", op_pf_finder(W, view), "tablet/ok")
+        eq("OP16 an outpost row: ready", qm_locate_look(view, "divingknife"), "ready")
+        qm_click_locate(W.env, view, "divingknife")
+        eq("OP16 searched on the device, not the tablet", #W.term_mm.searches .. "/" .. #W.mm.searches, "1/0")
+        eq("OP16 the window stays on the Manifest", view.tab, "manifest")
+        eq("OP16 located", Quartermaster.tablet.locate.located_pid(), "divingknife")
+        for _ = 1, 10 do
+            W.env.advance(W.env.now + 0.1)
+            qm_frame(W.env)
+        end
+        eq("OP16 still located", Quartermaster.tablet.locate.located_pid(), "divingknife")
+        eq("OP16 nothing logged", #qm_tablet_logs(W.env), 0)
+
+        W = op_pf_world({ stow = false, })
+        W.place.finder = nil
+        qm_think(W.env)
+        view = qm_tablet_view(W)
+        op_pick(W.env, view, "outpost")
+        eq("OP16 no finder(): an outpost row greyed, the terminal out of reach", qm_tip(qm_locate_button(view, "divingknife")),
+            "The Item Finder only shows the place the tablet is in.")
+
+        -- Only the place's own device counts across the dock: with it unable to search (no power), a second terminal
+        -- at the outpost keeps the rule of where the player is, and the row is not ready.
+        W = op_pf_world({ stow = false, })
+        local _, other_mm = op_terminal(W.env, W, W.outpost_sub, function() return W.outpost_items end)
+        W.term_mm.HasPower = false
+        qm_think(W.env)
+        view = qm_tablet_view(W)
+        op_pick(W.env, view, "outpost")
+        check("OP16 another device at the outpost does not count across the dock",
+            qm_locate_look(view, "divingknife") ~= "ready", qm_locate_look(view, "divingknife"))
+        qm_click_locate(W.env, view, "divingknife")
+        eq("OP16 nothing searched on either", #W.term_mm.searches .. "/" .. #other_mm.searches, "0/0")
+        -- The same device with power: ready (the row above was greyed for that reason alone).
+        W.term_mm.HasPower = true
+        W.env.advance(W.env.now + 2)
+        qm_think(W.env)
+        eq("OP16 the place's own device with power: ready", qm_locate_look(view, "divingknife"), "ready")
+    end)
+
+    run_test("OP17 leaving the place's finder device: a tab module shown, the place hidden, round end, the window closed "
+        .. "and opened each give the tablet's finder with the device's frame hidden; its own window afterwards opens and "
+        .. "works, its tab row its own", function()
+        local leave = {
+            { "a tab module shown", function(W, hv)
+                hv.tab_buttons.stub.OnClicked()
+                qm_frame(W.env)
+            end, },
+            { "the place hidden", function(W)
+                W.place_state = "hidden"
+                qm_frame(W.env)
+                qm_frame(W.env)
+            end, },
+            { "round end", function(W)
+                W.env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+                qm_frame(W.env)
+                qm_press(W.env)
+                qm_frame(W.env)
+            end, },
+            { "closed and opened", function(W)
+                qm_press(W.env)
+                eq("OP17 closed: the device's frame hidden", W.term_mm.GuiFrame.Visible, false)
+                qm_press(W.env)
+                qm_frame(W.env)
+            end, },
+        }
+        for _, case in ipairs(leave) do
+            local W = op_pf_world()
+            local hv = op_pf_open(W)
+            hv.tab_buttons.finder.OnClicked()
+            qm_frame(W.env)
+            local label = "OP17 " .. case[1]
+            eq(label .. ": on the device's finder", qm_tab_look(hv, W.term_mm), "finder")
+            case[2](W, hv)
+            eq(label .. ": the submarine", Quartermaster.tablet.place(), "sub")
+            eq(label .. ": the tablet's finder", op_pf_finder(W, hv), "tablet/ok")
+            check(label .. ": the device's frame hidden, not drawn", W.term_mm.GuiFrame.Visible == false
+                and not qm_shown(W.env, W.term_mm.GuiFrame))
+            eq(label .. ": nothing logged", #qm_tablet_logs(W.env), 0)
+        end
+
+        -- The hotkey on the device's finder, then the terminal selected at the outpost: its window, its tab row its own.
+        local W = op_pf_world()
+        local env = W.env
+        local hv = op_pf_open(W)
+        hv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        W.captain.Submarine = W.outpost_sub
+        W.captain.SelectedItem = W.term
+        qm_think(env)
+        local dv = Quartermaster.tablet.get_views()[W.term.ID]
+        check("OP17 its window", dv ~= nil and dv.frame.Visible == true)
+        eq("OP17 the hotkey's window closed", qm_hotkey_open(), false)
+        eq("OP17 its window on the Manifest, the finder hidden", qm_tab_look(dv, W.term_mm), "manifest")
+        dv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("OP17 its Item Finder tab", qm_tab_look(dv, W.term_mm), "finder")
+        -- A tab module turned off writes every window's tab rows: the closed hotkey window's not over the device's.
+        W.stub.throw.state = true
+        qm_frame(env)
+        eq("OP17 a tab turned off: its tab row still its own", qm_tab_look(dv, W.term_mm), "finder")
+        qm_finder_group(W.term_mm).FindChild("qm_close", false).OnClicked()
+        eq("OP17 the finder row's close: the device deselected", W.captain.SelectedItem, nil)
+        qm_frame(env)
+        eq("OP17 closed: its finder hidden", W.term_mm.GuiFrame.Visible, false)
+        eq("OP17 only the stub's failure logged", #qm_tablet_logs(env), 1)
     end)
 end
 outpost_tests()

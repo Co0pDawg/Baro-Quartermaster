@@ -355,4 +355,14 @@ function M.place.sub()
     return w ~= nil and w.here and w.outpost or nil
 end
 
+-- The outpost's finder device (the place's finder()): the first terminal the last walk found attached at the outpost
+-- that is not removed and still attached; nil when there is none or away from the own outpost (M.frame forgets the
+-- findings there). No walk.
+function M.place.finder()
+    for _, item in ipairs(found.terminals.outpost) do
+        if item.Removed ~= true and attached(item) then return item end
+    end
+    return nil
+end
+
 return M
