@@ -53,8 +53,10 @@ M.WARN_COLOR = { 255, 102, 102, 255, }
 -- Genetic material is in no rule; its lines need no words.
 M.GENE_WORDS = { clean = "", tainted = "", combined = "", }
 -- A line's columns (shares of the row): icon (the window's ROW_ICON_SIZE), name, here, other side, the picker (0.29,
--- ui.picker), reason and Locate; without Locate the reason takes its share.
-M.COLUMNS = { name = 0.29, here = 0.07, other = 0.07, reason = 0.13, locate = 0.08, }
+-- ui.picker), reason and Locate; without Locate the reason takes its share. The other side's count ("Outpost: 102")
+-- and the reason ("for you, to sell") have the room their longest usual text needs at 1920x1080, and shrink to fit
+-- past it (build_entry): a text wider than its column ran under the buttons beside it.
+M.COLUMNS = { name = 0.26, here = 0.06, other = 0.11, reason = 0.14, locate = 0.07, }
 -- The side row and the footer: shares of the panel; the footer's text and buttons.
 M.FOOTER = { text = 0.34, suggest = 0.2, clear = 0.18, transfer = 0.2, }
 
@@ -849,6 +851,7 @@ local function build_entry(view, sv, side, line, width, texts, locate_on)
     entry.name_block = ui.block(layout, cols.name, "qm_xfer_name")
     entry.here = ui.block(layout, cols.here, "qm_xfer_here", GUI.Alignment.Center)
     entry.other = ui.block(layout, cols.other, "qm_xfer_other", GUI.Alignment.Center)
+    entry.other.AutoScaleHorizontal = true
     -- A click: the line's texts are written first at the next frame (render).
     local function on_qty(fn)
         return function()
@@ -864,6 +867,7 @@ local function build_entry(view, sv, side, line, width, texts, locate_on)
         none = on_qty(function() return 0 end),
     }, win.try)
     entry.reason = ui.block(layout, locate_on and cols.reason or cols.reason + cols.locate, "qm_xfer_reason")
+    entry.reason.AutoScaleHorizontal = true
     if locate_on then
         local button = GUI.Button(GUI.RectTransform(Vector2(cols.locate, 0.9), layout.RectTransform),
             shared.make_raw_lstring(""), GUI.Alignment.Center, "StatusMonitorButton.ItemFinder")

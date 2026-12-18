@@ -1037,6 +1037,16 @@ return function(h)
         eq("OA3 normal tanks: the cabinet's two and the loose one", lines["oxygentank|0"].count, 3)
         eq("OA3 the good one", lines["oxygentank|2"].count, 1)
         eq("OA3 the line: here 3, the sub has 1, none in the cart", ox_line(sv, "take", "oxygentank|0"), "3/Sub: 1/0/")
+        -- A text wider than its column runs under the buttons beside it: these two shrink to fit, and the row's shares
+        -- (the icon, the columns and the picker's 0.29) leave no column outside the row.
+        local shown = sv.entries["take\1oxygentank|0"]
+        eq("OA3 the other side's count and the reason shrink to fit", tostring(shown.other.AutoScaleHorizontal) .. "/"
+            .. tostring(shown.reason.AutoScaleHorizontal), "true/true")
+        local cols = QuartermasterOutpost.transfer_tab.COLUMNS
+        local shares = Quartermaster.tablet.ROW_ICON_SIZE[1] + cols.name + cols.here + cols.other + 0.29 + cols.reason
+            + cols.locate
+        check("OA3 the row's shares fit the row", shares <= 1.0001 and cols.other >= 0.11 and cols.reason >= 0.14,
+            tostring(shares))
         local types = QuartermasterOutpost.transfer_tab.get_state().result.types
         -- Counted for the rules: every tank not carried (the device's, the loader's and the closed ones' too, as the
         -- manifest lists them), and full movable copies by quality.

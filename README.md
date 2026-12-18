@@ -69,7 +69,7 @@ A container picked by hand (a crate, a toolbox) moves with what is in it and cou
 ## Testing status
 
 - The Lua logic has offline tests run under MoonSharp, the Lua engine LuaCs uses.
-- In game: the repo's changelog records that loading, the owned text split, the quality lines and selling the right copies have been seen working, and that the tablet and its category icons have been tried; the Sell tab with Suggest has been tried in single player. The rest is not yet confirmed in game: quick selling, the tablet's Item Finder tab and Locate, the hotkey, the Buy tab, Organize with its settings, and the Outpost add-on with its Trade and Manager tabs. The checklist is in [TESTING.md](TESTING.md).
+- In game: played in a single-player campaign for several days, with the Outpost add-on's terminal, outpost list and Transfer, Trade and Manager tabs (taxes collected, an expedition sent, the catalogs issued). The checklist is in [TESTING.md](TESTING.md).
 - Multiplayer is not yet confirmed.
 
 ## Compatibility and known limits
