@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0: Unreleased
+## 0.3.0: 2026-12-23
 
 - **Locate at your own outpost** (Home & Harbor): with the tablet carried onto your own outpost, a row's Locate is greyed with `The Item Finder only shows the place the tablet is in.` instead of searching the outpost and finding nothing. A fixed device added by an add-on (such as the Outpost add-on's terminal) locates, like a status monitor, only while it is on the sub you are on or one docked to it; the listed place's own device (the outpost's terminal, with **Outpost** listed) also from a sub docked to its place.
 - **Sell tab:** less stutter while it is open on a big sub. The game lists what can be sold in one go, which took 60 to 100 ms there (longer with mods that check each item) and was repeated every few seconds; the slower the list, the longer the wait now (30 seconds from a list of 60 ms up), and it is still read right after a sale, when the window opens, and within seconds of coming back to the tab. A fast list is still read every 2 seconds. What is sold is checked again at the sale, as before.

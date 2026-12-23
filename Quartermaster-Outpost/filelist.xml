@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<contentpackage name="Quartermaster H&amp;H - Outpost" corepackage="false" modversion="0.3.0" gameversion="1.15.38.1">
+<contentpackage name="Quartermaster H&amp;H - Outpost" corepackage="false" modversion="0.3.0" gameversion="1.15.41.0" steamworkshopid="3861966086">
   <Dependency identifier="homeandharbor" steamappids="3714450" />
   <Item file="%ModDir%/Items/quartermasterterminal.xml" />
   <Text file="%ModDir%/Texts/English.xml" />

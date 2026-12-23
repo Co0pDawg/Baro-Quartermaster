@@ -12,7 +12,7 @@ To install it from this repo instead, copy the `Quartermaster` folder into your 
 
 Requirements:
 
-- Barotrauma **1.15.38.1**.
+- Barotrauma **1.15.38.1** or later.
 - **Lua For Barotrauma (LuaCs)**, Workshop id 2559634234, installed and enabled on every player's game. Lua only; "Enable CSharp" can stay off.
 - **Upgrading from Sell by Quality:** the mod was renamed in 0.2.0. Remove the old `LocalMods/SellByQuality` folder before installing Quartermaster, so the two do not both load.
 - **The server and every player need Quartermaster enabled.** Since 0.2.0 the mod adds an item (the tablet), which makes it multiplayer-synced content: the game only lets players join a server whose synced mods they have. The server itself runs none of the mod's Lua.
@@ -35,7 +35,7 @@ Each feature has its own switch in **Settings → Mods**, under Quartermaster; t
 
 ## Add-on: Quartermaster H&H - Outpost
 
-A separate package in this repo (`Quartermaster-Outpost`, version 0.3.0) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.3.0 or later, Lua For Barotrauma and the DLC; copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, or without the add-on, the window is unchanged.
+A separate package in this repo (`Quartermaster-Outpost`, version 0.3.0) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.3.0 or later, Lua For Barotrauma and the DLC. Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3861966086), or copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, or without the add-on, the window is unchanged.
 
 - **Quartermaster Terminal.** A wall-mounted window made at the fabricator from 1 Terminal, 1 FPGA circuit and 2 electrical wire of any color (electrical 30; no store sells it, it needs no power, a wrench detaches it, it deconstructs into a Terminal). Select it to open the Quartermaster window. The Transfer tab needs one attached at your outpost and one on your submarine; the Trade and Manager tabs and the outpost list need only the one at the outpost.
 - **Submarine | Outpost.** With a terminal attached at your own outpost and your sub docked there, any Quartermaster window (tablet, hotkey or terminal) gets a switch by the Manifest's search box that lists the outpost's items. With **Outpost** selected, the hotkey's window shows the outpost terminal's map on its Item Finder tab, even from aboard the sub, and Locate on an outpost row marks the item there.
