@@ -45,6 +45,8 @@ local devices = {}
 local status = "off"
 -- The listed place's sub (tablet.lua's places); nil: the main sub (Submarine.MainSub).
 local place_sub = nil
+-- The listed place's finder device's item ID (tablet.lua's places: finder()), nil when none (M.set_place_finder).
+local place_finder_id = nil
 -- The located row: { pid, comp, item, id (device item ID), tablet, char_id (who located it), unusable_since (when
 -- its device was first seen unable to search, nil while it can) }, or nil.
 local located = nil
@@ -70,11 +72,31 @@ function M.is_tablet_finder_allowed(item, ctl)
     return sub ~= nil and tostring(sub.TeamID) == tostring(ctl.TeamID)
 end
 
+-- Where ctl must be for a status monitor's or a fixed device's finder to count: on the device's sub or on a same-team
+-- sub of its type docked to it (Submarine.IsEntityFoundOnThisSub with connected subs, Submarine.cs:2540-2565). The
+-- listed place's finder device (M.set_place_finder) counts across the dock whatever the sub's type, so the docked
+-- outpost's from the main sub (the same call with allowDifferentType, Submarine.cs:2558; the team still checked).
+local function is_in_reach(item, ctl)
+    local ctl_sub = ctl.Submarine
+    if ctl_sub == nil then return false end
+    if place_finder_id ~= nil and item.ID == place_finder_id then
+        return ctl_sub.IsEntityFoundOnThisSub(item, true, false, true) == true
+    end
+    return ctl_sub.IsEntityFoundOnThisSub(item, true) == true
+end
+
+-- A fixed device's finder (dev.fixed: an add-on's terminal) for ctl: the tablet's own-sub rule and where ctl is
+-- (is_in_reach). One rule for Locate's device check and the hotkey window's Item Finder tab on a listed place (tablet.lua).
+function M.is_fixed_finder_allowed(item, ctl)
+    return M.is_tablet_finder_allowed(item, ctl) and is_in_reach(item, ctl)
+end
+
 -- A device the search can run on for ctl, as the plugin also demands (on a sub, EnableItemFinder, HasPower,
 -- IsPortableItemAllowed), on ctl's sub or a same-team sub docked to it (Submarine.IsEntityFoundOnThisSub). A
 -- tablet's finder instead follows its own-sub rule alone (M.is_tablet_finder_allowed), wherever ctl stands: the
 -- hotkey's window shows it from a docked outpost or the water too. A fixed device's finder (dev.fixed: an add-on's
--- terminal, counted as a tablet's) follows both rules: players see only the one where they are. EnableItemFinder is
+-- terminal, counted as a tablet's) follows both rules: players see only the one where they are
+-- (M.is_fixed_finder_allowed; the listed place's finder device also from a sub docked to it). EnableItemFinder is
 -- read from the item: a sub's editor can change it per instance.
 -- The Item Finder only shows the sub or outpost the device is on: a device counts only when its sub is of the listed
 -- place's sub's type (Submarine.Info.Type: the main sub's for the submarine, so a tablet held at the outpost does not
@@ -93,14 +115,16 @@ end
 local function is_usable(dev, ctl)
     local item = dev.item
     if item == nil or item.Removed == true or item.Submarine == nil then return false end
-    if dev.tablet and not M.is_tablet_finder_allowed(item, ctl) then return false end
+    if dev.fixed then
+        if not M.is_fixed_finder_allowed(item, ctl) then return false end
+    elseif dev.tablet then
+        if not M.is_tablet_finder_allowed(item, ctl) then return false end
+    elseif not is_in_reach(item, ctl) then
+        return false
+    end
     local comp = dev.comp
     if comp.EnableItemFinder ~= true or comp.HasPower ~= true or comp.IsPortableItemAllowed ~= true then
         return false
-    end
-    if not dev.tablet or dev.fixed then
-        local ctl_sub = ctl.Submarine
-        if ctl_sub == nil or ctl_sub.IsEntityFoundOnThisSub(item, true) ~= true then return false end
     end
     if not on_place(item) then return false, true end
     return true
@@ -239,6 +263,15 @@ local function show_finder_tab(comp)
     finder.Selected = true
 end
 
+-- Hides a tablet's finder's own mode buttons (Hull Status, Electrical View, Item Finder; MiniMap.cs:241-263): it has the
+-- last mode only, the window's tabs go in their place, and nothing in the game shows them again until CreateGUI builds
+-- new ones (UpdateHUD sets only their Enabled, MiniMap.cs:761-763). The row they share is hidden with them.
+function M.hide_mode_buttons(comp)
+    local first = as_list(comp.modeSwitchButtons)[1]
+    if first == nil then error("the device's mode buttons were not found", 0) end
+    first.Parent.Visible = false
+end
+
 -- Drops the located row; clear: its device's search too (not when the device is gone).
 local function drop_located(clear)
     local old = located
@@ -271,6 +304,7 @@ function M.install(try_fn)
     try = try_fn
     located = nil
     place_sub = nil
+    place_finder_id = nil
     devices = {}
     refresh_failed = {}
     bump()
@@ -305,6 +339,7 @@ end
 function M.reset()
     located = nil
     place_sub = nil
+    place_finder_id = nil
     devices = {}
     refresh_failed = {}
     recompute()
@@ -319,6 +354,14 @@ function M.set_place(sub)
     if located ~= nil then drop_located(true) end
     recompute()
     bump()
+end
+
+-- The listed place's finder device (tablet.lua's places: finder()): its item ID, or nil for none (the submarine
+-- listed, the place left, or no such device). A change works out the status again.
+function M.set_place_finder(id)
+    if id == place_finder_id then return end
+    place_finder_id = id
+    recompute()
 end
 
 -- The finder devices a complete scan found (manifest: pass.finders), then the status again.

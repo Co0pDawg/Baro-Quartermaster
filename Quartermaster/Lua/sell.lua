@@ -15,11 +15,14 @@ local outpost = dofile(SBQ.Path .. "/Lua/outpost.lua")
 
 local M = {}
 
--- Seconds between reads of the sellable items while the Sell tab is shown, at least; and the share of that time the
--- game's list call may take: the next read starts no sooner than LIST_SHARE times the last list call's duration after
--- the last read (50: the call takes about 2% of the time at most).
+-- Seconds between reads of the sellable items while the Sell tab is shown, at least. The game's list call cannot be
+-- spread over frames (on a big sub with mods that check each item it is a hitch of 60 to 100 ms), so a slow one is made
+-- seldom: the next read starts no sooner than LIST_SHARE times the last call's duration after the last read, LIST_WAIT
+-- seconds at most; the first read after the tab is shown again, LIST_SHARE_SHOWN times (M.wait).
 M.READ_INTERVAL = 2.0
-M.LIST_SHARE = 50
+M.LIST_SHARE = 500
+M.LIST_SHARE_SHOWN = 50
+M.LIST_WAIT = 30
 -- A list call slower than this (seconds) is said once per load in the console.
 M.SLOW_LIST = 0.010
 -- Items one frame turns into records at most, and store prices one frame asks the game for at most; and the mod's own
@@ -55,6 +58,13 @@ local CampaignMode = nil -- static Barotrauma.CampaignMode (AllowedToManageCampa
 local ClientPermissions = nil -- Barotrauma.Networking.ClientPermissions
 
 -- Pure planning ------------------------------------------------------------------------------------------------
+
+-- Seconds from the end of a read to the next, whose last list call took list_time seconds; shown_again: the tab was
+-- left since that read.
+function M.wait(list_time, shown_again)
+    local share = shown_again and M.LIST_SHARE_SHOWN or M.LIST_SHARE
+    return math.max(M.READ_INTERVAL, math.min(M.LIST_WAIT, share * list_time))
+end
 
 -- A cart line's key: the item type and the variant (a quality number, or a gene key such as "tainted|...").
 function M.line_key(pid, variant)

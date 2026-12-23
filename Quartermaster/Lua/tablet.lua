@@ -67,10 +67,14 @@
 -- text blocks, cut text, pickers, the footer, the yes/no box; its placeholder, note, apply_layout and append_layout keep
 -- their state on an owner table with the fields list (the panel's GUIListBox), placeholders ({}), note and layout),
 -- manifest, clock, ROWS_PER_FRAME, WALK_PER_FRAME, CATEGORY_COLUMN_WIDTH and ROW_ICON_SIZE; read them through this
--- module at call time. Outpost checks (in a campaign, docked at a friendly outpost with a store, a merchant in reach,
--- remote interactions) are in outpost.lua: a tab loads its own copy (dofile) and calls its install. A tab's master
--- switch is a bool setting in Config/Settings.xml whose DisplayCategory (Texts/English.xml) is "Features", so the mod
--- settings list it with the other master switches; its other settings go under "Quartermaster".
+-- module at call time. Two plug-in points act on a window a tab was given (its view): show_tab(view, id) shows the tab
+-- id in view, as a click on its button does (the Manifest, the Item Finder or a tab module; one that cannot be shown
+-- now, or an id no tab has, leaves view where it was; one whose first build fails goes to the Manifest, as its button
+-- does), and returns whether view now shows it; close_view(view) closes view, as its close
+-- button does (a fixed device's is deselected). Outpost checks (in a campaign, docked at a friendly outpost with a
+-- store, a merchant in reach, remote interactions) are in outpost.lua: a tab loads its own copy (dofile) and calls its
+-- install. A tab's master switch is a bool setting in Config/Settings.xml whose DisplayCategory (Texts/English.xml) is
+-- "Features", so the mod settings list it with the other master switches; its other settings go under "Quartermaster".
 --
 -- Places. The Manifest lists one place at a time, the same for every window: the submarine (M.PLACE_SUB, the count as
 -- above) or a place an add-on adds with M.add_place(place), where place has:
@@ -79,6 +83,13 @@
 --   state(now)    once a frame while a window is open: "ok", or anything else for hidden.
 --   sub()         read in each frame its state is "ok": the Submarine to list (its sub.GetItems(true), the crew read only
 --                 for their finders: manifest.new_pass's source); nil counts as hidden.
+--   finder()      optional, read in each frame its state is "ok": an item on the place's sub whose MiniMap shows the
+--                 place (a fixed device, M.add_device), or nil. While the place is listed the hotkey's window shows
+--                 that device's finder on its Item Finder tab (with or without a tablet) when it is not removed, has a
+--                 finder and counts for the controlled character (locate.is_fixed_finder_allowed: the team's, and from
+--                 the device's sub or one docked to it of any type); else the hotkey tablet's, as without it. Locate
+--                 counts that device across the dock too (locate.set_place_finder). Held and fixed devices' windows keep
+--                 their own item's finder.
 -- Each call is guarded: a place that throws is logged once ("tablet error (logged once) in place <id>.<call>") and hidden
 -- for the load. While at least one place is "ok" the Manifest's search row has a switch right of a shortened search box
 -- (Submarine | <label>, the listed place's button selected); with none "ok", or while a tab module shows, the row is the
@@ -98,7 +109,8 @@
 -- SelectedItem = nil, after the Deselect input in multiplayer, as the game's client does, Character.cs:3068-3075), so
 -- selecting it again opens it again. A selected device's window is the one window: a held tablet's is hidden meanwhile
 -- and the hotkey's closes; the held window's HUD rule (is_held_window_hidden) is not its. Its finder counts as a
--- tablet's (manifest.FINDER_IDS: the Item Finder switch and Locate's own-sub rule) but it is never the hotkey's tablet.
+-- tablet's (manifest.FINDER_IDS: the Item Finder switch and Locate's own-sub rule) but it is never the hotkey's tablet;
+-- the window's row of tabs takes the place of that finder's mode buttons, which are hidden: give it the finder mode only.
 -- No device added: one nil check a frame.
 
 local SBQ = Quartermaster
@@ -145,33 +157,28 @@ M.TAB_FINDER = "finder"
 M.TABLET_CHECK_INTERVAL = 1.0
 -- The no-tablet message's colour: GUIStyle.Red (GUIStyle.cs:273), passed as a Color (GUI.AddMessage, GUI.cs:2647).
 M.MESSAGE_COLOR = { 245, 105, 105, 255, }
--- The tab buttons and the close button on the finder's frame, in one row: its share of the frame, top right (the
--- finder's own mode buttons are at its top left, its search bar at its bottom, MiniMap.cs:241-316), and its inset from
--- the corner. The row ends where the Manifest's header does, so its close button is in the Manifest's close button's
--- place: inset by the Manifest root's margins ((1 - 0.92) / 2 and (1 - 0.9) / 2), as high as the header (0.08 of the
--- root, stretched by 1 / 1.03 for the root's two 0.015 gaps, of 0.9 of the frame: 0.07). 0.56 wide, so it starts at
--- 0.4 of the frame, right of the mode buttons: three of 0.25 in a group 0.5 of the inner frame, which is the frame less
--- GUIStyle.ItemFrameMargin (50 pixels wide at 1920x1080, scaled with the screen; GUIStyle.cs:207-211, 310), centred:
--- they end at 0.375 + 0.125 * 50 / 768 = 0.383 of a 768-pixel frame, whatever the resolution.
-M.FINDER_TABS_SIZE = { 0.56, 0.07, }
+-- The finder's row (the title, the tab buttons and the close button, built as the Manifest's header is: build_tab_row):
+-- its share of the finder's frame, top right, and its inset from the corner, so that it lies where the Manifest's header
+-- does and nothing moves on a change of tab: as wide as the Manifest's root, inset by its margins ((1 - 0.92) / 2 and
+-- (1 - 0.9) / 2), as high as the header (0.08 of the root, stretched by 1 / 1.03 for the root's two 0.015 gaps, of 0.9 of
+-- the frame: 0.07). It lies over the finder's own mode buttons (top left, MiniMap.cs:241-263), which are hidden
+-- (locate.hide_mode_buttons): the tablet's finder has one mode. The finder's search bar is at its bottom.
+M.FINDER_TABS_SIZE = { 0.92, 0.07, }
 M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
--- The Manifest's root (its share of the frame), and its header: the title, each tab and the close button, shares of the
--- header (three tabs fill it: 0.36 + 3 * 0.18 + 0.1 = 1; with a fourth it stretches by 1 / 1.18, each tab then 0.14
--- of the frame, 107 pixels at 1920x1080; with a fifth by 1 / 1.36, each tab 0.122 of the frame, 94 pixels; hidden tabs
--- leave the row and the others stretch, GUILayoutGroup.Recalculate, GUILayoutGroup.cs:124-196).
+-- The Manifest's root (its share of the frame), and the header: the title, the tabs and the close button, shares of
+-- the row. A tab's share is HEADER_TAB_WIDTH times its label's weight: its width at the game's font plus a button's
+-- padding (ui.button_px), over the mean of all the tabs' (add_tab_buttons), so a long label gets the room a short one
+-- does not need and the row's sum is what equal tabs would take. Three tabs fill the row: 0.36 + 3 * 0.18 + 0.1 = 1;
+-- each tab more stretches it (hidden tabs leave the row and the others stretch, GUILayoutGroup.Recalculate,
+-- GUILayoutGroup.cs:124-196; layout_row). With seven (Manifest, Item Finder, Sell,
+-- Buy and the add-on's Transfer, Trade and Manager) it stretches by 1 / 1.72: a tab of mean weight is 0.18 / 1.72 * 0.92
+-- = 0.096 of the frame, 74 pixels at 1920x1080 (a 768-pixel frame); at about 8 pixels a capital and 10 pixels of padding
+-- each side the weights run from 44 (Buy) to 108 (Item Finder), mean 73, so Buy gets 45 pixels and Item Finder 110: every
+-- label whole. The window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
 M.ROOT_SIZE = { 0.92, 0.9, }
 M.HEADER_TITLE_WIDTH = 0.36
 M.HEADER_TAB_WIDTH = 0.18
 M.HEADER_CLOSE_WIDTH = 0.1
--- The finder row's tabs' shares and the gap between its buttons. Its close button's share is worked out from the tabs
--- shown (fit_finder_close), so that it is as wide as the Manifest's, and so in its place, however many tabs show: 0.153
--- with three (0.092 of the frame), 0.168 with four (0.078 of the frame; each tab then 0.25 / 1.208 * 0.56 = 0.116 of the
--- frame, 89 pixels at 1920x1080), 0.179 with five (Manifest, Item Finder, Sell, Buy and an add-on's Transfer: 0.068 of
--- the frame; each tab 0.25 / 1.479 * 0.56 = 0.095 of the frame, 73 pixels, so a label of up to about nine characters of
--- 8 pixels shows whole and a longer one is scaled down to fit, AutoScaleHorizontal).
-M.FINDER_TAB_WIDTH = 0.25
-M.FINDER_TAB_SPACING = 0.01
-M.FINDER_CLOSE_WIDTH = 0.153
 M.ESCAPE_PATCH_ID = "Quartermaster.tablet.escape"
 -- A frame's time when the think hook gives none (seconds).
 M.DEFAULT_DT = 1 / 60
@@ -202,7 +209,8 @@ local RESERVED_IDS = {}
 for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame", "query", "expanded", "category", "closed",
     "is_hotkey", "tab", "finder_state", "locate_on", "entries", "placeholders", "note", "layout", "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate", "root",
-    "tab_buttons", "tab_seen", "close_button", "close_for", "search", "body", "category_column", "category_buttons", "list",
+    "tab_buttons", "tab_seen", "close_button", "row", "group", "laid_px", "search", "body", "category_column",
+    "category_buttons", "list",
     "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_ids",
     "places_version", "places_tab", }) do
     RESERVED_IDS[name] = true
@@ -263,7 +271,7 @@ local tab_status = {}
 local broken = {}
 local last_reader = nil
 local last_readers = {}
--- The places (M.add_place), in the order added; by id; each one's this-frame status ({ [id] = { ok, sub } }); the ones
+-- The places (M.add_place), in the order added; by id; each one's this-frame status ({ [id] = { ok, sub, finder } }); the ones
 -- that threw ({ [id] = true }); the listed place's id and its sub (nil for the submarine); whether any place is "ok"; and
 -- a version bumped whenever which places are "ok", or the listed one, changes (each window's switch follows it).
 local places = {}
@@ -272,6 +280,8 @@ local place_status = {}
 local broken_places = {}
 local place_id = M.PLACE_SUB
 local place_sub = nil
+-- The listed place's finder device (finder(), update_place_device): its item and item ID, nil when none.
+local place_device, place_device_id = nil, nil
 local any_place_ok = false
 local places_version = 0
 -- Back on the submarine from another place, until a pass ends: the submarine is to be counted again, so a tab that waits
@@ -459,6 +469,32 @@ local function get_finder(item)
         dev = { item = item, comp = comp, id = id, tablet = true, fixed = fixed, }, }
     finders[id] = f
     return f
+end
+
+-- item when it can be a place's finder device: not removed, a fixed device (M.add_device) with a finder; else nil.
+local function place_device_of(item)
+    if item == nil or item.Removed == true or device_ids == nil then return nil end
+    local prefab = item.Prefab
+    if prefab == nil or prefab.Identifier == nil or not device_ids[tostring(prefab.Identifier)] then return nil end
+    if get_finder(item) == nil then return nil end
+    return item
+end
+
+-- The listed place's finder device (its finder(), kept in its status) brought up to date, and Locate told its item ID
+-- when that changed; none while the submarine is listed. A device that throws is logged once and counts as none.
+local function update_place_device()
+    local st = place_id ~= M.PLACE_SUB and place_status[place_id] or nil
+    local ok, item = pcall(place_device_of, st ~= nil and st.finder or nil)
+    if not ok then
+        log_error_once("place finder", item)
+        item = nil
+    end
+    place_device = item
+    local id = item ~= nil and item.ID or nil
+    if id ~= place_device_id then
+        place_device_id = id
+        try("Locate.place finder", function() locate.set_place_finder(id) end)
+    end
 end
 
 -- The controlled character, nil when none or dead.
@@ -704,31 +740,42 @@ local function same_place(from, to)
 end
 
 -- Shows or hides a tab button, out of its row while hidden (GUILayoutGroup skips only children with IgnoreLayoutGroups,
--- GUILayoutGroup.cs:131, 202), the row laid out again when that changes (set.shown: { [id] = shown } as last set).
+-- GUILayoutGroup.cs:131, 202; set.shown: { [id] = shown } as last set). Returns whether that changed.
 local function show_button(set, id, shown)
-    if set.shown[id] == shown then return end
+    if set.shown[id] == shown then return false end
     set.shown[id] = shown
     local button = set[id]
     button.Visible = shown
     button.IgnoreLayoutGroups = not shown
-    pcall(function() button.Parent.Recalculate() end)
+    return true
 end
 
--- The finder row's close button as wide as the Manifest's, so in its place, with n tabs shown in each row: the header's
--- close is HEADER_CLOSE_WIDTH / (title + n tabs + close) of the root; the finder row's c / (n tabs + c + n gaps) of the
--- row; c solves the two equal. Set only when n changes (set.close_for).
-local function fit_finder_close(set)
-    local n = 1 -- the Manifest's, always shown; then the others as show_button last set them
-    for _, shown in pairs(set.shown) do
-        if shown then n = n + 1 end
+-- Lays a row of tabs out again, from each part's own share (set.row: { { component, share }, ... }). The shares are set
+-- first because GUILayoutGroup.Recalculate writes the stretched size over each child's RelativeSize
+-- (GUILayoutGroup.cs:207-221, 240-244): a tab shown later would keep the share of a row with fewer tabs. Each label is
+-- then fitted from its full size, as AutoScaleHorizontal only ever scales a text down (GUITextBlock.cs:476-480).
+local function layout_row(set)
+    set.laid_px = set.group.Rect.Width
+    for _, part in ipairs(set.row) do part[1].RectTransform.RelativeSize = Vector2(part[2], 1.0) end
+    set.group.Recalculate()
+    for _, part in ipairs(set.row) do
+        if part.is_tab and part[1].Visible then part[1].TextBlock.TextScale = 1.0 end
     end
-    if set.close == nil or set.close_for == n then return end
-    set.close_for = n
-    local header = M.HEADER_TITLE_WIDTH + n * M.HEADER_TAB_WIDTH + M.HEADER_CLOSE_WIDTH
-    local close_share = M.HEADER_CLOSE_WIDTH * M.ROOT_SIZE[1]
-    local c = close_share * n * (M.FINDER_TAB_WIDTH + M.FINDER_TAB_SPACING) / (M.FINDER_TABS_SIZE[1] * header - close_share)
-    set.close.RectTransform.RelativeSize = Vector2(c, 1.0)
-    pcall(function() set.close.Parent.Recalculate() end)
+end
+
+-- The sets of tab buttons of view: its frame's, and its finder's once that has them.
+local function tab_sets(view)
+    local sets = { view.tab_buttons, }
+    if view.finder ~= nil and view.finder.buttons ~= nil then sets[2] = view.finder.buttons end
+    return sets
+end
+
+-- Lays the rows of tabs out again when their width changed (another resolution), or their labels would keep the smaller
+-- size: one read of each row's width per open window per frame.
+local function fit_tab_rows(view)
+    for _, set in ipairs(tab_sets(view)) do
+        if set.laid_px ~= set.group.Rect.Width then layout_row(set) end
+    end
 end
 
 -- Highlights the shown tab's button on both frames. The Item Finder's is greyed when it cannot be shown, with why, and
@@ -736,14 +783,12 @@ end
 -- with why, or live; greyed for good once the window turned it off.
 local function update_tab_buttons(view)
     local texts = get_texts()
-    local sets = { view.tab_buttons, }
-    if view.finder ~= nil and view.finder.buttons ~= nil then sets[2] = view.finder.buttons end
-    for _, set in ipairs(sets) do
+    for _, set in ipairs(tab_sets(view)) do
         set.manifest.Selected = view.tab == M.TAB_MANIFEST
         set.finder.Selected = view.tab == M.TAB_FINDER
         set.finder.Enabled = view.finder_state == "ok"
         set.finder.ToolTip = make_rich_string(texts.finder[view.finder_state] or texts.finder.none, false)
-        show_button(set, "finder", view.finder_state ~= "off")
+        local changed = show_button(set, "finder", view.finder_state ~= "off")
         for _, tab in ipairs(tabs) do
             local id = tab.id
             local seen = view.tab_seen[id]
@@ -754,11 +799,11 @@ local function update_tab_buttons(view)
                 button.Selected = view.tab == id
                 button.Enabled = state == "ok"
                 button.ToolTip = make_rich_string(tip, false)
-                show_button(set, id, state ~= "hidden")
+                if show_button(set, id, state ~= "hidden") then changed = true end
             end
         end
+        if changed then try("tabs.layout", function() layout_row(set) end) end
     end
-    if sets[2] ~= nil then fit_finder_close(sets[2]) end
 end
 
 -- A tab module's panel shown in place of the Manifest's list while view shows that tab, else the list again, in the
@@ -864,19 +909,27 @@ local function pick_tab(view, tab)
 end
 
 -- The tab buttons (style GUITabButton) in a horizontal layout group: Manifest, Item Finder, then each tab module's
--- (its label); on_pick(tab) handles a click. A label too long for its button is scaled down to fit, as the game's own
--- buttons do (GUITextBlock.AutoScaleHorizontal; CampaignMode.cs:386).
-local function add_tab_buttons(parent_rt, width, on_pick)
+-- (its label); on_pick(tab) handles a click. Each is HEADER_TAB_WIDTH times its label's weight (the label's width at the
+-- game's font with a button's padding, ui.button_px, over the mean of all the labels'). A label still too long for its
+-- button is scaled down to fit, as the game's own buttons do (GUITextBlock.AutoScaleHorizontal; CampaignMode.cs:386).
+-- The buttons go in set by tab id, and in set.row with their shares.
+local function add_tab_buttons(set, parent_rt, on_pick)
     local texts = get_texts()
     local specs = { { M.TAB_MANIFEST, texts.tab_manifest, }, { M.TAB_FINDER, texts.tab_finder, }, }
     for _, tab in ipairs(tabs) do
         local label = tab_call(tab, "label")
         specs[#specs + 1] = { tab.id, type(label) == "string" and label or tab.id, }
     end
-    local buttons = { shown = {}, }
+    local total = 0
+    for _, spec in ipairs(specs) do
+        spec[3] = ui.button_px(spec[2])
+        total = total + spec[3]
+    end
     for _, spec in ipairs(specs) do
         local tab = spec[1]
-        local button = GUI.Button(GUI.RectTransform(Vector2(width, 1.0), parent_rt), make_raw_lstring(spec[2]),
+        local weight = total > 0 and spec[3] * #specs / total or 1
+        local share = M.HEADER_TAB_WIDTH * weight
+        local button = GUI.Button(GUI.RectTransform(Vector2(share, 1.0), parent_rt), make_raw_lstring(spec[2]),
             GUI.Alignment.Center, "GUITabButton")
         button.UserData = "qm_tab:" .. tab
         pcall(function() button.TextBlock.AutoScaleHorizontal = true end)
@@ -884,51 +937,77 @@ local function add_tab_buttons(parent_rt, width, on_pick)
             try("tab.OnClicked", function() on_pick(tab) end)
             return true
         end
-        buttons[tab] = button
+        set[tab] = button
+        set.row[#set.row + 1] = { button, share, is_tab = true, }
     end
-    return buttons
+end
+
+-- A row of tabs in group (a horizontal layout group): the title, the tab buttons, then the close button. The Manifest's
+-- header and the finder's row are both built here, so a tab has the same place and size in each. on_pick(tab) and
+-- on_close() handle the clicks. Returns the button set: { [tab id] = its button, close, shown, row, group } (and laid_px
+-- once laid out, layout_row).
+local function build_tab_row(group, on_pick, on_close)
+    group.Stretch = true
+    local title = GUI.TextBlock(
+        GUI.RectTransform(Vector2(M.HEADER_TITLE_WIDTH, 1.0), group.RectTransform),
+        make_rich_string(get_texts().title, false),
+        nil,
+        GUI.Style.SubHeadingFont or GUI.Style.Font,
+        GUI.Alignment.CenterLeft
+    )
+    title.CanBeFocused = false
+    local set = { shown = {}, row = { { title, M.HEADER_TITLE_WIDTH, }, }, group = group, }
+    add_tab_buttons(set, group.RectTransform, on_pick)
+    local close_button = GUI.Button(GUI.RectTransform(Vector2(M.HEADER_CLOSE_WIDTH, 1.0), group.RectTransform),
+        make_raw_lstring(""), GUI.Alignment.Center, "GUICancelButton")
+    close_button.UserData = "qm_close"
+    close_button.OnClicked = function()
+        try("close.OnClicked", on_close)
+        return true
+    end
+    set.close = close_button
+    set.row[#set.row + 1] = { close_button, M.HEADER_CLOSE_WIDTH, }
+    return set
 end
 
 local close_view
 
--- The tab buttons on the finder's frame, top right, then the Manifest's close button (build_view): the same style, in
--- the same place (M.FINDER_TABS_OFFSET), closing the window that shows this finder (f.view). The finder's own
--- CreateGUI clears its frame's children (MiniMap.cs:223-225), again whenever the frame's size changes
+-- The row of tabs on the finder's frame, as the Manifest's header and in the same place (M.FINDER_TABS_OFFSET), its close
+-- button closing the window that shows this finder (f.view); the finder's own mode buttons under it hidden. The finder's
+-- own CreateGUI clears its frame's children (MiniMap.cs:223-225), again whenever the frame's size changes
 -- (MiniMap.cs:731-733), and a cleared child's Parent is null (RectTransform.ClearChildren, RectTransform.cs:807-813):
--- the kept group, the close button in it, is then put back, one read a frame.
+-- the kept group is then put back and the new mode buttons hidden, one read a frame.
 local function ensure_finder_tabs(f)
     local group = f.group
+    if group ~= nil and group.RectTransform.Parent ~= nil then return end
+    try("finder.mode_buttons", function() locate.hide_mode_buttons(f.comp) end)
     if group ~= nil then
-        if group.RectTransform.Parent == nil then group.RectTransform.Parent = f.frame.RectTransform end
+        group.RectTransform.Parent = f.frame.RectTransform
         return
     end
     group = GUI.LayoutGroup(GUI.RectTransform(Vector2(M.FINDER_TABS_SIZE[1], M.FINDER_TABS_SIZE[2]),
-        f.frame.RectTransform, GUI.Anchor.TopRight), true)
+        f.frame.RectTransform, GUI.Anchor.TopRight), true, GUI.Anchor.CenterLeft)
     group.UserData = TABS_TAG
-    group.Stretch = true
-    group.RelativeSpacing = M.FINDER_TAB_SPACING
     pcall(function()
         group.RectTransform.RelativeOffset = Vector2(M.FINDER_TABS_OFFSET[1], M.FINDER_TABS_OFFSET[2])
     end)
     f.group = group
-    f.buttons = add_tab_buttons(group.RectTransform, M.FINDER_TAB_WIDTH, function(tab) pick_tab(f.view, tab) end)
-    local close_button = GUI.Button(GUI.RectTransform(Vector2(M.FINDER_CLOSE_WIDTH, 1.0), group.RectTransform),
-        make_raw_lstring(""), GUI.Alignment.Center, "GUICancelButton")
-    close_button.UserData = "qm_close"
-    close_button.OnClicked = function()
-        try("close.OnClicked", function()
-            if f.view ~= nil then close_view(f.view) end
-        end)
-        return true
-    end
-    f.buttons.close = close_button
-    group.Recalculate()
+    f.buttons = build_tab_row(group, function(tab) pick_tab(f.view, tab) end, function()
+        if f.view ~= nil then close_view(f.view) end
+    end) -- laid out by the first update_tab_buttons
 end
 
 -- The state of a view's Item Finder tab: "off" (the switch), "none" (no tablet, or one without a finder), "away"
--- (the tablet's own-sub rule, locate.is_tablet_finder_allowed) or "ok"; and the finder. Reads nothing when off.
+-- (the tablet's own-sub rule, locate.is_tablet_finder_allowed) or "ok"; and the finder. Reads nothing when off. The
+-- hotkey's window shows the listed place's finder device instead while it counts for ctl (the places at the top of
+-- this file; locate.is_fixed_finder_allowed, one that throws logged once and not counted).
 local function finder_state(view, finder_on, ctl)
     if not finder_on then return "off", nil end
+    if view.is_hotkey and place_device ~= nil then
+        local ok, allowed = pcall(locate.is_fixed_finder_allowed, place_device, ctl)
+        if not ok then log_error_once("place finder", allowed) end
+        if ok and allowed == true then return "ok", get_finder(place_device) end
+    end
     local tablet = view.is_hotkey and hotkey_tablet or view.item
     if tablet == nil or tablet.Removed == true then return "none", nil end
     local f = get_finder(tablet)
@@ -967,6 +1046,13 @@ close_view = function(view)
     leave_tab(view)
     if view.is_hotkey then
         hotkey_open = false
+        -- A place's finder device (finder_state) is let go: its own window may show that finder next, and the closed
+        -- window would still write its tab row (break_tab). The next open takes its finder again.
+        local f = view.finder
+        if f ~= nil and (hotkey_tablet == nil or f.id ~= hotkey_tablet.ID) then
+            hide_finder(f)
+            view.finder, view.finder_state = nil, nil
+        end
         return
     end
     view.closed = true
@@ -1096,8 +1182,8 @@ end
 
 local keep_bar_space = ui.keep_bar_space
 
--- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, tab_buttons = { manifest,
--- finder, [tab id] (each tab module's), shown }, tab (M.TAB_MANIFEST, M.TAB_FINDER or a tab module's id), finder (the
+-- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, tab_buttons (build_tab_row's
+-- set), tab (M.TAB_MANIFEST, M.TAB_FINDER or a tab module's id), finder (the
 -- finder of its tablet, get_finder), finder_state (finder_state's), [tab id] (a tab module's panel, its build's, once
 -- built), tab_seen = { [tab id] = { state, tip } } (a tab module's state as its buttons show it), locate_on (the rows
 -- were built with Locate buttons),
@@ -1109,7 +1195,6 @@ local keep_bar_space = ui.keep_bar_space
 -- rendered_category, rendered_locate (locate.version) (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
-    local texts = get_texts()
     local view = {
         item = item,
         frame = frame,
@@ -1148,29 +1233,8 @@ local function build_view(item, frame)
     view.root = root
 
     local header = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.08), root.RectTransform), true, GUI.Anchor.CenterLeft)
-    header.Stretch = true
-    local title = GUI.TextBlock(
-        GUI.RectTransform(Vector2(M.HEADER_TITLE_WIDTH, 1.0), header.RectTransform),
-        make_rich_string(texts.title, false),
-        nil,
-        GUI.Style.SubHeadingFont or GUI.Style.Font,
-        GUI.Alignment.CenterLeft
-    )
-    title.CanBeFocused = false
-    -- The tab buttons, between the title and the close button (the finder's frame has the same).
-    view.tab_buttons = add_tab_buttons(header.RectTransform, M.HEADER_TAB_WIDTH, function(tab) pick_tab(view, tab) end)
-    local close_button = GUI.Button(
-        GUI.RectTransform(Vector2(M.HEADER_CLOSE_WIDTH, 1.0), header.RectTransform),
-        make_raw_lstring(""),
-        GUI.Alignment.Center,
-        "GUICancelButton"
-    )
-    close_button.UserData = "qm_close"
-    close_button.OnClicked = function()
-        try("close.OnClicked", function() close_view(view) end)
-        return true
-    end
-    view.close_button = close_button
+    view.tab_buttons = build_tab_row(header, function(tab) pick_tab(view, tab) end, function() close_view(view) end)
+    view.close_button = view.tab_buttons.close
 
     local search = make_search_box(GUI.RectTransform(Vector2(1.0, 0.07), root.RectTransform))
     search.UserData = "qm_search"
@@ -1565,6 +1629,7 @@ set_place = function(id)
     places_version = places_version + 1
     for _, view in ipairs(all_views()) do view.list.BarScroll = 0 end
     try("Locate.place", function() locate.set_place(place_sub) end)
+    update_place_device()
 end
 
 -- A switch button clicked: the place listed when it is "ok" (the submarine always).
@@ -1586,7 +1651,12 @@ local function build_place_switch(view)
     row.Stretch = true
     row.RelativeSpacing = M.PLACE_SPACING
     row.RectTransform.RepositionChildInHierarchy(root.RectTransform.GetChildIndex(view.search.RectTransform))
-    view.search.RectTransform.Parent = row.RectTransform
+    local search_rt = view.search.RectTransform
+    search_rt.Parent = row.RectTransform
+    -- The root's layout placed the box down the window (its vertical offsets), and a horizontal row keeps a child's
+    -- vertical offsets (GUILayoutGroup.cs:209-212): without this the box is drawn a row too low, behind the list.
+    search_rt.RelativeOffset = Vector2(0, 0)
+    search_rt.AbsoluteOffset = Point(0, 0)
     local ids = { M.PLACE_SUB, }
     local labels = { get_texts().place_sub, }
     for _, place in ipairs(places) do
@@ -1635,15 +1705,17 @@ local function update_place_switch(view)
     view.place_row.Recalculate()
 end
 
--- Once a frame while a window is open, with places added: each place's state (and sub while "ok"); the listed place no
--- longer "ok" goes back to the submarine.
+-- Once a frame while a window is open, with places added: each place's state (and sub and finder while "ok"; a finder
+-- that throws hides the place at once); the listed place no longer "ok" goes back to the submarine, else its finder
+-- device is brought up to date.
 local function update_places(now)
     local any = false
     for _, place in ipairs(places) do
-        local ok, sub = false, nil
+        local ok, sub, finder = false, nil, nil
         if place_call(place, "state", now) == "ok" then
             sub = place_call(place, "sub")
-            ok = sub ~= nil
+            if sub ~= nil and place.finder ~= nil then finder = place_call(place, "finder") end
+            ok = sub ~= nil and not broken_places[place.id]
         end
         local st = place_status[place.id]
         if st.ok ~= ok then
@@ -1651,12 +1723,18 @@ local function update_places(now)
             places_version = places_version + 1
         end
         st.sub = sub
+        st.finder = ok and finder or nil
         if ok then any = true end
     end
     any_place_ok = any
     if place_id ~= M.PLACE_SUB then
         local st = place_status[place_id]
-        if st.ok then place_sub = st.sub else set_place(M.PLACE_SUB) end
+        if st.ok then
+            place_sub = st.sub
+            update_place_device()
+        else
+            set_place(M.PLACE_SUB)
+        end
     end
 end
 
@@ -1754,7 +1832,8 @@ end
 
 -- GameScreen.AddToGUIUpdateList (after): GUI.Update and GUI.Draw handle only what was added this frame, so the
 -- hotkey's window, parented to the canvas like an item's window, is added here while it is open.
--- On the Item Finder tab the tablet's finder is added instead, as the game adds a held item's component
+-- On the Item Finder tab its finder (the tablet's, or the listed place's device's) is added instead, as the game adds a
+-- held item's component
 -- (CharacterHUD.AddToGUIUpdateList, CharacterHUD.cs:313-337): MiniMap.AddToGUIUpdateList adds its frame, its room
 -- tooltip and, while its search bar is selected, the bar's popup (MiniMap.cs:497-505).
 local function add_hotkey_window()
@@ -2236,6 +2315,7 @@ local function tick(dt)
             if not locate_on then locate.drop() end
         end
         fit_category_buttons(view)
+        try("tabs.layout", function() fit_tab_rows(view) end)
         local query = view.search.Text
         if type(query) ~= "string" then query = "" end
         if query ~= view.query and view.category ~= nil then
@@ -2331,6 +2411,7 @@ function M.round_end()
     last_scan = nil
     -- The next round lists the submarine.
     place_id, place_sub, place_recount = M.PLACE_SUB, nil, false
+    place_device, place_device_id = nil, nil
     places_version = places_version + 1
     device_holdables = {}
     -- The tab modules forget this round's too.
@@ -2364,7 +2445,7 @@ function M.add_place(place)
     end
     places[#places + 1] = place
     place_by_id[place.id] = place
-    place_status[place.id] = { ok = false, sub = nil, }
+    place_status[place.id] = { ok = false, sub = nil, finder = nil, }
     places_version = places_version + 1
     return true
 end
@@ -2387,6 +2468,25 @@ end
 -- Whether a tab module was turned off for this load (it threw).
 function M.is_tab_broken(id)
     return broken[id] ~= nil
+end
+
+-- The tab contract's plug-in points on a view (the comment block at the top of this file): show_tab(view, id) does what
+-- a click on the tab's button does and returns whether view now shows it (a tab that cannot be shown now, or an id no
+-- tab has, leaves view where it was; one whose first build fails goes to the Manifest); close_view(view) does what its
+-- close button does.
+function M.show_tab(view, id)
+    if view == nil then return false end
+    if id == M.TAB_FINDER and (view.finder == nil or view.finder_state ~= "ok") then return view.tab == id end
+    if id ~= M.TAB_MANIFEST and id ~= M.TAB_FINDER then
+        local seen = view.tab_seen[id]
+        if tab_by_id[id] == nil or broken[id] ~= nil or seen == nil or seen.state ~= "ok" then return view.tab == id end
+    end
+    pick_tab(view, id)
+    return view.tab == id
+end
+
+function M.close_view(view)
+    if view ~= nil then close_view(view) end
 end
 
 M.try = try
@@ -2453,6 +2553,7 @@ function M.install()
     last_reader, last_readers = nil, {}
     places, place_by_id, place_status, broken_places = {}, {}, {}, {}
     place_id, place_sub, any_place_ok, places_version, place_recount = M.PLACE_SUB, nil, false, 0, false
+    place_device, place_device_id = nil, nil
     device_ids, device_holdables = nil, {}
     manifest.FINDER_IDS = { [M.TABLET_ID] = true, }
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.

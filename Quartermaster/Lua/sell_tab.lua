@@ -82,6 +82,7 @@ local sell_read, sell_result, sell_read_at = nil, nil, nil
 local sell_version = 0 -- bumped with sell_result
 local sell_read_failed = false -- the last read threw (sell_result is then nil): the list says it could not be read
 local sell_list_time = 0 -- the last list call's duration (seconds, sell.clock), for the wait before the next read
+local sell_left = false -- the tab was left since the last read started
 local slow_list_said = false -- a slow list call was said in the console (once per load)
 local cart, cart_version = {}, 0
 -- The item types whose lines a click changed since the Sell list last started bringing its texts up to date: theirs
@@ -1190,7 +1191,7 @@ end
 local function reset_sell()
     sell_state, sell_ctx, sell_checked = "off", nil, nil
     sell_read, sell_result, sell_read_at = nil, nil, nil
-    sell_read_failed, sell_list_time = false, 0
+    sell_read_failed, sell_list_time, sell_left = false, 0, false
     sell_version = sell_version + 1
     cart, cart_version = {}, cart_version + 1
     sell_alloc, sell_alloc_key = nil, nil
@@ -1234,19 +1235,19 @@ local function say_slow_list(read)
     slow_list_said = true
     SBQ.log(string.format("sell: the game's list of sellable items took %.1f ms (%d items); the read took %.1f ms over %d "
         .. "frames; reads now wait %.1f s at least.", read.list_time * 1000, read.count, read.work * 1000, read.frames,
-        math.max(sell.READ_INTERVAL, sell.LIST_SHARE * read.list_time)))
+        sell.wait(read.list_time, false)))
 end
 
 -- One frame of reading what can be sold, while a window shows the Sell tab: a read starts at once when there is none
--- yet (the window opened, or a sale made), else once READ_INTERVAL has passed since the last one ended and LIST_SHARE
--- times the last list call's duration (so the game's list call takes about 2% of the time at most). It goes on at most
+-- yet (the window opened, or a sale made), else sell.wait's seconds after the last one ended (longer after a slow list
+-- call, shorter when the tab was left and is shown again). It goes on at most
 -- sell.ITEMS_PER_FRAME items or sell.PRICES_PER_FRAME prices a frame, and stops once sell.READ_BUDGET of the mod's
 -- time (sell.clock) has passed, after one item or price at least (sell.read_step). A read that throws is logged once,
 -- the list says it could not be read, and it is tried again after the same wait. Returns whether it read this frame.
 local function step_sell_read(now)
     if sell_read == nil then
-        local wait = math.max(sell.READ_INTERVAL, sell.LIST_SHARE * sell_list_time)
-        if sell_read_at ~= nil and now - sell_read_at < wait then return end
+        if sell_read_at ~= nil and now - sell_read_at < sell.wait(sell_list_time, sell_left) then return end
+        sell_left = false
         sell_read = sell.new_read(sell_ctx, sell_describe, current_mark())
         sell_read.frames, sell_read.work = 0, 0
     end
@@ -1333,7 +1334,7 @@ end
 -- (the marked tooltips need them) bumps suggest.version (the tooltips are written again).
 function M.read(now, shown)
     local read_frame = false
-    if shown then read_frame = step_sell_read(now) == true else sell_read = nil end
+    if shown then read_frame = step_sell_read(now) == true else sell_read, sell_left = nil, true end
     if shown and frame_suggest and not read_frame then materials.step("Sell.suggest") end
     local scale = frame_suggest and materials.state() == "done" and materials.scale() or false
     local snap = suggest.ready() or false

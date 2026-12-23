@@ -463,7 +463,8 @@ return function(h)
         W.docked = true
         -- Submarine.IsEntityFoundOnThisSub(entity, includingConnectedSubs) (Submarine.cs:2540-2565): on this sub, or with
         -- connected subs on one docked to it (the main sub and the outpost while W.docked, and W.links' pairs { a, b }
-        -- while not pair.off; docking chains) of the same TeamID and Info.Type.
+        -- while not pair.off; docking chains) of the same TeamID (any with allowDifferentTeam, the 3rd argument) and
+        -- Info.Type (any with allowDifferentType, the 4th; Submarine.cs:2558).
         W.links = {}
         local function group(sub)
             local pairs_on = {}
@@ -487,12 +488,12 @@ return function(h)
             return seen
         end
         function W.sub_rule(sub)
-            sub.IsEntityFoundOnThisSub = function(entity, connected)
+            sub.IsEntityFoundOnThisSub = function(entity, connected, any_team, any_type)
                 local on = entity ~= nil and entity.Submarine or nil
                 if on == nil then return false end
                 if on == sub then return true end
-                return connected == true and group(sub)[on] == true and on.TeamID == sub.TeamID
-                    and on.Info ~= nil and sub.Info ~= nil and on.Info.Type == sub.Info.Type
+                return connected == true and group(sub)[on] == true and (any_team == true or on.TeamID == sub.TeamID)
+                    and (any_type == true or (on.Info ~= nil and sub.Info ~= nil and on.Info.Type == sub.Info.Type))
             end
         end
         W.sub_rule(main)
@@ -848,7 +849,7 @@ return function(h)
         -- After Quartermaster: installed at once.
         local W = ox_world()
         eq("OA1 after: installed", QuartermasterOutpost.installed, true)
-        eq("OA1 after: the load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.1.0)."), 1)
+        eq("OA1 after: the load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.0)."), 1)
         eq("OA1 after: the place added", Quartermaster.tablet.place ~= nil, true)
         eq("OA1 after: the terminal a finder device", Quartermaster.tablet.manifest.FINDER_IDS.quartermasterterminal, true)
         W = ox_world({ order = "none", })
@@ -913,7 +914,7 @@ return function(h)
     end)
 
     run_test("OA2 where it shows: the outpost place and the Transfer tab by terminals, away hidden, the setting, the walk "
-        .. "at most once a second and at once when a window opens", function()
+        .. "every SCAN_INTERVAL with both terminals found and at once when a window opens", function()
         local W = ox_world()
         local tab, site = QuartermasterOutpost.transfer_tab, QuartermasterOutpost.site
         local function states()
@@ -963,13 +964,19 @@ return function(h)
         Game.GameSession.Campaign = {}
         settle_scan()
         eq("OA2 back: ok", states(), "ok/ok")
-        -- The walk: one a second at most, over frames.
+        -- The walk, both terminals found: one every SCAN_INTERVAL (10 s) at most, over frames.
+        eq("OA2 the interval", site.SCAN_INTERVAL .. "/" .. site.SCAN_INTERVAL_MISSING, "10/3")
+        site.window_opened()
+        states() -- a walk starts now, and ends in this frame
         scans = W.outpost_scans
         for _ = 1, 30 do states() end
         eq("OA2 frames within a second: no new walk", W.outpost_scans, scans)
+        W.env.advance(W.env.now + site.SCAN_INTERVAL - 1)
+        for _ = 1, 3 do states() end
+        eq("OA2 a second short of SCAN_INTERVAL: no new walk", W.outpost_scans, scans)
         W.env.advance(W.env.now + 1)
         for _ = 1, 3 do states() end
-        eq("OA2 a second on: one new walk", W.outpost_scans, scans + 1)
+        eq("OA2 SCAN_INTERVAL on: one new walk", W.outpost_scans, scans + 1)
         site.window_opened()
         states()
         eq("OA2 a window opens: a walk at once", W.outpost_scans, scans + 2)
@@ -1031,6 +1038,16 @@ return function(h)
         eq("OA3 normal tanks: the cabinet's two and the loose one", lines["oxygentank|0"].count, 3)
         eq("OA3 the good one", lines["oxygentank|2"].count, 1)
         eq("OA3 the line: here 3, the sub has 1, none in the cart", ox_line(sv, "take", "oxygentank|0"), "3/Sub: 1/0/")
+        -- A text wider than its column runs under the buttons beside it: these two shrink to fit, and the row's shares
+        -- (the icon, the columns and the picker's 0.29) leave no column outside the row.
+        local shown = sv.entries["take\1oxygentank|0"]
+        eq("OA3 the other side's count and the reason shrink to fit", tostring(shown.other.AutoScaleHorizontal) .. "/"
+            .. tostring(shown.reason.AutoScaleHorizontal), "true/true")
+        local cols = QuartermasterOutpost.transfer_tab.COLUMNS
+        local shares = Quartermaster.tablet.ROW_ICON_SIZE[1] + cols.name + cols.here + cols.other + 0.29 + cols.reason
+            + cols.locate
+        check("OA3 the row's shares fit the row", shares <= 1.0001 and cols.other >= 0.11 and cols.reason >= 0.14,
+            tostring(shares))
         local types = QuartermasterOutpost.transfer_tab.get_state().result.types
         -- Counted for the rules: every tank not carried (the device's, the loader's and the closed ones' too, as the
         -- manifest lists them), and full movable copies by quality.
@@ -1376,10 +1393,11 @@ return function(h)
         end
         eq("OA9 all 10 aboard: 6 marked to sell, the 4 for you unmarked", aboard .. "/" .. marks, "10/6")
         eq("OA9 RemoveTag took an Identifier", W.tag_calls.remove >= 4, true)
-        -- Picked by hand: a marked tank taken with + loses its mark.
+        -- Picked by hand: a marked tank taken with + loses its mark (added once the read after the transfer ended).
+        ox_settle(W)
         local tank = ox_add(W, P.oxygentank, W.outpost, { into = W.out_cab, })
         tank.AddTag("qm_for_sale")
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         qm_find(sv.list.Content, "qm_xfer_row:oxygentank|0").FindChild("qm_xfer_more", true):OnClicked()
         eq("OA9 by hand: no split", tab.get_state().split.take["oxygentank|0"], nil)
@@ -1397,9 +1415,9 @@ return function(h)
         local tab = QuartermasterOutpost.transfer_tab
         local first = tab.get_state().result
         W.env.fail_sub_scan = true
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         eq("OA10 the last list kept", tab.get_state().result, first)
         local said = 0
@@ -1417,7 +1435,7 @@ return function(h)
         W.out_cab.OwnInventory._remove(gone)
         remove_from(W.outpost_items, gone)
         gone.Removed = true
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         eq("OA10 cut to the two left", tab.get_state().cart.take["oxygentank|0"], 2)
         stale.Buttons[1].OnClicked()
@@ -1673,7 +1691,7 @@ return function(h)
         end
         qm_find(view.root, "qm_xfer_more"):OnClicked()
         -- A read starting as Yes is clicked: dropped, so the one after the transfer is fresh.
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         local clock = Quartermaster.tablet.clock
         Quartermaster.tablet.clock = slow_clock()
         local box = boxed()
@@ -1688,14 +1706,14 @@ return function(h)
 
         local more = {}
         for i = 1, 3 do more[i] = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, }) end
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         for _ = 1, 4 do qm_find(view.root, "qm_xfer_more"):OnClicked() end
         tab.get_state().split.take["oxygentank|0"] = { for_you = 2, to_sell = 2, }
         W.out_cab.OwnInventory._remove(more[1])
         remove_from(W.outpost_items, more[1])
         more[1].Removed = true
-        W.env.advance(W.env.now + 4)
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
         ox_settle(W)
         local s = tab.get_state().split.take["oxygentank|0"]
         -- Three copies are left, two of them clean and full: a line Suggest filled is cut to those two.
@@ -1997,28 +2015,30 @@ return function(h)
         n = counting(W)
         local view, sv = ox_open(W)
         local at = n.reads
-        for _ = 1, 5 do wait(W, 0.5) end
+        local interval = QuartermasterOutpost.transfer_tab.READ_INTERVAL
+        eq("OA18 READ_INTERVAL", interval, 10)
+        for _ = 1, 5 do wait(W, (interval - 0.5) / 5) end
         eq("OA18 none before READ_INTERVAL", n.reads, at)
         wait(W, 0.6)
         eq("OA18 one at READ_INTERVAL", n.reads, at + 1)
         ox_settle(W)
         -- Failing: tried again READ_INTERVAL later, said once; a good read lets the next failure be said again.
         W.env.fail_sub_scan = true
-        wait(W, 3.1)
+        wait(W, interval + 0.1)
         ox_settle(W)
         at = n.reads
         for _ = 1, 5 do qm_frame(W.env) end
-        wait(W, 2.5)
+        wait(W, interval - 0.5)
         eq("OA18 failing: not again within READ_INTERVAL", n.reads, at)
         wait(W, 0.6)
         ox_settle(W)
         eq("OA18 failing: again after it", n.reads, at + 1)
         eq("OA18 failing: said once", said(W), 1)
         W.env.fail_sub_scan = false
-        wait(W, 3.1)
+        wait(W, interval + 0.1)
         ox_settle(W)
         W.env.fail_sub_scan = true
-        wait(W, 3.1)
+        wait(W, interval + 0.1)
         ox_settle(W)
         eq("OA18 a failure after a good read: said again", said(W), 2)
         -- A transfer that ends within the wait after a failure: the read after it starts at once.
@@ -2043,9 +2063,10 @@ return function(h)
         table.insert(W.outpost_items, 1, bad)
         ox_terminal(W, W.outpost)
         ox_terminal(W, W.main)
+        -- Five steps past SCAN_INTERVAL: a walk starts whatever was found.
         local function settle_scan()
             for _ = 1, 5 do
-                W.env.advance(W.env.now + 1.1)
+                W.env.advance(W.env.now + site.SCAN_INTERVAL / 5 + 0.1)
                 tab.state(W.env.now)
                 site.place.state(W.env.now)
             end
@@ -2602,5 +2623,2283 @@ return function(h)
         check("OA28 no frame over the budget by more than one destination's slots", worst <= move.BUDGET + 20 * D + 1e-9,
             tostring(worst))
         check("OA28 spread over frames", frames >= 10, tostring(frames))
+    end)
+
+    run_test("OA29 the list on a slow clock: a line built has its texts at once, one line a frame; a read's new texts "
+        .. "reach the lines a few a frame; a clicked line shows its quantity the next frame, ahead of the rest; a click "
+        .. "every frame leaves no line unwritten", function()
+        local W = ox_station()
+        local cab = ox_cab(W, W.outpost, { name = "bigcab", slots = 40, })
+        local sub_cab = ox_cab(W, W.main, { name = "bigsubcab", slots = 40, hull = W.hold, })
+        local types = {}
+        for i = 1, 30 do
+            types[i] = ox_type(W, "thing" .. i, string.format("Thing %02d", i), QM_CAT.Equipment)
+            ox_add(W, types[i], W.outpost, { into = cab, })
+        end
+        local _, sv = ox_open(W)
+        local tab = ox_tab()
+        local function key(i) return "thing" .. i .. "|0" end
+        local function entry(i) return sv.entries["take\1" .. key(i)] end
+        local function count_entries()
+            local n = 0
+            for _ in pairs(sv.entries) do n = n + 1 end
+            return n
+        end
+        for _ = 1, 100 do
+            if sv.walk == nil and sv.pass == nil then break end
+            qm_frame(W.env)
+        end
+        eq("OA29 listed", ox_line(sv, "take", key(30)), "1/Sub: 0/0/")
+        local clock = Quartermaster.tablet.clock
+        Quartermaster.tablet.clock = slow_clock()
+        -- Built again (a new width): one line a frame, each with its texts in the frame it is built.
+        sv.width = nil
+        local frames, most, unwritten = 0, 0, 0
+        repeat
+            local before = frames == 0 and 0 or count_entries()
+            qm_frame(W.env)
+            frames = frames + 1
+            local n = count_entries()
+            if n - before > most then most = n - before end
+            for _, e in pairs(sv.entries) do
+                if e.here_text ~= "1" or e.other_text ~= "Sub: 0" or e.qty_text ~= "0" then unwritten = unwritten + 1 end
+            end
+        until sv.walk == nil or frames > 100
+        eq("OA29 built again: one line a frame", most, 1)
+        check("OA29 over frames", frames >= 30, tostring(frames))
+        eq("OA29 each line written as it is built", unwritten, 0)
+        eq("OA29 the walk's end: nothing left to write", sv.pass, nil)
+        local right = 0
+        for i = 1, 30 do
+            if ox_line(sv, "take", key(i)) == "1/Sub: 0/0/" then right = right + 1 end
+        end
+        eq("OA29 every line listed and right", right, 30)
+        -- A copy of each aboard: the read's new texts a few lines a frame.
+        for i = 1, 30 do ox_add(W, types[i], W.main, { into = sub_cab, }) end
+        local version = tab.get_state().version
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        for _ = 1, 2000 do
+            qm_frame(W.env)
+            if tab.get_state().version ~= version then break end
+        end
+        check("OA29 the read ended", tab.get_state().version ~= version and not tab.get_state().reading)
+        local function sub_ones()
+            local k = 0
+            for i = 1, 30 do
+                if entry(i).other_text == "Sub: 1" then k = k + 1 end
+            end
+            return k
+        end
+        check("OA29 the new texts: not all in one frame", sub_ones() <= 2, tostring(sub_ones()))
+        -- The last line clicked: its quantity (and the rest of its texts) the next frame, before the pass gets there.
+        qm_find(sv.list.Content, "qm_xfer_row:" .. key(30)).FindChild("qm_xfer_more", true):OnClicked()
+        qm_frame(W.env)
+        eq("OA29 the clicked line the next frame", entry(30).qty_text .. "/" .. entry(30).other_text, "1/Sub: 1")
+        check("OA29 ahead of the rest", entry(29).other_text == "Sub: 0" and sub_ones() <= 5, tostring(sub_ones()))
+        -- A click every frame (the first line, more and less in turn): the pass goes on round the lines all the same.
+        for f = 1, 40 do
+            local row = qm_find(sv.list.Content, "qm_xfer_row:" .. key(1))
+            row.FindChild(f % 2 == 1 and "qm_xfer_more" or "qm_xfer_less", true):OnClicked()
+            qm_frame(W.env)
+            if f % 2 == 1 then eq("OA29 frame " .. f .. ": the clicked line", entry(1).qty_text, "1") end
+        end
+        eq("OA29 clicks every frame: every line written", sub_ones(), 30)
+        for _ = 1, 40 do
+            if sv.pass == nil then break end
+            qm_frame(W.env)
+        end
+        Quartermaster.tablet.clock = clock
+        right = 0
+        for i = 1, 29 do
+            if ox_line(sv, "take", key(i)) == "1/Sub: 1/0/" then right = right + 1 end
+        end
+        eq("OA29 in the end every line right", right .. "/" .. ox_line(sv, "take", key(30)), "29/1/Sub: 1/1/")
+    end)
+
+    run_test("OA30 the lines' order: by name, then quality, the same as the old comparator (name, then quality as a "
+        .. "number) on names that differ in case, spaces, punctuation and digits", function()
+        local W = ox_station()
+        local cab = ox_cab(W, W.outpost, { name = "bigcab", slots = 100, })
+        local names = { "Ab", "Ab c", "ab", "B", "a-b", "Zeta", "zeta", "Steel Bar", "Steel bar", "10 mm", "9 mm",
+            "\195\137b\195\168ne", "_under", "a b", "a  b", "A", "Ab", "b", }
+        local want_n = 0
+        for i, name in ipairs(names) do
+            local p = ox_type(W, "n" .. i, name, QM_CAT.Equipment)
+            local qs = i % 2 == 1 and { 3, 0, 2, 1, } or { 2, 0, }
+            for _, q in ipairs(qs) do ox_add(W, p, W.outpost, { into = cab, q = q, }) end
+            want_n = want_n + #qs
+        end
+        ox_open(W)
+        local lines = ox_tab().get_state().result.lines.take
+        local function old_before(a, b)
+            if a.name ~= b.name then return (a.name or "") < (b.name or "") end
+            local qa, qb = a.q, b.q
+            if type(qa) == "number" and type(qb) == "number" then return qa < qb end
+            return tostring(qa) < tostring(qb)
+        end
+        local old = {}
+        for i, line in ipairs(lines) do old[i] = line end
+        table.sort(old, old_before)
+        local function order(list)
+            local out = {}
+            for i, line in ipairs(list) do out[i] = tostring(line.name) .. "|" .. tostring(line.q) end
+            return table.concat(out, "\n")
+        end
+        eq("OA30 every line", #lines, want_n)
+        eq("OA30 the old comparator's order", order(lines), order(old))
+    end)
+
+    run_test("OA31 a read that shows the same: no new version, nothing written or laid out again, its fresh items kept "
+        .. "(a transfer moves them); a read after a failed one is a new version", function()
+        local W = ox_station()
+        local old = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        ox_add(W, W.P.steel, W.outpost, { into = W.out_cab, })
+        local _, sv = ox_open(W)
+        local tab = ox_tab()
+        local T = Quartermaster.tablet
+        local counts, wrapped = {}, {}
+        local function count(obj, name)
+            local real = obj[name]
+            wrapped[#wrapped + 1] = { obj, name, real, }
+            obj[name] = function(...)
+                counts[name] = (counts[name] or 0) + 1
+                return real(...)
+            end
+        end
+        count(T.ui, "set_text")
+        count(T.ui, "set_fit")
+        count(T.ui, "apply_layout")
+        count(T, "update_category_buttons")
+        local function written()
+            return (counts.set_text or 0) .. "/" .. (counts.set_fit or 0) .. "/" .. (counts.apply_layout or 0) .. "/"
+                .. (counts.update_category_buttons or 0)
+        end
+        -- The same lines from fresh copies: the old tank gone, a new one in its place.
+        remove_from(W.outpost_items, old)
+        old.Removed = true
+        local fresh = ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        local version = tab.get_state().version
+        counts = {}
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        ox_settle(W)
+        eq("OA31 the same: no new version", tab.get_state().version, version)
+        eq("OA31 nothing written or laid out", written(), "0/0/0/0")
+        eq("OA31 the fresh copy kept", tab.get_state().result.by_key.take["oxygentank|0"].full[1], fresh)
+        qm_find(sv.list.Content, "qm_xfer_row:oxygentank|0").FindChild("qm_xfer_more", true):OnClicked()
+        sv.transfer.OnClicked()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        ox_settle(W)
+        eq("OA31 the transfer moved the fresh copy", tostring(fresh.Submarine == W.main) .. "/"
+            .. tostring(old.Submarine == W.main), "true/false")
+        -- A failed read, then one that shows the same as the last good one: a new version.
+        local site = QuartermasterOutpost.site
+        local population = site.population
+        site.population = function() error("simulated finish failure", 0) end
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        ox_settle(W)
+        site.population = population
+        local failed = tab.get_state().version
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        ox_settle(W)
+        check("OA31 a read after a failed one: a new version", tab.get_state().version > failed,
+            tab.get_state().version .. " after " .. failed)
+        version = tab.get_state().version
+        W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+        ox_settle(W)
+        eq("OA31 the one after that shows the same: no new version", tab.get_state().version, version)
+        for _, w in ipairs(wrapped) do w[1][w[2]] = w[3] end
+    end)
+
+    run_test("OA31b a read that differs from the last in any one thing the list shows is a new version, and the line's "
+        .. "text follows; Locate gets a read's fresh finders with the version unchanged", function()
+        local W = ox_station()
+        ox_add(W, W.P.steel, W.outpost, { into = W.out_cab, })
+        ox_add(W, W.P.steel, W.main, { into = W.sub_cab, })
+        local _, sv = ox_open(W)
+        local tab = ox_tab()
+        local key = "steel|0"
+        local locate = Quartermaster.tablet.locate
+        local real, pointed = locate.set_devices, 0
+        locate.set_devices = function(...)
+            pointed = pointed + 1
+            return real(...)
+        end
+        local function read_again()
+            local version = tab.get_state().version
+            W.env.advance(W.env.now + tab.READ_INTERVAL + 1)
+            ox_settle(W)
+            ox_settle(W)
+            return tab.get_state().version - version
+        end
+        eq("OA31b the same: no new version", read_again(), 0)
+        check("OA31b the same: Locate pointed at the fresh finders", pointed > 0, tostring(pointed))
+        locate.set_devices = real
+        -- The last result made to differ in one thing: the next read (the real items, unchanged) is a change from it.
+        local function line(which)
+            for _, l in ipairs(tab.get_state().result.lines[which]) do
+                if l.key == key then return l end
+            end
+            error("no line " .. which)
+        end
+        local cases = {
+            { "a Take line's count", function() line("take").count = 7 end, },
+            { "a Take line's name", function() line("take").name = "x" end, },
+            { "a Take line's label", function() line("take").label = "x" end, },
+            { "a Take line's quality", function() line("take").has_quality = "x" end, },
+            { "a Take line's categories", function() line("take").categories = { [99] = true, } end, },
+            { "a Take line fewer", function() table.remove(tab.get_state().result.lines.take) end, },
+            { "the sub's count on the Take side", function() tab.get_state().result.other.take[key] = 7 end, },
+            { "a Send line's count", function() line("send").count = 7 end, },
+            { "the outpost's count on the Send side", function() tab.get_state().result.other.send[key] = 7 end, },
+            { "the items left out", function() tab.get_state().result.skipped = 3 end, },
+        }
+        for _, case in ipairs(cases) do
+            case[2]()
+            eq("OA31b " .. case[1] .. ": a new version", read_again(), 1)
+            eq("OA31b " .. case[1] .. ": then the same", read_again(), 0)
+        end
+        eq("OA31b one on each side", ox_line(sv, "take", key), "1/Sub: 1/0/")
+        ox_add(W, W.P.steel, W.main, { into = W.sub_cab, })
+        eq("OA31b one more on the sub: a new version", read_again(), 1)
+        eq("OA31b its text follows", ox_line(sv, "take", key), "1/Sub: 2/0/")
+    end)
+
+    run_test("OA32 the read's budget: READ_BUDGET for the first read and one after a transfer, READ_BUDGET_ROUTINE for "
+        .. "the rest; a read at once when the tab is shown, after a transfer and when a window opens", function()
+        local W = ox_station()
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        ox_add(W, W.P.steel, W.outpost, { into = W.out_cab, })
+        local tab = ox_tab()
+        eq("OA32 the budgets", tab.READ_BUDGET .. "/" .. tab.READ_BUDGET_ROUTINE .. "/" .. tab.READ_INTERVAL,
+            "0.003/0.0015/10")
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        Quartermaster.tablet.clock = slow_clock()
+        local function finish()
+            for _ = 1, 500 do
+                if not tab.get_state().reading then return end
+                qm_frame(W.env)
+            end
+        end
+        local function show()
+            qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+            qm_frame(W.env)
+        end
+        show()
+        eq("OA32 the first read: at once, READ_BUDGET", tab.get_state().read_budget, tab.READ_BUDGET)
+        finish()
+        W.env.advance(W.env.now + tab.READ_INTERVAL - 1)
+        qm_frame(W.env)
+        eq("OA32 none before READ_INTERVAL", tab.get_state().reading, false)
+        W.env.advance(W.env.now + 1)
+        qm_frame(W.env)
+        eq("OA32 a routine read: READ_BUDGET_ROUTINE", tab.get_state().read_budget, tab.READ_BUDGET_ROUTINE)
+        finish()
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        qm_frame(W.env)
+        show()
+        eq("OA32 shown again: at once, READ_BUDGET_ROUTINE", tab.get_state().read_budget, tab.READ_BUDGET_ROUTINE)
+        finish()
+        -- A transfer: the read after it at once, with READ_BUDGET.
+        local sv = view.outpost_transfer
+        for _ = 1, 100 do
+            if sv.walk == nil and sv.pass == nil then break end
+            qm_frame(W.env)
+        end
+        qm_find(sv.list.Content, "qm_xfer_row:oxygentank|0").FindChild("qm_xfer_more", true):OnClicked()
+        sv.transfer.OnClicked()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        for _ = 1, 60 do
+            qm_frame(W.env)
+            if tab.get_state().reading then break end
+        end
+        eq("OA32 after a transfer: READ_BUDGET", tostring(QuartermasterOutpost.move.running()) .. "/"
+            .. tostring(tab.get_state().read_budget), "false/" .. tab.READ_BUDGET)
+        finish()
+        -- The window closed and opened again: at once.
+        W.put_away(W.captain)
+        for _ = 1, 3 do qm_frame(W.env) end
+        W.captain._held = { W.tablet, }
+        qm_frame(W.env)
+        view = h.qm_tablet_view(W)
+        if view.tab ~= "outpost_transfer" then show() end
+        eq("OA32 a window opened: at once, READ_BUDGET_ROUTINE", tab.get_state().read_budget, tab.READ_BUDGET_ROUTINE)
+    end)
+
+    run_test("OA33 the walk's cadence: at once when a window opens, then every SCAN_INTERVAL with a terminal found on "
+        .. "both sides, SCAN_INTERVAL_MISSING otherwise; between walks the terminals found are checked every "
+        .. "CHECK_INTERVAL, one detached, removed or off its side starting a walk at once; a check that raises is "
+        .. "logged once and starts a walk; a frame with nothing due walks and checks nothing", function()
+        local W = ox_world()
+        local site = QuartermasterOutpost.site
+        local tab = ox_tab()
+        local function frame()
+            tab.state(W.env.now)
+            site.place.state(W.env.now)
+        end
+        local checks = 0
+        for _, sub in ipairs({ W.main, W.outpost, }) do
+            local real = sub.IsEntityFoundOnThisSub
+            sub.IsEntityFoundOnThisSub = function(...)
+                checks = checks + 1
+                if W.check_raises then error("simulated check failure", 0) end
+                return real(...)
+            end
+        end
+        local function walks() return W.outpost_scans + W.sub_scans end
+        local function both() return site.found().outpost == true and site.found().sub == true end
+        eq("OA33 the intervals", site.SCAN_INTERVAL .. "/" .. site.SCAN_INTERVAL_MISSING .. "/" .. site.CHECK_INTERVAL,
+            "10/3/1")
+        site.clock = function() return 0 end -- a whole walk fits in one frame, however busy the machine
+        -- Only the outpost's terminal: a walk at once, then every SCAN_INTERVAL_MISSING.
+        local t_out = ox_terminal(W, W.outpost)
+        site.window_opened()
+        local n = walks()
+        frame()
+        eq("OA33 a window opens: a walk at once", walks(), n + 2)
+        eq("OA33 the outpost's terminal found", tostring(site.found().outpost) .. "/" .. tostring(site.found().sub),
+            "true/false")
+        n = walks()
+        W.env.advance(W.env.now + site.SCAN_INTERVAL_MISSING - 0.5)
+        frame()
+        eq("OA33 one side missing: none before SCAN_INTERVAL_MISSING", walks(), n)
+        W.env.advance(W.env.now + 0.5)
+        frame()
+        eq("OA33 one side missing: a walk at SCAN_INTERVAL_MISSING", walks(), n + 2)
+        -- Both found: frames with nothing due do nothing; a check every CHECK_INTERVAL; a walk every SCAN_INTERVAL.
+        local t_sub = ox_terminal(W, W.main)
+        W.env.advance(W.env.now + site.SCAN_INTERVAL_MISSING)
+        frame()
+        eq("OA33 both found", both(), true)
+        n, checks = walks(), 0
+        for _ = 1, 30 do frame() end
+        eq("OA33 frames with nothing due: nothing walked or checked", walks() .. "/" .. checks, n .. "/0")
+        W.env.advance(W.env.now + site.CHECK_INTERVAL)
+        frame()
+        eq("OA33 a check: each terminal once, nothing walked", walks() .. "/" .. checks, n .. "/2")
+        for _ = 1, 10 do frame() end
+        eq("OA33 one check a CHECK_INTERVAL", checks, 2)
+        for _ = 1, site.SCAN_INTERVAL - 2 do
+            W.env.advance(W.env.now + 1)
+            frame()
+        end
+        eq("OA33 both found: none before SCAN_INTERVAL", walks(), n)
+        W.env.advance(W.env.now + 1)
+        frame()
+        eq("OA33 both found: a walk at SCAN_INTERVAL", walks(), n + 2)
+        -- A terminal found that is gone: a walk at the next check, which finds it gone.
+        local other = { _clr_type = "Barotrauma.Submarine", ID = 901, TeamID = "Team1", Info = { Type = "Player", }, }
+        local cases = {
+            { "detached", function() for comp in t_sub.Components do comp.Attached = false end end,
+                function() for comp in t_sub.Components do comp.Attached = true end end, },
+            { "removed", function() t_out.Removed = true end, function() t_out.Removed = false end, },
+            { "off its side", function()
+                remove_from(W.sub_items, t_sub)
+                t_sub.Submarine = other
+            end, function() relocate(W, t_sub, W.main) end, },
+        }
+        for _, case in ipairs(cases) do
+            case[2]()
+            n = walks()
+            W.env.advance(W.env.now + site.CHECK_INTERVAL)
+            frame()
+            eq("OA33 " .. case[1] .. ": a walk at the next check", walks(), n + 2)
+            eq("OA33 " .. case[1] .. ": found gone", both(), false)
+            case[3]()
+            W.env.advance(W.env.now + site.SCAN_INTERVAL_MISSING)
+            frame()
+            eq("OA33 " .. case[1] .. ": back, found again", both(), true)
+        end
+        -- A check that raises: logged once, and a walk.
+        W.check_raises = true
+        n = walks()
+        W.env.advance(W.env.now + site.CHECK_INTERVAL)
+        frame()
+        eq("OA33 a check that raises: a walk", walks(), n + 2)
+        W.env.advance(W.env.now + site.CHECK_INTERVAL)
+        frame()
+        W.check_raises = false
+        site.clock = os.clock
+        eq("OA33 logged once", #logs_with(W.env, "Outpost.terminal check: simulated check failure"), 1)
+        eq("OA33 the findings kept", both(), true)
+    end)
+
+    run_test("OA34 the timing line: when no window is open any more after one showed an add-on tab, its worst frame of "
+        .. "add-on work and that frame's longest step, once, at SLOW_FRAME or more only; never for a window that showed "
+        .. "no add-on tab", function()
+        local W = ox_station()
+        ox_add(W, W.P.oxygentank, W.outpost, { into = W.out_cab, })
+        local T = Quartermaster.tablet
+        -- The window's clock stands still but for 18 ms at the read's first pass, and 20 ms at the outpost's walk.
+        local t = 0
+        T.clock = function() return t end
+        local slow_pass, slow_walk = nil, nil
+        local new_pass = T.manifest.new_pass
+        T.manifest.new_pass = function(...)
+            if slow_pass ~= nil then t, slow_pass = t + slow_pass, nil end
+            return new_pass(...)
+        end
+        local get_items = W.outpost.GetItems
+        W.outpost.GetItems = function(...)
+            if slow_walk ~= nil then t = t + slow_walk end
+            return get_items(...)
+        end
+        local function said() return logs_with(W.env, "outpost tabs: worst frame") end
+        local function close()
+            W.put_away(W.captain)
+            for _ = 1, 3 do qm_frame(W.env) end
+        end
+        local function reopen()
+            W.captain._held = { W.tablet, }
+            ox_settle(W)
+            return h.qm_tablet_view(W)
+        end
+        eq("OA34 SLOW_FRAME", QuartermasterOutpost.site.SLOW_FRAME, 0.008)
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        slow_pass = 0.018
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        ox_settle(W)
+        eq("OA34 the slow pass ran", slow_pass, nil)
+        eq("OA34 nothing said while open", #said(), 0)
+        close()
+        eq("OA34 closed: the line", said()[1] ~= nil and said()[1]:match("outpost tabs: .*$") or nil,
+            "outpost tabs: worst frame 18.0 ms (transfer read)")
+        for _ = 1, 5 do qm_frame(W.env) end
+        eq("OA34 said once", #said(), 1)
+        -- Opened again, nothing slow: no line.
+        view = reopen()
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        ox_settle(W)
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        ox_settle(W)
+        close()
+        eq("OA34 under SLOW_FRAME: no line", #said(), 1)
+        -- A window on the Manifest only, its walk slow: no line.
+        slow_walk = 0.02
+        view = reopen()
+        slow_walk = nil
+        eq("OA34 the window on the Manifest", view.tab, "manifest")
+        close()
+        eq("OA34 no add-on tab shown: no line", #said(), 1)
+        T.manifest.new_pass = new_pass
+        -- The list's layout slow (20 ms, once): its own step, "transfer layout".
+        view = reopen()
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        ox_settle(W)
+        local slow_layout = nil
+        local ui = T.ui
+        local apply, append = ui.apply_layout, ui.append_layout
+        local function slow() if slow_layout ~= nil then t, slow_layout = t + slow_layout, nil end end
+        ui.apply_layout = function(...) slow() return apply(...) end
+        ui.append_layout = function(...) slow() return append(...) end
+        slow_layout = 0.02
+        qm_find(view.root, "qm_xfer_side:send").OnClicked()
+        for _ = 1, 5 do qm_frame(W.env) end
+        eq("OA34 the slow layout ran", slow_layout, nil)
+        close()
+        ui.apply_layout, ui.append_layout = apply, append
+        eq("OA34 the layout: its own step", said()[2] ~= nil and said()[2]:match("outpost tabs: .*$") or nil,
+            "outpost tabs: worst frame 20.0 ms (transfer layout)")
+    end)
+
+    run_test("OA35 the list shown as its lines come while it shows none or another side's: the reading text and the old "
+        .. "side's lines go at once, a shown line can be clicked and is kept written while the rest is built, the end "
+        .. "clears nothing again and leaves the list as one layout would; a side already built shows in one frame",
+        function()
+        local W = ox_station()
+        local cab = ox_cab(W, W.outpost, { name = "bigcab", slots = 40, })
+        local sub_cab = ox_cab(W, W.main, { name = "bigsubcab", slots = 40, hull = W.hold, })
+        for i = 1, 30 do
+            local p = ox_type(W, "thing" .. i, string.format("Thing %02d", i), QM_CAT.Equipment)
+            ox_add(W, p, W.outpost, { into = cab, })
+            ox_add(W, p, W.main, { into = sub_cab, })
+        end
+        -- A record that raises: the partial note on top.
+        ox_type(W, "oddity", "Oddity", QM_CAT.Equipment)
+        local odd = ox_add(W, W.P.oddity, W.outpost, { into = cab, })
+        rawset(odd, "Tags", nil)
+        local mt = getmetatable(odd)
+        local base_index = mt.__index
+        mt.__index = function(tbl, key)
+            if key == "Tags" then error("simulated Tags failure", 0) end
+            return base_index(tbl, key)
+        end
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        local tab = ox_tab()
+        Quartermaster.tablet.clock = slow_clock()
+        qm_find(view.root, "qm_tab:outpost_transfer").OnClicked()
+        qm_frame(W.env)
+        local sv = view.outpost_transfer
+        local content = sv.list.Content
+        local function listed()
+            local out = {}
+            for _, c in ipairs(content._children) do out[#out + 1] = tostring(c.UserData) end
+            return out
+        end
+        local function one_shot(which)
+            local out = { "qm_partial", }
+            for _, line in ipairs(tab.get_state().result.lines[which]) do out[#out + 1] = "qm_xfer_row:" .. line.key end
+            return table.concat(out, ",")
+        end
+        local function on_list(entry)
+            for _, c in ipairs(content._children) do
+                if c == entry.layout then return true end
+            end
+            return false
+        end
+        -- The first list: the reading text until the read ends, then the lines as they come.
+        eq("OA35 reading", table.concat(listed(), ","), "qm_xfer_reading")
+        local clears = content.clear_calls or 0
+        for _ = 1, 2000 do
+            if tab.get_state().result ~= nil then break end
+            qm_frame(W.env)
+        end
+        local frames = 0
+        while sv.walk ~= nil and frames < 3 do
+            qm_frame(W.env)
+            frames = frames + 1
+        end
+        local shown = listed()
+        check("OA35 the first lines shown before the walk ends", sv.walk ~= nil and #shown >= 2
+            and shown[1] == "qm_partial" and shown[2]:find("^qm_xfer_row:") ~= nil, table.concat(shown, ","))
+        -- A shown line clicked while the rest is built: its quantity the next frame; Clear writes it back.
+        local first = sv.entries["take\1thing1|0"]
+        first.picker.more:OnClicked()
+        qm_frame(W.env)
+        eq("OA35 clicked during the walk", tostring(sv.walk ~= nil) .. "/" .. first.qty_text, "true/1")
+        sv.clear.OnClicked()
+        for _ = 1, 10 do
+            qm_frame(W.env)
+            if first.qty_text == "0" then break end
+        end
+        eq("OA35 cleared during the walk", tostring(sv.walk ~= nil) .. "/" .. first.qty_text, "true/0")
+        for _ = 1, 100 do
+            if sv.walk == nil then break end
+            qm_frame(W.env)
+        end
+        eq("OA35 the end: no second clear", (content.clear_calls or 0) - clears, 1)
+        eq("OA35 the list as one layout makes it", table.concat(listed(), ","), one_shot("take"))
+        -- The other side: no line of this one from the next frame on, its lines as they come.
+        qm_find(view.root, "qm_xfer_side:send").OnClicked()
+        qm_frame(W.env)
+        local old = 0
+        for key, entry in pairs(sv.entries) do
+            if key:find("^take\1") and on_list(entry) then old = old + 1 end
+        end
+        eq("OA35 the other side: the old side's lines gone at once", old, 0)
+        check("OA35 the other side: still walking, lines shown", sv.walk ~= nil and #listed() >= 2, tostring(#listed()))
+        for _ = 1, 100 do
+            if sv.walk == nil then break end
+            qm_frame(W.env)
+        end
+        eq("OA35 the other side's list", table.concat(listed(), ","), one_shot("send"))
+        -- Back to a side already built: in one frame.
+        qm_find(view.root, "qm_xfer_side:take").OnClicked()
+        qm_frame(W.env)
+        eq("OA35 back: one frame", tostring(sv.walk == nil) .. " " .. table.concat(listed(), ","), "true " .. one_shot("take"))
+    end)
+
+    run_test("OA36 the outpost place's finder(): the first terminal the walk found attached at the outpost and still "
+        .. "attached and not removed, checked without a walk; detached, removed or away: nil", function()
+        local W = ox_world()
+        local site = QuartermasterOutpost.site
+        local function settle_scan()
+            for _ = 1, 5 do
+                W.env.advance(W.env.now + 1.1)
+                site.place.state(W.env.now)
+            end
+        end
+        settle_scan()
+        eq("OA36 no terminal: nil", site.place.finder(), nil)
+        ox_terminal(W, W.outpost, { detached = true, })
+        local t1 = ox_terminal(W, W.outpost)
+        local t2 = ox_terminal(W, W.outpost)
+        ox_terminal(W, W.main)
+        settle_scan()
+        eq("OA36 the first attached at the outpost", site.place.finder(), t1)
+        local scans = W.outpost_scans
+        for comp in t1.Components do
+            comp.Attached = false
+        end
+        eq("OA36 the first detached since: the next one, at once", site.place.finder(), t2)
+        eq("OA36 no walk for it", W.outpost_scans, scans)
+        t2.Removed = true
+        eq("OA36 that one removed: nil", site.place.finder(), nil)
+        for comp in t1.Components do
+            comp.Attached = true
+        end
+        t2.Removed = false
+        W.docked = false
+        site.place.state(W.env.now + 0.1)
+        eq("OA36 away from the outpost: nil", site.place.finder(), nil)
+    end)
+
+    run_test("OA37 end to end: F5 aboard the sub with the outpost listed, the Item Finder tab shows the outpost terminal's "
+        .. "finder and Locate on an outpost row searches it; back on the submarine the tab has the tablet's again", function()
+        local W = ox_world()
+        local tablet = Quartermaster.tablet
+        -- Each terminal with its MiniMap, as the add-on's XML has it (a prefab's components are read once).
+        local function with_minimap(t, items)
+            local m = W.env.new_minimap({ hud = true, framed = true, items = items, })
+            m.DrawHudWhenEquipped = false
+            m.Item = t
+            t._components[#t._components + 1] = m
+            return m
+        end
+        local t_out = ox_terminal(W, W.outpost)
+        local mm = with_minimap(t_out, function() return W.outpost_items end)
+        local t_sub = ox_terminal(W, W.main)
+        with_minimap(t_sub, function() return W.sub_items end)
+        local tablet_mm = h.qm_finder_tablet(W.env, W, W.tablet)
+        ox_add(W, ox_type(W, "wrench", "Wrench", QM_CAT.Equipment), W.outpost)
+        W.captain.Submarine = W.main
+        for _, it in ipairs({ W.captain, W.tablet, t_out, t_sub, }) do it.WorldPosition = { X = 0, Y = 0, } end
+        W.put_away(W.captain)
+        ox_settle(W)
+        h.qm_press(W.env)
+        ox_settle(W)
+        local hv, open = tablet.get_hotkey_view()
+        eq("OA37 the hotkey's window", open, true)
+        eq("OA37 the submarine listed: the tablet's finder", hv.finder ~= nil and hv.finder.comp == tablet_mm, true)
+        qm_find(hv.root, "qm_place:outpost").OnClicked()
+        ox_settle(W)
+        eq("OA37 the outpost listed", tablet.place(), "outpost")
+        check("OA37 the terminal's finder", hv.finder ~= nil and hv.finder.comp == mm and hv.finder_state == "ok")
+        local row = qm_find(hv.list.Content, "qm_row:wrench")
+        local button = row ~= nil and row.FindChild("qm_locate", true) or nil
+        check("OA37 an outpost row's Locate ready", button ~= nil and button.Enabled == true,
+            table.concat(h.qm_tablet_logs(W.env), " | "))
+        GUI.MouseOn = button
+        row.OnClicked()
+        button.OnClicked()
+        GUI.MouseOn = nil
+        qm_frame(W.env)
+        eq("OA37 searched on the terminal", #mm.searches .. "/" .. #tablet_mm.searches, "1/0")
+        eq("OA37 the Item Finder tab", hv.tab, tablet.TAB_FINDER)
+        eq("OA37 its frame shown", tostring(mm.GuiFrame.Visible) .. "/" .. tostring(tablet_mm.GuiFrame.Visible), "true/false")
+        hv.tab_buttons.manifest.OnClicked()
+        qm_find(hv.root, "qm_place:sub").OnClicked()
+        ox_settle(W)
+        check("OA37 back on the submarine: the tablet's finder", hv.finder ~= nil and hv.finder.comp == tablet_mm)
+        eq("OA37 the terminal's frame hidden", mm.GuiFrame.Visible, false)
+        eq("OA37 nothing logged", table.concat(h.qm_tablet_logs(W.env), " | "), "")
+    end)
+
+    -- =============================================================================================================
+    -- The Manager tab (manager.lua, manager_tab.lua)
+    -- =============================================================================================================
+
+    -- The world: ox_world at the crew's own outpost with a terminal attached there, in a campaign at W.location, and
+    -- Home & Harbor's side as the game has it: the event outpostmanagerconversation built from XML (MG_EVENT_XML, a
+    -- cut of DLC Content/Events/OutpostManagerConversation.xml with the same nesting; the real file in MG1) into
+    -- userdata-like stubs (reading a member an object lacks raises; succeeded only once made accessible on the object's
+    -- own type; CollectOutpostMoneyAction's protected BuildMessageAndApply only once made accessible, as probed on the
+    -- installed MoonSharp), BinaryOptionAction's Update (its answer on the first call, its Success or Failure group
+    -- after; Reset(false) clears the group below), the outpost's data and resources, and the engine statics the keys
+    -- read. W.hit[name] makes PlayerInput.KeyHit(Keys[name]) true.
+    local MG_EVENT_XML = [[
+<?xml version="1.0" encoding="utf-8"?>
+<Randomevents><EventPrefabs>
+<ScriptedEvent identifier="outpostmanagerconversation">
+  <Icon texture="Content/UI/MissionIcons.png" sourcerect="512,256,256,256" color="126,242,255"/>
+  <WaitAction time="5" />
+  <Label name="beginning"/>
+  <ClearTagAction tag="triggerer_player" />
+  <ConversationAction speakertag="outpostmanager" text="outpostmanagermenu.greeting">
+    <Option text="outpostmanagermenu.collectmoney" forcesay="true" endconversation="true">
+      <CollectOutpostMoneyAction speakertag="outpostmanager" targettag="triggerer_player" />
+    </Option>
+    <Option text="outpostmanagermenu.outpostmanagementinterface" forcesay="true" endconversation="true">
+      <OpenOutpostManagementUIAction targettag="triggerer_player" />
+    </Option>
+    <Option text="outpostmanagermenu.catalogs" forcesay="true" endconversation="false">
+      <CheckTechnologyAction TechnologyIdentifier="dwellerfacilities">
+        <Success>
+          <ConversationAction text="outpostmanagermenu.catalogs.decorationunlocked">
+            <Option text="outpostmanagermenu.devicecatalog" forcesay="true" endconversation="true">
+              <SpawnAction itemidentifier="devicecatalog" targetinventory="triggerer_player" />
+            </Option>
+            <Option text="outpostmanagermenu.decorationcatalog" forcesay="true" endconversation="true">
+              <SpawnAction itemidentifier="decorationcatalog" targetinventory="triggerer_player" />
+            </Option>
+          </ConversationAction>
+        </Success>
+        <Failure>
+          <ConversationAction text="outpostmanagermenu.catalogs.onlydevice">
+            <Option text="outpostmanagermenu.devicecatalog" forcesay="true" endconversation="true">
+              <SpawnAction itemidentifier="devicecatalog" targetinventory="triggerer_player" />
+            </Option>
+          </ConversationAction>
+        </Failure>
+      </CheckTechnologyAction>
+    </Option>
+    <Option forcesay="true" text="outpostmanagermenu.trade">
+      <ConversationAction forcesay="true" text="outpostmanagermenu.trade.prompt">
+        <Option forcesay="true" text="outpostmanagermenu.trade.buy">
+          <ConversationAction forcesay="true" text="outpostmanagermenu.trade.buyprompt">
+            <Option forcesay="true" text="outpostmanagermenu.trade.buyfood">
+              <CheckResourceAction resource="wealth" condition="gte 4">
+                <Success>
+                  <TryTriggerResourceMissionAction Direction="ToCurrentLocation" MissionTag="[faction]playerimportfood">
+                    <Conditional resource="currentpopulation" condition="gte 6"/>
+                    <Success>
+                      <ConversationAction forcesay="true" text="outpostmanagermenu.trade.importaccepted"/>
+                    </Success>
+                    <Failure>
+                      <ConversationAction forcesay="true" text="outpostmanagermenu.trade.noseller"/>
+                    </Failure>
+                  </TryTriggerResourceMissionAction>
+                </Success>
+                <Failure>
+                  <ConversationAction forcesay="true" text="outpostmanagermenu.trade.notenoughwealth"/>
+                </Failure>
+              </CheckResourceAction>
+            </Option>
+          </ConversationAction>
+        </Option>
+      </ConversationAction>
+    </Option>
+    <Option text="outpostmanagermenu.expedition" forcesay="true">
+      <CheckResourceAction resource="wealth" condition="gte 15">
+        <Success>
+          <UnlockMissionToUnvisitedLocationAction MissionTag="playeroutpostexpedition" MinDistance="2" MaxDistance="4">
+            <Success>
+              <ModifyResourceAction Resource="wealth" Operation="Subtract" Value="15" TargetLocation="CurrentLocation"/>
+              <ConversationAction forcesay="true" text="outpostmanagermenu.expedition.accepted"/>
+            </Success>
+            <Failure>
+              <ConversationAction forcesay="true" text="outpostmanagermenu.expedition.nodestination"/>
+            </Failure>
+          </UnlockMissionToUnvisitedLocationAction>
+        </Success>
+        <Failure>
+          <ConversationAction forcesay="true" text="outpostmanagermenu.expedition.notenoughwealth"/>
+        </Failure>
+      </CheckResourceAction>
+    </Option>
+    <Option text="outpostmanagermenu.goodbye" forcesay="true" endconversation="true" />
+  </ConversationAction>
+  <GoTo name="beginning" />
+</ScriptedEvent>
+</EventPrefabs></Randomevents>
+]]
+    local MG_DLC_XML = "D:/Steam Library/steamapps/common/Barotrauma/DLC/Home & Harbor/Content/Events/"
+        .. "OutpostManagerConversation.xml"
+    local MG_HH = { CheckResourceAction = true, UnlockMissionToUnvisitedLocationAction = true,
+        ModifyResourceAction = true, CollectOutpostMoneyAction = true, OpenOutpostManagementUIAction = true,
+        CheckTechnologyAction = true, TryTriggerResourceMissionAction = true, }
+    local MG_COLLECT = "HomeAndHarbor.CollectOutpostMoneyAction"
+    local MG_EVENT_TYPES = { ["Barotrauma.EventSet"] = true, ["Barotrauma.EventPrefab"] = true, ["Barotrauma.Event"] = true,
+        ["Barotrauma.ScriptedEvent"] = true, ["Barotrauma.EventManager"] = true, ["Barotrauma.EventAction"] = true,
+        ["Barotrauma.EventAction+SubactionGroup"] = true, ["Barotrauma.ConversationAction"] = true,
+        ["Barotrauma.ConversationAction+OptionActionGroup"] = true, ["Barotrauma.BinaryOptionAction"] = true,
+        ["Barotrauma.SpawnAction"] = true, }
+
+    -- A small XML reader (elements and double-quoted attributes, names lower case; comments and declarations dropped).
+    local function mg_parse_xml(s)
+        s = s:gsub("^\239\187\191", ""):gsub("<!%-%-.-%-%->", ""):gsub("<%?.-%?>", "")
+        local root = { name = "#root", attrs = {}, children = {}, }
+        local stack = { root, }
+        for close, name, attrs, self_close in s:gmatch("<(/?)([%w_:%.]+)(.-)(/?)>") do
+            if close == "/" then
+                local top = table.remove(stack)
+                assert(top.name == name, "XML: </" .. name .. "> closes <" .. top.name .. ">")
+            else
+                local el = { name = name, attrs = {}, children = {}, }
+                for k, v in attrs:gmatch('([%w_:]+)%s*=%s*"(.-)"') do el.attrs[k:lower()] = v end
+                local parent = stack[#stack]
+                parent.children[#parent.children + 1] = el
+                if self_close ~= "/" then stack[#stack + 1] = el end
+            end
+        end
+        assert(#stack == 1, "XML: unclosed elements")
+        return root
+    end
+
+    local function mg_find(el, name)
+        if el.name == name then return el end
+        for _, c in ipairs(el.children) do
+            local hit = mg_find(c, name)
+            if hit ~= nil then return hit end
+        end
+        return nil
+    end
+
+    local function mg_identifier(value)
+        return { _clr_type = "Barotrauma.Identifier", Value = value, }
+    end
+
+    -- A userdata-like object (see the world's comment).
+    local function mg_userdata(W, obj)
+        return setmetatable(obj, {
+            __index = function(t, key)
+                local class = rawget(t, "_clr_type")
+                if key == "succeeded" then
+                    if not W.exposed[class] then error("Cannot access field succeeded", 0) end
+                    return rawget(t, "_s")
+                end
+                if key == "BuildMessageAndApply" and class == MG_COLLECT and W.method_exposed then
+                    return rawget(t, "_build")
+                end
+                error("Cannot access field " .. tostring(key), 0)
+            end,
+        })
+    end
+
+    -- The answer a stub action gives on its first Update (W.answers[short class]: true, false, "none" (no answer) or
+    -- "raise").
+    local function mg_answer(W, short, default)
+        local a = W.answers[short]
+        if a == nil then a = default end
+        if a == "raise" then error("simulated " .. short .. " failure", 0) end
+        if a == "none" then return nil end
+        return a
+    end
+
+    local mg_convert_list
+
+    -- One action element as the game's object, with its behaviour.
+    local function mg_convert(W, el)
+        local short = el.name
+        local class = (MG_HH[short] and "HomeAndHarbor." or "Barotrauma.") .. short
+        local obj = { _clr_type = class, }
+        local success, failure = nil, nil
+        for _, c in ipairs(el.children) do
+            if c.name == "Success" then success = c end
+            if c.name == "Failure" then failure = c end
+        end
+        local a = el.attrs
+        if short == "ConversationAction" then
+            obj.Options = {}
+            for _, c in ipairs(el.children) do
+                if c.name == "Option" then
+                    obj.Options[#obj.Options + 1] = { _clr_type = "Barotrauma.ConversationAction+OptionActionGroup",
+                        Text = c.attrs.text, Actions = mg_convert_list(W, c.children), }
+                end
+            end
+        end
+        if a.resource ~= nil then obj.Resource = mg_identifier(a.resource) end
+        if a.condition ~= nil then obj.Condition = a.condition end
+        if a.itemidentifier ~= nil then obj.ItemIdentifier = mg_identifier(a.itemidentifier) end
+        if a.targetinventory ~= nil then obj.TargetInventory = mg_identifier(a.targetinventory) end
+        if a.technologyidentifier ~= nil then obj.TechnologyIdentifier = mg_identifier(a.technologyidentifier) end
+        if a.value ~= nil then obj.Value = tonumber(a.value) end
+        if a.operation ~= nil then
+            -- ModifyResourceAction+OperationType, a nested enum: userdata whose tostring is its name (probed).
+            obj.Operation = setmetatable({}, { __tostring = function() return a.operation end, })
+        end
+        if success ~= nil or failure ~= nil then
+            obj._clr_bases = { ["Barotrauma.BinaryOptionAction"] = true, }
+            obj.Success = { Actions = mg_convert_list(W, success ~= nil and success.children or {}), }
+            obj.Failure = { Actions = mg_convert_list(W, failure ~= nil and failure.children or {}), }
+        end
+        if short == "UnlockMissionToUnvisitedLocationAction" then obj.CreateUnlockNotification = true end
+        obj = mg_userdata(W, obj)
+        local function call(what)
+            W.calls[#W.calls + 1] = what
+        end
+        obj.Reset = function(flag)
+            call("reset:" .. short .. ":" .. tostring(flag))
+            obj._reset_quiet()
+        end
+        -- BinaryOptionAction.Reset resets its whole group, however deep; an action that finished runs again only then.
+        obj._reset_quiet = function()
+            rawset(obj, "_s", nil)
+            rawset(obj, "_finished", nil)
+            for _, group in ipairs({ rawget(obj, "Success"), rawget(obj, "Failure"), }) do
+                for _, sub in ipairs(group.Actions) do
+                    if type(sub) == "table" and rawget(sub, "_reset_quiet") ~= nil then sub._reset_quiet() end
+                end
+            end
+        end
+        if success ~= nil or failure ~= nil then
+            obj.Update = function(dt)
+                if rawget(obj, "_s") ~= nil then
+                    call("group:" .. short)
+                    local group = rawget(obj, "_s") and obj.Success or obj.Failure
+                    for _, sub in ipairs(group.Actions) do sub.Update(dt) end
+                    return
+                end
+                call("update:" .. short)
+                local answer
+                if short == "CheckResourceAction" then
+                    answer = mg_answer(W, short, (W.amounts[a.resource] or 0) >= (tonumber(a.condition:match("%d+")) or 0))
+                elseif short == "UnlockMissionToUnvisitedLocationAction" then
+                    answer = mg_answer(W, short, true)
+                    if answer == true then W.expeditions = W.expeditions + 1 end
+                elseif short == "CheckTechnologyAction" then
+                    answer = mg_answer(W, short, W.researched)
+                else
+                    answer = mg_answer(W, short, true)
+                end
+                rawset(obj, "_s", answer)
+            end
+        elseif short == "ModifyResourceAction" then
+            obj.Update = function(_dt)
+                call("update:" .. short)
+                local how = W.answers.ModifyResourceAction
+                if how == "raise" then error("simulated charge failure", 0) end
+                if how == "noop" or rawget(obj, "_finished") then return end
+                rawset(obj, "_finished", true)
+                local sign = tostring(rawget(obj, "Operation")) == "Subtract" and -1 or 1
+                W.amounts[a.resource] = (W.amounts[a.resource] or 0) + sign * (tonumber(a.value) or 0)
+            end
+        elseif short == "CollectOutpostMoneyAction" then
+            obj.Update = function(_dt)
+                call("update:" .. short)
+                W.dialogs = W.dialogs + 1
+            end
+            -- BuildMessageAndApply(PersistentOutpostData, Location): the outpost's balance (W.collect_moves of it, all
+            -- when nil) to the crew's account.
+            rawset(obj, "_build", function(data, location)
+                call("build:" .. short)
+                assert(data == W.data, "BuildMessageAndApply: the outpost data")
+                assert(location == W.location, "BuildMessageAndApply: the location")
+                if W.answers.collect == "raise" then error("simulated collection failure", 0) end
+                local moved = W.collect_moves or W.balance
+                if W.answers.collect == "unread" then W.balance = nil return end
+                W.balance = W.balance - moved
+                W.crew_money = W.crew_money + moved
+            end)
+        elseif short == "OpenOutpostManagementUIAction" then
+            obj.Update = function(_dt)
+                call("update:" .. short)
+                if W.answers.manage == "raise" then error("simulated management failure", 0) end
+                W.managed = W.managed + 1
+                W.window_closed_at_manage = W.view_closed()
+            end
+        elseif short == "SpawnAction" then
+            obj.Update = function(_dt)
+                call("update:" .. short)
+                if W.answers.spawn == "raise" then error("simulated spawn failure", 0) end
+                local who = W.targets[a.targetinventory]
+                if who ~= nil then W.spawned[#W.spawned + 1] = a.itemidentifier .. ">" .. tostring(who.Name) end
+            end
+        elseif short == "ConversationAction" then
+            obj.Update = function(_dt)
+                call("update:" .. short)
+                W.conversations = W.conversations + 1
+            end
+        else
+            obj.Update = function(_dt) call("update:" .. short) end
+        end
+        return obj
+    end
+
+    mg_convert_list = function(W, children)
+        local out = {}
+        for _, c in ipairs(children) do
+            if c.name ~= "Option" and c.name ~= "Success" and c.name ~= "Failure" then out[#out + 1] = mg_convert(W, c) end
+        end
+        return out
+    end
+
+    -- The event instance from xml (its ScriptedEvent's children), with AddTarget and RemoveTarget (Identifier, Entity: a
+    -- nil one raises, as probed).
+    local function mg_event(W, xml)
+        local root = mg_parse_xml(xml)
+        local se = assert(mg_find(root, "ScriptedEvent"), "no ScriptedEvent")
+        local event = mg_userdata(W, { _clr_type = "Barotrauma.ScriptedEvent", Actions = mg_convert_list(W, se.children), })
+        event.AddTarget = function(tag, entity)
+            if tag == nil or entity == nil then error("ArgumentException: Value cannot be null.", 0) end
+            assert(tag._clr_type == "Barotrauma.Identifier", "AddTarget: an Identifier")
+            W.calls[#W.calls + 1] = "addtarget:" .. tag.Value
+            W.targets[tag.Value] = entity
+        end
+        event.RemoveTarget = function(tag, entity)
+            if tag == nil or entity == nil then error("ArgumentException: Value cannot be null.", 0) end
+            W.calls[#W.calls + 1] = "removetarget:" .. tag.Value
+            if W.targets[tag.Value] == entity then W.targets[tag.Value] = nil end
+        end
+        return event
+    end
+
+    -- opts: mp, xml (the event's XML; MG_EVENT_XML when nil), edit (a function of the XML), no_terminal,
+    -- load = false (the add-on not loaded yet).
+    local function mg_world(opts)
+        opts = opts or {}
+        local W = ox_world({ mp = opts.mp, order = "none", })
+        local env = W.env
+        if not opts.no_terminal then ox_terminal(W, W.outpost) end
+        W.addon_settings.OutpostTrade = { _kind = "bool", Value = true, }
+        W.addon_settings.OutpostManager = { _kind = "bool", Value = true, }
+        W.location = { _clr_type = "Barotrauma.Location", Name = "Home", }
+        Game.GameSession.Campaign.Map = { CurrentLocation = W.location, }
+        Game.GameSession.EventManager = { RandomSeed = 1234, }
+        Character.Controlled = W.captain
+        W.calls, W.exposed, W.registered, W.missing_types, W.answers, W.targets = {}, {}, {}, {}, {}, {}
+        W.spawned, W.dialogs, W.conversations, W.expeditions, W.managed, W.instances = {}, 0, 0, 0, 0, 0
+        W.syncs, W.prefab_asks, W.method_exposed, W.researched = 0, 0, false, true
+        W.balance, W.crew_money, W.population, W.owned = 1240, 0, 14, true
+        W.amounts = { wealth = 62, food = 48, goods_military = 22, goods_essentials = 31, goods_mining = 17, secret = 5,
+            currentpopulation = 14, }
+        W.names = { wealth = "Wealth", food = "Food", goods_military = "Military Supplies", goods_essentials = "Essentials",
+            goods_mining = "Ores and Minerals", secret = "Secret",
+            currentpopulation = "Population", }
+        W.order = { "wealth", "food", "goods_military", "goods_essentials", "goods_mining", "currentpopulation", "secret", }
+        W.hidden = { secret = true, }
+        W.tech_names = { dwellerfacilities = "Dweller Facilities", }
+        W.ui_instance = nil
+        W.hit = {}
+        W.view_closed = function()
+            local view = h.qm_tablet_view(W)
+            return view == nil or view.closed == true
+        end
+        local xml = opts.xml or MG_EVENT_XML
+        if opts.edit ~= nil then xml = opts.edit(xml) end
+        W.event = mg_event(W, xml)
+        -- The types: each Home & Harbor type and the event's (W.missing_types: those not found).
+        local real_register, real_field, real_method = LuaUserData.RegisterType, LuaUserData.MakeFieldAccessible,
+            LuaUserData.MakeMethodAccessible
+        LuaUserData.RegisterType = function(name)
+            if MG_EVENT_TYPES[name] or (type(name) == "string" and name:find("^HomeAndHarbor%.")) then
+                W.registered[name] = (W.registered[name] or 0) + 1
+                if W.missing_types[name] then error("unknown type " .. name, 0) end
+                return { _type_name = name, _mg = true, }
+            end
+            return real_register(name)
+        end
+        LuaUserData.MakeFieldAccessible = function(desc, field)
+            if desc._mg then
+                if field ~= "succeeded" then error("field not found: " .. desc._type_name .. "." .. field, 0) end
+                W.exposed[desc._type_name] = true
+                return
+            end
+            return real_field(desc, field)
+        end
+        LuaUserData.MakeMethodAccessible = function(desc, method, params)
+            if desc._mg then
+                if W.no_method or desc._type_name ~= MG_COLLECT or method ~= "BuildMessageAndApply" then
+                    error("method not found: " .. desc._type_name .. "." .. tostring(method), 0)
+                end
+                W.method_exposed = true
+                return
+            end
+            return real_method(desc, method, params)
+        end
+        -- The statics.
+        W.prefab_ev = { _clr_type = "Barotrauma.EventPrefab", }
+        W.prefab_ev.CreateInstance = function(_seed)
+            W.instances = W.instances + 1
+            return W.event
+        end
+        env.statics["Barotrauma.EventSet"] = {
+            GetEventPrefab = function(id)
+                W.prefab_asks = W.prefab_asks + 1
+                if id.Value ~= "outpostmanagerconversation" or W.no_prefab then return nil end
+                return W.prefab_ev
+            end,
+        }
+        -- A resource: one object per id for the world (the list ResourceManager.Resources keeps), its Hidden, name and
+        -- amount read live; W.hidden_reads and W.name_reads count the reads of Hidden and of its prefab's Name.
+        W.resources, W.hidden_reads, W.name_reads = {}, 0, 0
+        local function resource(id)
+            if W.resources[id] ~= nil then return W.resources[id] end
+            local prefab = setmetatable({ Identifier = mg_identifier(id), }, { __index = function(_, key)
+                if key ~= "Name" then return nil end
+                W.name_reads = W.name_reads + 1
+                return RawLString(W.names[id])
+            end, })
+            local r = setmetatable({ Prefab = prefab,
+                GetAmountText = function(flag)
+                    assert(flag == false, "GetAmountText(false)")
+                    return RawLString(W.amounts[id] < 0 and "Unknown" or "Average")
+                end, }, { __index = function(_, key)
+                if key == "Hidden" then
+                    W.hidden_reads = W.hidden_reads + 1
+                    return W.hidden[id] == true
+                end
+                -- Resource.cs:83, 168-198: the number, and the words for it ("Unknown" below 0).
+                if key == "DisplayedAmountInt" then return math.floor(W.amounts[id]) end
+                return nil
+            end, })
+            W.resources[id] = r
+            return r
+        end
+        W.manager = setmetatable({
+            SyncResourcesWithLoadedOutpostItems = function()
+                if W.answers.sync == "raise" then error("simulated sync failure", 0) end
+                W.syncs = W.syncs + 1
+            end,
+            TryGetResource = function(id)
+                assert(type(id) == "table" and id._clr_type == "Barotrauma.Identifier", "TryGetResource: an Identifier")
+                local n = W.amounts[id.Value]
+                if n == nil then return false, nil end
+                return true, { Amount = n, DisplayName = RawLString(W.names[id.Value]), }
+            end,
+        }, { __index = function(_, key)
+            if key == "Resources" then
+                local list = {}
+                for _, id in ipairs(W.order) do list[#list + 1] = resource(id) end
+                return make_iter(list)
+            end
+            error("Cannot access field " .. tostring(key), 0)
+        end, })
+        W.dwellers = mg_userdata(W, { CurrentPopulation = 14, })
+        W.data = setmetatable({}, { __index = function(_, key)
+            if key == "DwellerManager" then return W.dwellers end
+            if key == "OutpostWalletBalance" then return W.balance end
+            if key == "IsPlayerOwned" then return W.owned end
+            if key == "ResourceManager" then return W.manager end
+            error("Cannot access field " .. tostring(key), 0)
+        end, })
+        env.statics["HomeAndHarbor.PersistentOutpostData"] = {
+            GetPersistentOutpostData = function(location)
+                assert(location == W.location, "the current location")
+                return W.data
+            end,
+        }
+        env.statics["HomeAndHarbor.OutpostManagementUI"] = setmetatable({}, { __index = function(_, key)
+            if key == "Instance" then
+                if W.answers.ui == "raise" then error("simulated management screen failure", 0) end
+                return W.ui_instance
+            end
+            error("Cannot access field " .. tostring(key), 0)
+        end, })
+        env.statics["HomeAndHarbor.TechnologyPrefab"] = { Prefabs = {
+            -- PrefabCollection.TryGet(Identifier, out prefab): the found flag, then the prefab (probed).
+            TryGet = function(id)
+                local name = W.tech_names[id.Value]
+                if name == nil then return false, nil end
+                return true, { Name = RawLString(name), }
+            end, }, }
+        env.statics["Barotrauma.CrewManager"] = setmetatable({}, { __index = function(_, key)
+            if key == "IsCommandInterfaceOpen" then
+                if W.answers.keys == "raise" then error("simulated key check failure", 0) end
+                return W.command_menu == true
+            end
+            error("Cannot access field " .. tostring(key), 0)
+        end, })
+        env.statics["Barotrauma.ConversationAction"] = setmetatable({}, { __index = function(_, key)
+            if key == "IsDialogOpen" then return W.dialog_open == true end
+            error("Cannot access field " .. tostring(key), 0)
+        end, })
+        -- The keys (Microsoft.Xna.Framework.Input.Keys: D1 to D6, NumPad1 to NumPad6, Y, N; probed) and GUIMessageBox.Type
+        -- (a nested enum: userdata, compared by ==; probed).
+        local function key(name) return { _clr_type = "Microsoft.Xna.Framework.Input.Keys", name = name, } end
+        for i = 1, 6 do
+            Keys["D" .. i] = key("D" .. i)
+            Keys["NumPad" .. i] = key("NumPad" .. i)
+        end
+        Keys.Y, Keys.N = key("Y"), key("N")
+        local real_hit = PlayerInput.KeyHit
+        PlayerInput.KeyHit = function(k)
+            if k == nil then error("KeyHit(nil)") end
+            if W.hit[k.name] then return true end
+            return real_hit(k)
+        end
+        local function box_type(name) return setmetatable({}, { __tostring = function() return name end, }) end
+        GUI.MessageBox.Type = { Default = box_type("Default"), InGame = box_type("InGame"), Vote = box_type("Vote"),
+            Hint = box_type("Hint"), }
+        -- ItemPrefab.GetItemPrefab (LuaCs, DefaultLuaRegistrar.cs): nil for an item the game does not know (W.no_item).
+        ItemPrefab.GetItemPrefab = function(id)
+            assert(type(id) == "string", "GetItemPrefab: a string")
+            if W.no_item == id then return nil end
+            return { _clr_type = "Barotrauma.ItemPrefab", }
+        end
+        W.mono = setmetatable({ monospaced = true, }, { __index = GUI.Style.Font, })
+        GUI.Style.MonospacedFont = W.mono
+        if opts.load ~= false then
+            env.load_mod()
+            W.load_addon()
+        end
+        return W
+    end
+
+    local function mg_tab()
+        return QuartermasterOutpost.manager_tab
+    end
+
+    -- n frames, each 1/60 s later.
+    local function mg_frames(W, n)
+        for _ = 1, n or 1 do
+            W.env.advance(W.env.now + 1 / 60)
+            qm_frame(W.env)
+        end
+    end
+
+    -- The tablet's window showing the Manager tab.
+    local function mg_open(W)
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        assert(view ~= nil, "no tablet window")
+        local button = qm_find(view.root, "qm_tab:manager")
+        assert(button ~= nil, "no Manager tab button")
+        button.OnClicked()
+        mg_frames(W, 2)
+        return view, view.manager
+    end
+
+    -- A command line as shown: "<left> | <right> | <colour>".
+    local function mg_line(sv, key)
+        local e = sv.cmd[key]
+        return e.left.text .. " | " .. e.right.text .. " | " .. tostring(e.left.color)
+    end
+
+    local function mg_log(n)
+        local log = mg_tab().get_state().log
+        local e = log[#log - (n or 0)]
+        return e ~= nil and e.text or nil
+    end
+
+    local function mg_log_count()
+        return #mg_tab().get_state().log
+    end
+
+    -- A click on a command line, then a frame.
+    local function mg_click(W, sv, key)
+        sv.cmd[key].button.OnClicked()
+        mg_frames(W, 1)
+    end
+
+    -- One tick with key name hit: the hotbar (CharacterInventory.UpdateSlotInput with its Before patches), then the
+    -- think hook, as the game orders them. Returns whether the hotbar ran.
+    -- clicks: run between the two, where the game's GUI handles a click (GameMain.cs:809-827).
+    local function mg_press(W, name, clicks)
+        W.hit[name] = true
+        W.env.advance(W.env.now + 1 / 60)
+        local ran = false
+        W.env.call_patched("Barotrauma.CharacterInventory", "UpdateSlotInput", W.captain.Inventory, {}, function()
+            ran = true
+        end)
+        if clicks ~= nil then clicks() end
+        qm_frame(W.env)
+        W.hit[name] = nil
+        return ran
+    end
+
+    -- The calls made, but the research check's (every status read asks it).
+    local function mg_calls(W)
+        local out = {}
+        for _, c in ipairs(W.calls) do
+            if not c:find(":CheckTechnologyAction", 1, true) then out[#out + 1] = c end
+        end
+        return table.concat(out, ",")
+    end
+
+    local function mg_dlc_tags(W)
+        local n = 0
+        for _ in pairs(W.registered) do n = n + 1 end
+        return n .. "/" .. W.prefab_asks .. "/" .. W.instances
+    end
+
+    run_test("MG1 data precondition: the DLC's real OutpostManagerConversation.xml, walked as the game's objects, gives "
+        .. "all five commands of the expected shape (the device catalog's option found twice, one command; the "
+        .. "decoration one under the research check's Success)", function()
+        local f = io.open(MG_DLC_XML, "rb")
+        if f == nil then
+            print("MG1 SKIPPED (not evidence): the DLC's event XML was not found at " .. MG_DLC_XML)
+            return
+        end
+        local xml = f:read("*a")
+        f:close()
+        local W = mg_world({ xml = xml, })
+        local found = {}
+        QuartermasterOutpost.trade.walk_options(W.event.Actions, function(_option, text, parents)
+            found[text] = found[text] or {}
+            local chain = {}
+            for _, p in ipairs(parents) do
+                chain[#chain + 1] = rawget(p.action, "_clr_type"):match("[%w]+$") .. ":" .. p.branch
+            end
+            found[text][#found[text] + 1] = table.concat(chain, ">")
+        end)
+        eq("MG1 collect found once", #(found["outpostmanagermenu.collectmoney"] or {}), 1)
+        eq("MG1 collect at the top", table.concat(found["outpostmanagermenu.collectmoney"] or {}, ";"), "")
+        eq("MG1 expedition found once", #(found["outpostmanagermenu.expedition"] or {}), 1)
+        eq("MG1 manage found once", #(found["outpostmanagermenu.outpostmanagementinterface"] or {}), 1)
+        eq("MG1 device found twice: the research check's Success and Failure",
+            table.concat(found["outpostmanagermenu.devicecatalog"] or {}, ";"),
+            "CheckTechnologyAction:success;CheckTechnologyAction:failure")
+        eq("MG1 decoration found once, under its Success", table.concat(found["outpostmanagermenu.decorationcatalog"] or {},
+            ";"), "CheckTechnologyAction:success")
+        local built = QuartermasterOutpost.manager.build()
+        eq("MG1 nothing left out", #built.left_out, 0)
+        local c = built.commands
+        eq("MG1 all five", tostring(c.collect ~= nil) .. tostring(c.expedition ~= nil) .. tostring(c.manage ~= nil)
+            .. tostring(c.device ~= nil) .. tostring(c.decoration ~= nil), "truetruetruetruetrue")
+        eq("MG1 the expedition's shape", c.expedition.resource_id .. " gte " .. c.expedition.threshold .. " charge "
+            .. c.expedition.price, "wealth gte 15 charge 15")
+        eq("MG1 its notification off", rawget(c.expedition.unlock, "CreateUnlockNotification"), false)
+        eq("MG1 the catalogs", c.device.item_id .. "," .. c.decoration.item_id, "devicecatalog,decorationcatalog")
+        eq("MG1 the research check", c.decoration.tech_id.Value, "dwellerfacilities")
+        eq("MG1 the collection callable", W.method_exposed, true)
+    end)
+
+    run_test("MG2 the tab: after Trade, the same availability (setting off or away hidden, no terminal greyed), nothing of "
+        .. "the DLC touched until shown, installed on its own (a failure or missing plug-in points: one line, the rest "
+        .. "stays)", function()
+        local W = mg_world()
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        local row = qm_find(view.root, "qm_tab:trade").Parent
+        local order = {}
+        for _, c in ipairs(row._children) do
+            local id = type(c.UserData) == "string" and c.UserData:match("^qm_tab:(.+)$") or nil
+            if id ~= nil then order[#order + 1] = id end
+        end
+        eq("MG2 Manager after Trade", table.concat(order, ","):match("trade,manager") ~= nil, true)
+        eq("MG2 ok with a terminal at the outpost", (mg_tab().state(W.env.now)), "ok")
+        eq("MG2 nothing of the DLC touched while not shown", mg_dlc_tags(W), "0/0/0")
+        W.addon_settings.OutpostManager.Value = false
+        eq("MG2 setting off: hidden", (mg_tab().state(W.env.now)), "hidden")
+        W.addon_settings.OutpostManager.Value = true
+        W.docked = false
+        mg_frames(W, 3)
+        eq("MG2 undocked: hidden", (mg_tab().state(W.env.now)), "hidden")
+        W.docked = true
+        W = mg_world({ no_terminal = true, })
+        ox_settle(W)
+        local st, tip = mg_tab().state(W.env.now)
+        eq("MG2 no terminal: greyed", st .. " / " .. tip, "greyed / Attach a Quartermaster Terminal at the outpost to use "
+            .. "this tab.")
+        -- Shown: the event built once, then not again.
+        W = mg_world()
+        mg_open(W)
+        mg_frames(W, 5)
+        eq("MG2 built once when shown", W.instances, 1)
+        -- An install that raises: one line, the Manager tab left out, Transfer and Trade there.
+        W = mg_world({ load = false, })
+        W.env.load_mod()
+        local real_show = Quartermaster.tablet.show_tab
+        Quartermaster.tablet.show_tab = nil
+        W.load_addon()
+        eq("MG2 missing plug-in point: one line", #logs_with(W.env, ADDON_LOG .. "the Manager tab is off: needs "
+            .. "Quartermaster's tablet.show_tab and tablet.close_view"), 1)
+        eq("MG2 the rest stays", tostring(QuartermasterOutpost.manager_tab) .. "/"
+            .. tostring(QuartermasterOutpost.trade_tab ~= nil) .. "/" .. tostring(QuartermasterOutpost.installed),
+            "nil/true/true")
+        Quartermaster.tablet.show_tab = real_show
+        eq("MG2 one load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.0)."), 1)
+    end)
+
+    run_test("MG3 the look and the status: dark panel, green monospaced text, the status in three "
+        .. "columns, numbers lined up, no Hidden resource; synced the first time; read every 2 s and right after a command; "
+        .. "? said once; the cursor blinks; search does not filter; the log keeps 4 lines at every size", function()
+        local W = mg_world()
+        local view, sv = mg_open(W)
+        local c = sv.panel.Color
+        eq("MG3 the panel's colour", c.R .. "," .. c.G .. "," .. c.B, "6,14,8")
+        eq("MG3 the title", sv.title.text .. " in " .. tostring(sv.title.block.Font == W.mono), "OUTPOST MANAGEMENT "
+            .. "TERMINAL in true")
+        local g = sv.title.block.TextColor
+        eq("MG3 green", g.R .. "," .. g.G .. "," .. g.B, "90,230,110")
+        local function stats()
+            local out = {}
+            for _, entry in ipairs(sv.stats) do out[#out + 1] = entry.text end
+            return table.concat(out, "\n")
+        end
+        eq("MG3 the status, the Hidden resource left out", stats(), table.concat({
+            "POPULATION .. 14   WEALTH .......... 62   FOOD ............... 48",
+            "                   TAXES DUE .. 1240 mk   MILITARY SUPPLIES .. 22",
+            "                                          ESSENTIALS ......... 31",
+            "                                          ORES AND MINERALS .. 17", }, "\n"))
+        eq("MG3 synced once", W.syncs, 1)
+        eq("MG3 the commands", mg_line(sv, "collect") .. " / " .. mg_line(sv, "expedition") .. " / "
+            .. mg_line(sv, "trade") .. " / " .. mg_line(sv, "device"),
+            "[1] COLLECT TAXES | 1240 mk ready | GREEN / [2] SEND EXPEDITION | 15 Wealth | GREEN / "
+            .. "[3] ARRANGE TRADES | opens the Trade tab | GREEN / [5] GET DEVICE CATALOG |  | GREEN")
+        eq("MG3 manage dimmed without the game's screen", mg_line(sv, "manage"), "[4] MANAGE OUTPOST | not available now | DIM")
+        -- Read at most every 2 s (a read starts with manager.new_read).
+        local reads = 0
+        local real_read = QuartermasterOutpost.manager.new_read
+        QuartermasterOutpost.manager.new_read = function(...)
+            reads = reads + 1
+            return real_read(...)
+        end
+        mg_frames(W, 60)
+        eq("MG3 not read again within 2 s", reads, 0)
+        mg_frames(W, 70)
+        eq("MG3 read again after 2 s", reads, 1)
+        mg_click(W, sv, "device")
+        mg_frames(W, 1)
+        eq("MG3 read right after a command", reads, 2)
+        eq("MG3 not synced again while it stays shown", W.syncs, 1)
+        -- Left and shown again (a Transfer may have moved items meanwhile): synced again, as the Trade tab does.
+        W.amounts.food = 28
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        mg_frames(W, 2)
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 2)
+        eq("MG3 shown again: synced again, the new amount", W.syncs .. " " .. sv.stats[1].text:sub(-23), "2 FOOD ............... 28")
+        -- A value that cannot be read: ?, said once.
+        W.dwellers = mg_userdata(W, {})
+        mg_frames(W, 300)
+        eq("MG3 ?", sv.stats[1].text:sub(1, 15), "POPULATION .. ?")
+        eq("MG3 said once", #logs_with(W.env, "the outpost's population could not be read"), 1)
+        eq("MG3 and one log line", mg_log(), "A value could not be read (F3): it shows ?.")
+        QuartermasterOutpost.manager.new_read = real_read
+        -- The cursor: shown, then hidden half a second later.
+        local a = sv.prompt.text
+        W.env.advance(W.env.now + 0.5)
+        mg_frames(W, 1)
+        eq("MG3 the cursor blinks", a .. "/" .. sv.prompt.text == "> _/>" or a .. "/" .. sv.prompt.text == ">/> _", true)
+        -- Search does not filter this tab.
+        view.search.Text = "zzz"
+        mg_frames(W, 2)
+        eq("MG3 search: the commands stay", mg_line(sv, "collect"), "[1] COLLECT TAXES | 1240 mk ready | GREEN")
+        -- At three panel sizes (the window's body at 1280x720, 1920x1080, 2560x1440): at least 4 log lines, every line
+        -- inside the panel.
+        for _, size in ipairs({ { 560, 300, }, { 840, 450, }, { 1120, 600, }, }) do
+            sv.panel.RectTransform.Resize({ X = size[1], Y = size[2], })
+            mg_frames(W, 1)
+            local rows = 2 + #sv.stats + 1 + 6 + 1 + #sv.logs + 1
+            local line_h = sv.title.block.RectTransform.NonScaledSize.Y
+            check("MG3 " .. size[2] .. ": at least 4 log lines", #sv.logs >= 4, tostring(#sv.logs))
+            check("MG3 " .. size[2] .. ": inside the panel", rows * line_h <= math.floor(size[2] * 0.94),
+                rows .. "x" .. line_h)
+        end
+        -- An amount of 0 is a number; one the game does not know (below 0) its word.
+        W = mg_world()
+        W.amounts.food, W.amounts.goods_military = 0, -1
+        sv = select(2, mg_open(W))
+        eq("MG3 none and unknown", sv.stats[1].text:sub(-28) .. "|" .. sv.stats[2].text:sub(-28),
+            "FOOD ..................... 0|MILITARY SUPPLIES .. UNKNOWN")
+        -- A grown outpost's whole list, in the game's order: the people, the place, the stores (food first, a resource
+        -- named in no column last), and at every size each line of the same length and at the same scale.
+        W = mg_world()
+        W.amounts = { wealth = 763, reactor = 1, security = 52, researchstation = 1, goods_essentials = 94, happiness = 100,
+            producedgoods = 1222, bunks = 26, goods_military = 31, goods_research = 21, food = 121, goods_mining = 97, }
+        W.names = { wealth = "Wealth", reactor = "Reactor", security = "Security", researchstation = "Research Station",
+            goods_essentials = "Basic Supplies (Essentials)", happiness = "Happiness", producedgoods = "Basic Supplies",
+            bunks = "Bunks", goods_military = "Military Supplies", goods_research = "Research Supplies", food = "Food",
+            goods_mining = "Ores and Materials", }
+        W.order = { "wealth", "reactor", "security", "researchstation", "goods_essentials", "happiness", "producedgoods",
+            "bunks", "goods_military", "goods_research", "food", "goods_mining", }
+        W.balance = 0
+        sv = select(2, mg_open(W))
+        eq("MG3 a grown outpost", stats(), table.concat({
+            "POPULATION .. 14   WEALTH .......... 763   FOOD ........................ 121",
+            "BUNKS ....... 26   TAXES DUE ...... 0 mk   BASIC SUPPLIES (ESSENTIALS) .. 94",
+            "HAPPINESS .. 100   REACTOR ........... 1   BASIC SUPPLIES ............. 1222",
+            "SECURITY .... 52   RESEARCH STATION .. 1   MILITARY SUPPLIES ............ 31",
+            "                                           RESEARCH SUPPLIES ............ 21",
+            "                                           ORES AND MATERIALS ........... 97", }, "\n"))
+        for _, size in ipairs({ { 560, 300, }, { 875, 450, }, { 1120, 600, }, }) do
+            sv.panel.RectTransform.Resize({ X = size[1], Y = size[2], })
+            mg_frames(W, 1)
+            check("MG3 grown " .. size[2] .. ": at least 4 log lines", #sv.logs >= 4, tostring(#sv.logs))
+            for r, entry in ipairs(sv.stats) do
+                eq("MG3 grown " .. size[2] .. ": line " .. r .. " as long as the first", #entry.text, #sv.stats[1].text)
+                eq("MG3 grown " .. size[2] .. ": line " .. r .. " shrinks to fit", entry.block.AutoScaleHorizontal, true)
+            end
+        end
+    end)
+
+    run_test("MG4 collect taxes: through BuildMessageAndApply, never its dialog; the amount actually moved; nothing due "
+        .. "dimmed with nothing called; not the crew's; a raise is one console line and one log line; a method that "
+        .. "cannot be made callable leaves the command not available, said once", function()
+        local W = mg_world()
+        local _, sv = mg_open(W)
+        W.collect_moves = 1000
+        mg_click(W, sv, "collect")
+        eq("MG4 collected what moved", mg_log(), "Taxes collected: 1000 mk added to the crew's account.")
+        eq("MG4 the crew's account", W.crew_money .. "/" .. W.balance, "1000/240")
+        eq("MG4 never the dialog", W.dialogs, 0)
+        W.collect_moves = nil
+        W.balance = 0
+        mg_frames(W, 130)
+        eq("MG4 nothing due: dimmed", mg_line(sv, "collect"), "[1] COLLECT TAXES | nothing due | DIM")
+        W.calls = {}
+        mg_click(W, sv, "collect")
+        eq("MG4 nothing due: its reason", mg_log(), "COLLECT TAXES: nothing due.")
+        eq("MG4 nothing due: nothing called", mg_calls(W), "")
+        W.balance = 300
+        W.owned = false
+        mg_frames(W, 130)
+        mg_click(W, sv, "collect")
+        eq("MG4 not the crew's", mg_log(), "The outpost is not the crew's: nothing collected.")
+        W.owned = true
+        W.answers.collect = "raise"
+        mg_frames(W, 130)
+        mg_click(W, sv, "collect")
+        eq("MG4 a raise: the log line", mg_log(), "Collecting the taxes failed (F3). Some may have been moved: check the "
+            .. "crew's account.")
+        eq("MG4 a raise: one console line", #logs_with(W.env, "simulated collection failure"), 1)
+        eq("MG4 the log line marked", mg_tab().get_state().log[mg_log_count()].warn, true)
+        -- The method cannot be made callable.
+        W = mg_world()
+        W.no_method = true
+        _, sv = mg_open(W)
+        eq("MG4 no method: not available", mg_line(sv, "collect"), "[1] COLLECT TAXES | not available | DIM")
+        mg_frames(W, 200)
+        eq("MG4 said once", #logs_with(W.env, "the manager's collect command is not available"), 1)
+        eq("MG4 the others work", mg_line(sv, "expedition"), "[2] SEND EXPEDITION | 15 Wealth | GREEN")
+    end)
+
+    run_test("MG5 the expedition: asks first; Yes checks again, then check, expedition and the one charge; not enough "
+        .. "dimmed; no destination, an expedition that raises or gives no answer, a charge that raises or does not lower "
+        .. "the Wealth: each said, never retried; shapes that differ are not available", function()
+        local W = mg_world()
+        local _, sv = mg_open(W)
+        mg_click(W, sv, "expedition")
+        eq("MG5 asks", sv.prompt.text .. " " .. sv.yes.text .. " " .. sv.no.text .. " " .. tostring(sv.yes.button.Visible),
+            "SEND AN EXPEDITION FOR 15 WEALTH? [Y] YES [N] NO true")
+        for _, state in ipairs({ "HoverTextColor", "PressedTextColor", "HoverSelectedTextColor", }) do
+            local yes_c = sv.yes.block[state]
+            eq("MG5 [Y] YES stays green: " .. state, yes_c ~= nil and yes_c.G or nil, 230)
+        end
+        eq("MG5 nothing run yet", mg_calls(W), "")
+        local unlock = mg_tab().get_state().built.commands.expedition.unlock
+        eq("MG5 its notification off", rawget(unlock, "CreateUnlockNotification"), false)
+        sv.yes.button.OnClicked()
+        mg_frames(W, 1)
+        eq("MG5 the calls", mg_calls(W), "reset:CheckResourceAction:false,update:CheckResourceAction,"
+            .. "update:UnlockMissionToUnvisitedLocationAction,update:ModifyResourceAction")
+        eq("MG5 sent and paid", mg_log() .. " " .. W.amounts.wealth .. " " .. W.expeditions,
+            "Expedition sent: 15 Wealth paid. 47 1")
+        eq("MG5 never a conversation", W.conversations, 0)
+        eq("MG5 the prompt back", sv.yes.button.Visible, false)
+        -- Yes checks again: Wealth spent meanwhile.
+        W.calls = {}
+        mg_click(W, sv, "expedition")
+        W.amounts.wealth = 10
+        mg_frames(W, 130)
+        sv.yes.button.OnClicked()
+        eq("MG5 Yes checked again", mg_log(), "SEND EXPEDITION: not enough Wealth.")
+        eq("MG5 nothing run", mg_calls(W), "")
+        eq("MG5 not enough: dimmed", mg_line(sv, "expedition"), "[2] SEND EXPEDITION | not enough Wealth | DIM")
+        -- Wealth spent since the last status read: the game's own check answers.
+        W.amounts.wealth = 62
+        mg_frames(W, 130)
+        mg_click(W, sv, "expedition")
+        W.amounts.wealth = 10
+        W.calls = {}
+        sv.yes.button.OnClicked()
+        eq("MG5 Yes on an old status: the game's check says short", mg_log() .. " | " .. W.amounts.wealth .. " | "
+            .. mg_calls(W), "Not enough Wealth: no expedition sent. | 10 | reset:CheckResourceAction:false,"
+            .. "update:CheckResourceAction")
+        local function send(answers)
+            W.amounts.wealth = 62
+            W.answers = answers
+            W.calls = {}
+            mg_frames(W, 130)
+            mg_click(W, sv, "expedition")
+            sv.yes.button.OnClicked()
+            mg_frames(W, 1)
+            return mg_log() .. " | " .. W.amounts.wealth .. " | " .. mg_calls(W)
+        end
+        eq("MG5 no destination", send({ UnlockMissionToUnvisitedLocationAction = false, }),
+            "No destination in reach: no expedition sent, nothing paid. | 62 | reset:CheckResourceAction:false,"
+            .. "update:CheckResourceAction,update:UnlockMissionToUnvisitedLocationAction")
+        eq("MG5 the expedition raises", send({ UnlockMissionToUnvisitedLocationAction = "raise", }),
+            "The expedition may have left (F3). Nothing was paid: check the map before sending another. | 62 | "
+            .. "reset:CheckResourceAction:false,update:CheckResourceAction,update:UnlockMissionToUnvisitedLocationAction")
+        eq("MG5 the expedition gives no answer", send({ UnlockMissionToUnvisitedLocationAction = "none", }):match("^[^|]+"),
+            "The expedition may have left (F3). Nothing was paid: check the map before sending another. ")
+        eq("MG5 the charge raises", send({ ModifyResourceAction = "raise", }),
+            "The expedition left, but may not have been paid for (F3). | 62 | reset:CheckResourceAction:false,"
+            .. "update:CheckResourceAction,update:UnlockMissionToUnvisitedLocationAction,update:ModifyResourceAction")
+        eq("MG5 the charge does not lower the Wealth", send({ ModifyResourceAction = "noop", }):match("^[^|]+"),
+            "The expedition left, but may not have been paid for (F3). ")
+        eq("MG5 the check gives no answer", send({ CheckResourceAction = "none", }),
+            "The expedition's check gave no answer (F3): no expedition sent. | 62 | reset:CheckResourceAction:false,"
+            .. "update:CheckResourceAction")
+        eq("MG5 the check raises", send({ CheckResourceAction = "raise", }),
+            "Sending the expedition failed (F3): no expedition sent. | 62 | reset:CheckResourceAction:false,"
+            .. "update:CheckResourceAction")
+        eq("MG5 each failure a console line", #logs_with(W.env, "simulated UnlockMissionToUnvisitedLocationAction failure")
+            + #logs_with(W.env, "simulated charge failure"), 2)
+        -- Shapes that differ: each left out, said once, the rest working.
+        local function shape(edit)
+            local V = mg_world({ edit = edit, })
+            local _, s = mg_open(V)
+            return mg_line(s, "expedition") .. " / " .. mg_line(s, "collect")
+        end
+        local na = "[2] SEND EXPEDITION | not available | DIM / [1] COLLECT TAXES | 1240 mk ready | GREEN"
+        eq("MG5 the charge of another resource", shape(function(x)
+            return (x:gsub('Resource="wealth" Operation', 'Resource="food" Operation')) end), na)
+        eq("MG5 an Add", shape(function(x) return (x:gsub('Operation="Subtract"', 'Operation="Add"')) end), na)
+        eq("MG5 a charge above the threshold", shape(function(x) return (x:gsub('Value="15"', 'Value="20"')) end), na)
+        eq("MG5 two charges", shape(function(x)
+            return (x:gsub('(<ModifyResourceAction[^>]*/>)', '%1%1')) end), na)
+        eq("MG5 no expedition option", shape(function(x)
+            return (x:gsub('outpostmanagermenu%.expedition"', 'outpostmanagermenu.other"')) end), na)
+    end)
+
+    run_test("MG6 trade, manage and the catalogs: Trade shown in the same window or dimmed with why; the window closed "
+        .. "before the game's screen; a catalog given with the character as triggerer_player, removed after; already "
+        .. "carried: none; the decoration one only after its research (its name), a raise said", function()
+        local W = mg_world()
+        local view, sv = mg_open(W)
+        mg_click(W, sv, "trade")
+        eq("MG6 Trade shown", view.tab .. " / " .. mg_log(), "trade / Trade tab opened.")
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 1)
+        W.addon_settings.OutpostTrade.Value = false
+        mg_frames(W, 2)
+        eq("MG6 Trade off: dimmed", mg_line(sv, "trade"), "[3] ARRANGE TRADES | the Trade tab is off | DIM")
+        mg_click(W, sv, "trade")
+        eq("MG6 Trade off: why", view.tab .. " / " .. mg_log(), "manager / ARRANGE TRADES: the Trade tab is off.")
+        -- Manage: the window first, then Reset and Update.
+        W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        mg_frames(W, 130)
+        eq("MG6 manage ready", mg_line(sv, "manage"), "[4] MANAGE OUTPOST | opens the game's own screen | GREEN")
+        W.calls = {}
+        mg_click(W, sv, "manage")
+        eq("MG6 the window closed first", tostring(W.window_closed_at_manage) .. " " .. W.managed, "true 1")
+        eq("MG6 reset then update", mg_calls(W), "reset:OpenOutpostManagementUIAction:false,"
+            .. "update:OpenOutpostManagementUIAction")
+        eq("MG6 said", mg_log(), "Outpost management opened.")
+        -- The game's screen gone since the status was read: the window stays, the action is not run.
+        W = mg_world()
+        W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        view, sv = mg_open(W)
+        W.ui_instance = nil
+        sv.cmd.manage.button.OnClicked()
+        eq("MG6 the game's screen gone: said, the window stays", mg_log() .. " " .. W.managed .. " "
+            .. tostring(view.closed == true), "MANAGE OUTPOST: not available now. 0 false")
+        -- It cannot be asked: the failure is said, not a reason.
+        W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        mg_frames(W, 130)
+        W.answers.ui = "raise"
+        sv.cmd.manage.button.OnClicked()
+        eq("MG6 the game's screen cannot be asked", mg_log() .. " " .. W.managed .. " "
+            .. #logs_with(W.env, "simulated management screen failure"), "Opening outpost management failed (F3). 0 1")
+        W = mg_world()
+        W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        sv = select(2, mg_open(W))
+        W.answers.manage = "raise"
+        mg_frames(W, 130)
+        sv.cmd.manage.button.OnClicked()
+        eq("MG6 manage raises: said", mg_log(), "Opening outpost management failed (F3).")
+        eq("MG6 manage raises: one console line", #logs_with(W.env, "simulated management failure"), 1)
+        -- The catalogs.
+        W = mg_world()
+        sv = select(2, mg_open(W))
+        mg_click(W, sv, "device")
+        eq("MG6 device given", table.concat(W.spawned, ",") .. " / " .. mg_calls(W), "devicecatalog>Captain / "
+            .. "addtarget:triggerer_player,reset:SpawnAction:false,update:SpawnAction,removetarget:triggerer_player")
+        eq("MG6 its line", mg_log(), "Issued a device catalog to Captain (at their feet if the inventory is full).")
+        eq("MG6 no target left", next(W.targets), nil)
+        -- No controlled character: said, nothing issued.
+        Character.Controlled = nil
+        sv.cmd.decoration.button.OnClicked()
+        eq("MG6 no character: said", mg_log(), "No character to issue it to.")
+        eq("MG6 no character: none issued", #W.spawned, 1)
+        Character.Controlled = W.captain
+        -- Again in the same moment, the item still to be spawned: none.
+        W.calls = {}
+        sv.cmd.device.button.OnClicked()
+        eq("MG6 twice in one moment: one", #W.spawned .. " " .. mg_log(), "1 One was asked for just now: no second one "
+            .. "issued.")
+        W.captain._items[#W.captain._items + 1] = { Prefab = { Identifier = "devicecatalog", }, }
+        W.env.advance(W.env.now + mg_tab().ISSUE_SECONDS + 0.01)
+        W.calls = {}
+        mg_click(W, sv, "device")
+        eq("MG6 already carried", mg_log() .. " / " .. mg_calls(W), "Captain already carries a device catalog: none issued. / ")
+        sv.cmd.device.button.OnClicked()
+        eq("MG6 carried, picked twice in one moment: not \"issued just now\"", mg_log(),
+            "Captain already carries a device catalog: none issued.")
+        W.answers.spawn = "raise"
+        mg_click(W, sv, "decoration")
+        eq("MG6 a raise", mg_log(), "Issuing a decoration catalog failed (F3). It may have been issued: check the "
+            .. "inventory and the floor.")
+        eq("MG6 the target removed anyway", next(W.targets), nil)
+        W.answers.spawn = nil
+        W.researched = false
+        mg_frames(W, 130)
+        eq("MG6 decoration needs its research", mg_line(sv, "decoration"), "[6] GET DECORATION CATALOG | needs Dweller "
+            .. "Facilities | DIM")
+        eq("MG6 never its Success or Failure", W.conversations, 0)
+        W = mg_world()
+        W.researched = false
+        W.tech_names = {}
+        sv = select(2, mg_open(W))
+        eq("MG6 its name unread: needs research", mg_line(sv, "decoration"), "[6] GET DECORATION CATALOG | needs research "
+            .. "| DIM")
+        W.spawned = {}
+        mg_click(W, sv, "decoration")
+        eq("MG6 dimmed: its reason, nothing given", mg_log() .. " / " .. #W.spawned, "GET DECORATION CATALOG: needs "
+            .. "research. / 0")
+    end)
+
+    run_test("MG7 keys against the hotbar: a number (row or numpad) while the tab is shown and nothing else wants the "
+        .. "keys picks the command and never the hotbar; otherwise the hotbar gets it; never both, never lost; the hold "
+        .. "expires by itself", function()
+        local W = mg_world()
+        local view, sv = mg_open(W)
+        mg_frames(W, 1)
+        -- One press: either the hotbar ran or the tab acted, never both, never neither.
+        local function press(name)
+            W.env.advance(W.env.now + mg_tab().ISSUE_SECONDS)
+            mg_frames(W, 1)
+            local n = mg_log_count()
+            local spawned = #W.spawned
+            local ran = mg_press(W, name)
+            local acted = mg_log_count() > n
+            return (ran and "hotbar" or "") .. (acted and "tab" or "") .. (#W.spawned > spawned and "+given" or "")
+        end
+        eq("MG7 D5: the tab", press("D5"), "tab+given")
+        eq("MG7 NumPad5: the tab", press("NumPad5"), "tab+given")
+        eq("MG7 another key: the hotbar", press("D7"), "hotbar")
+        GUI.KeyboardDispatcher.Subscriber = view.search
+        mg_frames(W, 1)
+        eq("MG7 typing in the search box: the hotbar", press("D5"), "hotbar")
+        GUI.KeyboardDispatcher.Subscriber = nil
+        mg_frames(W, 1)
+        -- Something took the keys since the last frame published them: the hotbar, and no command, at once.
+        local function taken(name, take, give_back)
+            mg_frames(W, 10)
+            local n = mg_log_count()
+            take()
+            local ran = mg_press(W, name)
+            give_back()
+            return (ran and "hotbar" or "") .. (mg_log_count() > n and "tab" or "")
+        end
+        for _, name in ipairs({ "D5", "NumPad5", }) do
+            eq("MG7 the search box took the keys this very tick: " .. name, taken(name,
+                function() GUI.KeyboardDispatcher.Subscriber = view.search end,
+                function() GUI.KeyboardDispatcher.Subscriber = nil end), "hotbar")
+            eq("MG7 a conversation opened this very tick: " .. name, taken(name,
+                function() W.dialog_open = true end, function() W.dialog_open = false end), "hotbar")
+        end
+        mg_frames(W, 1)
+        GUI.InputBlockingMenuOpen = true
+        mg_frames(W, 1)
+        eq("MG7 a menu: the hotbar", press("D5"), "hotbar")
+        GUI.InputBlockingMenuOpen = false
+        W.command_menu = true
+        mg_frames(W, 1)
+        eq("MG7 the command menu: the hotbar", press("D5"), "hotbar")
+        W.command_menu = false
+        W.dialog_open = true
+        mg_frames(W, 1)
+        eq("MG7 a conversation: the hotbar", press("D5"), "hotbar")
+        W.dialog_open = false
+        local box = GUI.MessageBox("x", "y", {})
+        box.MessageBoxType = GUI.MessageBox.Type.InGame
+        mg_frames(W, 1)
+        eq("MG7 an in-game notice: the tab", press("D5"), "tab+given")
+        box.MessageBoxType = GUI.MessageBox.Type.Default
+        mg_frames(W, 1)
+        eq("MG7 a message box: the hotbar", press("D5"), "hotbar")
+        box.Close()
+        mg_frames(W, 1)
+        eq("MG7 back: the tab", press("D5"), "tab+given")
+        -- A closed box stays in the list while it fades out (GUIMessageBox.Close): it covers nothing.
+        W.env.open_boxes[1] = { Closed = true, MessageBoxType = GUI.MessageBox.Type.Default, }
+        mg_frames(W, 1)
+        eq("MG7 a closed box still in the list: the tab", press("D5"), "tab+given")
+        -- The list's plain frames (the round summary): no Closed, no type; reading either raises.
+        W.env.open_boxes[1] = setmetatable({}, { __index = function(_, key)
+            error("cannot access field " .. tostring(key) .. " of userdata<Barotrauma.GUIFrame>", 0)
+        end, })
+        mg_frames(W, 1)
+        eq("MG7 the round summary: the hotbar", press("D5"), "hotbar")
+        eq("MG7 the round summary: no error", #logs_with(W.env, "of userdata<Barotrauma.GUIFrame>"), 0)
+        W.env.open_boxes[1] = nil
+        mg_frames(W, 1)
+        -- The hold expires: no frame for longer than ARM_SECONDS.
+        W.env.advance(W.env.now + mg_tab().ARM_SECONDS + 0.05)
+        local ran = false
+        W.hit.D5 = true
+        W.env.call_patched("Barotrauma.CharacterInventory", "UpdateSlotInput", W.captain.Inventory, {}, function()
+            ran = true
+        end)
+        W.hit.D5 = nil
+        eq("MG7 expired: the hotbar", ran, true)
+        mg_frames(W, 2)
+        -- Put away: the Manifest shown, the press in the very next tick (the keys were published before the click).
+        eq("MG7 armed", press("D5"), "tab+given")
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        eq("MG7 left the tab since the keys were published: the hotbar", press("D5"), "hotbar")
+        mg_frames(W, 2)
+        eq("MG7 another tab: the hotbar", press("D5"), "hotbar")
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 2)
+        -- A click in the same tick, after the hotbar's turn, that leaves the tab or gives the keys away: no command.
+        local n, spawned_before = mg_log_count(), #W.spawned
+        mg_press(W, "D5", function() GUI.KeyboardDispatcher.Subscriber = view.search end)
+        eq("MG7 the search box clicked with the press: no command", (mg_log_count() - n) .. " " .. (#W.spawned
+            - spawned_before), "0 0")
+        GUI.KeyboardDispatcher.Subscriber = nil
+        mg_frames(W, 2)
+        mg_press(W, "D5", qm_find(view.root, "qm_tab:manifest").OnClicked)
+        eq("MG7 another tab clicked with the press: no command", (mg_log_count() - n) .. " " .. (#W.spawned
+            - spawned_before), "0 0")
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 2)
+        -- The map opened with the press hides the window, which still holds the tab: no command.
+        n = mg_log_count()
+        mg_press(W, "D5", function() Game.GameSession.Campaign.ShowCampaignUI = true end)
+        eq("MG7 the map opened with the press: no command", view.tab .. " " .. (mg_log_count() - n), "manager 0")
+        Game.GameSession.Campaign.ShowCampaignUI = false
+        mg_frames(W, 2)
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 2)
+        -- Y with the click that opens the question does not answer it.
+        mg_press(W, "Y", sv.cmd.expedition.button.OnClicked)
+        eq("MG7 Y with the click that asks: still asking", tostring(mg_tab().get_state().question ~= nil) .. " "
+            .. W.expeditions, "true 0")
+        eq("MG7 then N answers", press("N") .. " " .. mg_log(), "tab Expedition not sent.")
+        -- The question: numbers kept from the hotbar and doing nothing; Y and N answer.
+        mg_click(W, sv, "expedition")
+        mg_frames(W, 1)
+        eq("MG7 asking: a number does nothing", press("D5"), "")
+        eq("MG7 asking: still asking", mg_tab().get_state().question ~= nil, true)
+        -- Y and N, which a slot may be bound to, are kept from the hotbar while the question is open, and only then.
+        eq("MG7 asking, a menu opened this very tick: Y answers nothing", taken("Y",
+            function() GUI.InputBlockingMenuOpen = true end, function() GUI.InputBlockingMenuOpen = false end)
+            .. " " .. tostring(mg_tab().get_state().question ~= nil) .. " " .. W.expeditions, "hotbar true 0")
+        mg_frames(W, 1)
+        eq("MG7 N: No", press("N") .. " " .. mg_log(), "tab Expedition not sent.")
+        eq("MG7 N, Y with no question: the hotbar", press("N") .. press("Y"), "hotbarhotbar")
+        mg_click(W, sv, "expedition")
+        mg_frames(W, 1)
+        eq("MG7 Y: Yes", press("Y") .. " " .. mg_log(), "tab Expedition sent: 15 Wealth paid.")
+        -- After a reload: the old patch, there until the new tab is first shown, does nothing.
+        local old = mg_tab()
+        mg_frames(W, 1)
+        W.load_addon()
+        local spawned = #W.spawned
+        eq("MG7 a reload: the old patch leaves the hotbar alone", tostring(mg_press(W, "D5")) .. " " .. #W.spawned,
+            "true " .. spawned)
+        mg_frames(W, 1)
+        check("MG7 reloaded", mg_tab() ~= old)
+        eq("MG7 one patch", W.env.patches["Barotrauma.CharacterInventory.UpdateSlotInput.Before"] ~= nil, true)
+    end)
+
+    run_test("MG8 the question is No on Escape, leaving the tab, closing the window, undocking, the setting going off; "
+        .. "round end forgets it with the log", function()
+        local function asked()
+            local W = mg_world()
+            local view, sv = mg_open(W)
+            mg_click(W, sv, "expedition")
+            eq("MG8 asking", mg_tab().get_state().question ~= nil, true)
+            return W, view, sv
+        end
+        local function no(W)
+            return tostring(mg_tab().get_state().question) .. " " .. tostring(mg_log()) .. " " .. W.expeditions
+        end
+        local W = asked()
+        W.env.press_escape()
+        eq("MG8 Escape", no(W), "nil Expedition not sent. 0")
+        local view
+        W, view = asked()
+        eq("MG8 Escape kept the window", view.closed == true, false)
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        mg_frames(W, 1)
+        eq("MG8 leaving the tab", no(W), "nil Expedition not sent. 0")
+        W, view = asked()
+        qm_find(view.root, "qm_close").OnClicked()
+        mg_frames(W, 1)
+        eq("MG8 closing the window", no(W), "nil Expedition not sent. 0")
+        W = asked()
+        W.docked = false
+        mg_frames(W, 3)
+        eq("MG8 undocking", no(W), "nil Expedition not sent. 0")
+        -- Yes in the very tick the tab stops being usable, by key and by click: No.
+        W = asked()
+        mg_frames(W, 1)
+        W.docked = false
+        mg_press(W, "Y")
+        eq("MG8 Y as the sub undocks", no(W), "nil Expedition not sent. 0")
+        local parts = { asked(), }
+        W = parts[1]
+        W.docked = false
+        parts[3].yes.button.OnClicked()
+        eq("MG8 [Y] clicked as the sub undocks", no(W), "nil Expedition not sent. 0")
+        parts = { asked(), }
+        W = parts[1]
+        W.addon_settings.OutpostManager.Value = false
+        parts[3].yes.button.OnClicked()
+        eq("MG8 [Y] clicked as the setting goes off", no(W), "nil Expedition not sent. 0")
+        -- A command clicked in the tick the sub undocks: not run.
+        W = mg_world()
+        parts = { mg_open(W), }
+        W.docked = false
+        parts[2].cmd.collect.button.OnClicked()
+        eq("MG8 a command clicked as the sub undocks: not run", W.crew_money .. " " .. mg_log_count(), "0 0")
+        W = asked()
+        W.addon_settings.OutpostManager.Value = false
+        mg_frames(W, 2)
+        eq("MG8 the setting off", no(W), "nil Expedition not sent. 0")
+        W = asked()
+        W.env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+        eq("MG8 round end: forgotten, the log too", tostring(mg_tab().get_state().question) .. " " .. mg_log_count(), "nil 0")
+    end)
+
+    run_test("MG9 the log: newest at the bottom, one line a command, kept across windows until round end", function()
+        local W = mg_world()
+        local view, sv = mg_open(W)
+        mg_click(W, sv, "device")
+        W.captain._items[#W.captain._items + 1] = { Prefab = { Identifier = "devicecatalog", }, }
+        W.env.advance(W.env.now + mg_tab().ISSUE_SECONDS)
+        mg_click(W, sv, "device")
+        mg_click(W, sv, "collect")
+        eq("MG9 one line a command", mg_log_count(), 3)
+        local n = #sv.logs
+        eq("MG9 newest at the bottom", sv.logs[n].text, "> Taxes collected: 1240 mk added to the crew's account.")
+        eq("MG9 the one before above it", sv.logs[n - 1].text, "> Captain already carries a device catalog: none issued.")
+        qm_find(view.root, "qm_close").OnClicked()
+        mg_frames(W, 2)
+        eq("MG9 kept when the window closes", mg_log_count(), 3)
+    end)
+
+    run_test("MG10 multiplayer: the status shows, commands 1, 2, 4, 5 and 6 dimmed single player only, 3 works", function()
+        local W = mg_world({ mp = true, })
+        W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+        local view, sv = mg_open(W)
+        eq("MG10 the status", sv.stats[1].text:sub(1, 16), "POPULATION .. 14")
+        local out = {}
+        for _, key in ipairs({ "collect", "expedition", "manage", "device", "decoration", }) do
+            out[#out + 1] = sv.cmd[key].right.text
+        end
+        eq("MG10 dimmed", table.concat(out, ","), "single player only,single player only,single player only,"
+            .. "single player only,single player only")
+        local asked = 0
+        for _, c in ipairs(W.calls) do
+            if c:find("CheckTechnologyAction", 1, true) then asked = asked + 1 end
+        end
+        eq("MG10 no action of the game's run, the research check included", asked .. " " .. mg_calls(W), "0 ")
+        mg_click(W, sv, "collect")
+        eq("MG10 picked: why, nothing run", mg_log() .. " / " .. W.crew_money, "COLLECT TAXES: single player only. / 0")
+        eq("MG10 trade ready", mg_line(sv, "trade"), "[3] ARRANGE TRADES | opens the Trade tab | GREEN")
+        mg_click(W, sv, "trade")
+        eq("MG10 trade works", view.tab, "trade")
+    end)
+
+    run_test("MG11 failure: an event that cannot be built is one line and every command not available; a button after "
+        .. "a reload does nothing; a tab broken in render leaves buttons and the hotbar alone", function()
+        local W = mg_world()
+        W.no_prefab = true
+        local _, sv = mg_open(W)
+        mg_frames(W, 200)
+        eq("MG11 one line", #logs_with(W.env, "the outpost manager's services could not be read"), 1)
+        eq("MG11 and one log line", mg_log() .. " " .. mg_log_count(), "The outpost manager's services could not be read (F3). 1")
+        eq("MG11 not available", mg_line(sv, "collect"), "[1] COLLECT TAXES | not available | DIM")
+        eq("MG11 trade still works", mg_line(sv, "trade"), "[3] ARRANGE TRADES | opens the Trade tab | GREEN")
+        -- A button from before a reload.
+        W = mg_world()
+        _, sv = mg_open(W)
+        local button = sv.cmd.device.button
+        W.load_addon()
+        button.OnClicked()
+        eq("MG11 a stale button: nothing given", #W.spawned, 0)
+        -- Broken in render: the old buttons and the hotbar patch do nothing.
+        W = mg_world()
+        local view
+        view, sv = mg_open(W)
+        local real_render = mg_tab().render
+        mg_tab().render = function() error("simulated render failure", 0) end
+        mg_frames(W, 1)
+        mg_tab().render = real_render
+        eq("MG11 broken", Quartermaster.tablet.is_tab_broken("manager"), true)
+        eq("MG11 back on the Manifest", view.tab, "manifest")
+        sv.cmd.device.button.OnClicked()
+        eq("MG11 a broken tab's button: nothing", #W.spawned, 0)
+        eq("MG11 the hotbar runs", mg_press(W, "D5"), true)
+        eq("MG11 one console line", #logs_with(W.env, "simulated render failure"), 1)
+    end)
+
+    run_test("MG12 the window's plug-in points: show_tab shows a tab as its button does and says whether it is shown; "
+        .. "close_view closes the window; seven tab buttons share the row by their labels", function()
+        local W = mg_world()
+        ox_settle(W)
+        local view = h.qm_tablet_view(W)
+        local win = Quartermaster.tablet
+        eq("MG12 show the Manager", tostring(win.show_tab(view, "manager")) .. " " .. view.tab, "true manager")
+        eq("MG12 an id no tab has: the view left alone", tostring(win.show_tab(view, "nosuchtab")) .. " " .. view.tab,
+            "false manager")
+        -- Seven tabs, every label whole (the stub font, 1920x1080), a longer label's button wider.
+        -- The finder's row is the same one (MD6b).
+        W.env.settings.BuyingEnabled.Value = true
+        mg_frames(W, 2)
+        local set = view.tab_buttons
+        local least, shown = 1, 0
+        for _, part in ipairs(set.row) do
+            if part.is_tab and part[1].Visible then
+                shown = shown + 1
+                least = math.min(least, part[1].TextBlock.TextScale)
+            end
+        end
+        eq("MG12 seven labels whole", shown .. " " .. string.format("%.2f", least), "7 1.00")
+        check("MG12 Item Finder wider than Buy", set.finder.RectTransform.RelativeSize.X
+            > set.buy.RectTransform.RelativeSize.X * 1.5)
+        eq("MG12 the Manifest, and back", tostring(win.show_tab(view, "manifest")) .. " " .. view.tab .. " "
+            .. tostring(win.show_tab(view, "manager")) .. " " .. view.tab, "true manifest true manager")
+        W.addon_settings.OutpostTrade.Value = false
+        mg_frames(W, 2)
+        eq("MG12 a hidden tab is not shown", tostring(win.show_tab(view, "trade")) .. " " .. view.tab, "false manager")
+        eq("MG12 no view", win.show_tab(nil, "manager"), false)
+        win.close_view(view)
+        eq("MG12 closed", view.closed, true)
+        win.close_view(nil)
+    end)
+
+    run_test("MG14 a command's own failures leave the others: wrong shapes, a type or an item the game does not have, "
+        .. "values that cannot be read, a sync that raises, the Trade tab missing, broken or greyed", function()
+        -- The right of each command's line ("ok" for one that can be picked).
+        local function notes(sv)
+            local out = {}
+            for _, key in ipairs({ "collect", "expedition", "trade", "manage", "device", "decoration", }) do
+                local e = sv.cmd[key]
+                out[#out + 1] = tostring(e.left.color) == "GREEN" and "ok" or e.right.text
+            end
+            return table.concat(out, ",")
+        end
+        local function world(edit, before)
+            local W = mg_world({ edit = edit, load = false, })
+            W.ui_instance = { _clr_type = "HomeAndHarbor.OutpostManagementUI", }
+            if before ~= nil then before(W) end
+            W.env.load_mod()
+            W.load_addon()
+            local view, sv = mg_open(W)
+            return W, view, sv
+        end
+        local function shown(edit, before)
+            local _, _, sv = world(edit, before)
+            return notes(sv)
+        end
+        eq("MG14 all there", shown(), "ok,ok,ok,ok,ok,ok")
+        eq("MG14 no collect action", shown(function(x) return (x:gsub("<CollectOutpostMoneyAction[^>]*/>", "")) end),
+            "not available,ok,ok,ok,ok,ok")
+        eq("MG14 no management action", shown(function(x) return (x:gsub("<OpenOutpostManagementUIAction[^>]*/>", "")) end),
+            "ok,ok,ok,not available,ok,ok")
+        eq("MG14 the device catalog with two items", shown(function(x)
+            return (x:gsub('itemidentifier="devicecatalog"', 'itemidentifier="othercatalog"', 1)) end),
+            "ok,ok,ok,ok,not available,ok")
+        eq("MG14 a catalog for someone else", shown(function(x)
+            return (x:gsub('"decorationcatalog" targetinventory="triggerer_player"',
+                '"decorationcatalog" targetinventory="other"')) end), "ok,ok,ok,ok,ok,not available")
+        eq("MG14 an item the game does not have", shown(nil, function(W) W.no_item = "decorationcatalog" end),
+            "ok,ok,ok,ok,ok,not available")
+        eq("MG14 the game cannot be asked for the item: the command stays", shown(nil, function()
+            ItemPrefab.GetItemPrefab = function() error("simulated lookup failure", 0) end end), "ok,ok,ok,ok,ok,ok")
+        eq("MG14 no type for the walk itself: nothing read, Trade left", shown(nil, function(W)
+            W.missing_types["Barotrauma.BinaryOptionAction"] = true end):gsub("^.-,.-,", ""),
+            "ok,not available,not available,not available")
+        eq("MG14 no expedition type", shown(nil, function(W)
+            W.missing_types["HomeAndHarbor.UnlockMissionToUnvisitedLocationAction"] = true end),
+            "ok,not available,ok,ok,ok,ok")
+        eq("MG14 no research type", shown(nil, function(W)
+            W.missing_types["HomeAndHarbor.CheckTechnologyAction"] = true end), "ok,ok,ok,ok,ok,not available")
+        -- Values that cannot be read: each command's own, once each in the console and the log.
+        local W, _, sv = world(nil, function(V)
+            V.answers.CheckTechnologyAction = "none"
+            V.answers.ui = "raise"
+        end)
+        mg_frames(W, 300)
+        eq("MG14 research and management unread", notes(sv), "ok,ok,ok,cannot be read,ok,cannot be read")
+        eq("MG14 each said once", #logs_with(W.env, "the outpost's research could not be read") .. "/"
+            .. #logs_with(W.env, "the outpost's management could not be read") .. "/" .. mg_log_count(), "1/1/2")
+        W = mg_world()
+        W.order = { "food", }
+        W.amounts.wealth = nil
+        sv = select(2, mg_open(W))
+        eq("MG14 no Wealth to read", mg_line(sv, "expedition"), "[2] SEND EXPEDITION | cannot be read | DIM")
+        W = mg_world()
+        W.manager = nil
+        sv = select(2, mg_open(W))
+        mg_frames(W, 300)
+        eq("MG14 no resources at all", sv.stats[1].text:sub(-11) .. " | " .. mg_line(sv, "expedition"),
+            "RESOURCES ? | [2] SEND EXPEDITION | cannot be read | DIM")
+        eq("MG14 no resources at all: one log line", mg_log_count(), 1)
+        -- The items' sync raises: the amounts stay, said once, tried again.
+        W = mg_world()
+        W.answers.sync = "raise"
+        sv = select(2, mg_open(W))
+        mg_frames(W, 300)
+        eq("MG14 the sync raises: the amounts shown, said once", sv.stats[1].text:sub(-23) .. " | " .. mg_log() .. " | "
+            .. mg_log_count() .. "/" .. #logs_with(W.env, "simulated sync failure"),
+            "FOOD ............... 48 | The outpost's items could not be counted (F3): the amounts may be old. | 1/1")
+        W.answers.sync = nil
+        mg_frames(W, 130)
+        eq("MG14 the sync tried again", W.syncs, 1)
+        -- The balance unreadable after a collection.
+        W = mg_world()
+        sv = select(2, mg_open(W))
+        W.answers.collect = "unread"
+        mg_click(W, sv, "collect")
+        eq("MG14 the balance unread after the collection", mg_log(1), "Collecting the taxes failed (F3). Some may have "
+            .. "been moved: check the crew's account.")
+        -- The Trade tab: broken, greyed (its tooltip, with one full stop), not shown after all.
+        W = mg_world()
+        local view
+        view, sv = mg_open(W)
+        view.tab_seen.trade.state, view.tab_seen.trade.tip = "greyed", "Some reason."
+        sv.cmd.trade.button.OnClicked()
+        eq("MG14 Trade greyed: its reason", mg_log(), "ARRANGE TRADES: Some reason.")
+        mg_frames(W, 2)
+        local real_show = Quartermaster.tablet.show_tab
+        Quartermaster.tablet.show_tab = function() return false end
+        sv.cmd.trade.button.OnClicked()
+        Quartermaster.tablet.show_tab = real_show
+        eq("MG14 Trade not shown after all", mg_log(), "The Trade tab could not be shown.")
+        QuartermasterOutpost.trade_tab.state = function() error("simulated state failure", 0) end
+        mg_frames(W, 2)
+        eq("MG14 Trade broken", mg_line(sv, "trade"), "[3] ARRANGE TRADES | the Trade tab is off after an error | DIM")
+        -- The Trade tab's file does not load: the Manager's commands all work.
+        local real_dofile = dofile
+        rawset(_G, "dofile", function(path)
+            if path:find("trade_tab.lua", 1, true) then error("simulated load failure", 0) end
+            return real_dofile(path)
+        end)
+        local ok, seen = pcall(shown)
+        rawset(_G, "dofile", real_dofile)
+        eq("MG14 Trade did not load: the others work", tostring(ok) .. " " .. tostring(seen),
+            "true ok,ok,the Trade tab did not load,ok,ok,ok")
+    end)
+
+    run_test("MG15 the keys' own failures: no key constants, a hotbar that cannot be patched, a key check that raises: the "
+        .. "hotbar works, clicks work, said once", function()
+        local function off(W, sv, line)
+            mg_frames(W, 100)
+            local ran = mg_press(W, "D5")
+            local given = #W.spawned
+            mg_click(W, sv, "device")
+            return tostring(ran) .. " " .. given .. " " .. #W.spawned .. " " .. #logs_with(W.env, line) .. " "
+                .. mg_tab().get_state().log[1].text
+        end
+        local want = "true 0 1 1 The number keys may not work (F3): click the commands instead."
+        local W = mg_world()
+        Keys.NumPad3 = nil
+        local _, sv = mg_open(W)
+        eq("MG15 no key constants", off(W, sv, "the Manager tab's number keys are off: the number keys are not readable"),
+            want)
+        W = mg_world()
+        W.env.fail_patch = "UpdateSlotInput"
+        _, sv = mg_open(W)
+        W.env.fail_patch = nil
+        eq("MG15 no patch", off(W, sv, "the hotbar could not be patched"), want)
+        W = mg_world()
+        W.answers.keys = "raise"
+        _, sv = mg_open(W)
+        eq("MG15 the key check raises", off(W, sv, "simulated key check failure"), want)
+    end)
+
+    run_test("MG13 the package: every qmmanager text the code reads, with its English as the fallback, and no other; the "
+        .. "setting OutpostManager (bool, on) under Features; version 0.3.0 in init.lua and the filelist", function()
+        local function read(path)
+            local f = assert(io.open(addon_dir .. "/" .. path, "rb"))
+            local text = f:read("*a")
+            f:close()
+            return text
+        end
+        local english = read("Texts/English.xml"):gsub("<!%-%-.-%-%->", "")
+        local code = read("Lua/manager_tab.lua")
+        local n = 0
+        for tag, fallback in code:gmatch('text%(%s*"(qmmanager%.[%w]+)"%s*,%s*"([^"]*)"%s*%)') do
+            n = n + 1
+            local plain = tag:gsub("%.", "%%.")
+            eq("MG13 text " .. tag, english:match("<" .. plain .. ">([^<]*)</" .. plain .. ">"), fallback)
+        end
+        local in_file = 0
+        for _ in english:gmatch("<qmmanager%.[%w]+>") do in_file = in_file + 1 end
+        check("MG13 the texts read", n > 50, tostring(n))
+        eq("MG13 no text the code does not read", in_file, n)
+        local settings = read("Config/Settings.xml")
+        check("MG13 the setting", settings:find('<Setting%s+Name="OutpostManager"%s+Type="bool"%s+Value="true"') ~= nil)
+        eq("MG13 under Features", english:match("OutpostManager%.DisplayCategory>([^<]*)<"), "Features")
+        eq("MG13 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.3.0")
+        eq("MG13 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.3.0")
+    end)
+
+    run_test("MG16 the status lines worked out again only when the status changed; which resources are listed is read "
+        .. "once per showing and per ResourceManager: a routine read reads amounts only, a Hidden change shows at the "
+        .. "next showing, a new ResourceManager is listed afresh", function()
+        local W = mg_world()
+        local view, sv = mg_open(W)
+        local function stats()
+            local out = {}
+            for _, entry in ipairs(sv.stats) do out[#out + 1] = entry.text end
+            return table.concat(out, "\n")
+        end
+        local lines, status = sv.lines, mg_tab().get_state().status
+        mg_frames(W, 60)
+        eq("MG16 no read: the same status, the same lines", tostring(mg_tab().get_state().status == status) .. "/"
+            .. tostring(sv.lines == lines), "true/true")
+        local names, hidden = W.name_reads, W.hidden_reads
+        check("MG16 the list read when shown", names > 0 and hidden > 0, names .. "/" .. hidden)
+        W.amounts.food = 47
+        mg_frames(W, 70)
+        check("MG16 a routine read: lines worked out again", sv.lines ~= lines)
+        eq("MG16 the new amount", sv.stats[1].text:sub(-23), "FOOD ............... 47")
+        eq("MG16 a routine read: no name or Hidden read", (W.name_reads - names) .. "/" .. (W.hidden_reads - hidden), "0/0")
+        -- Hidden now: listed until the tab is shown again.
+        W.hidden.food = true
+        mg_frames(W, 130)
+        check("MG16 Hidden: listed until shown again", stats():find("FOOD", 1, true) ~= nil)
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        mg_frames(W, 2)
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 5)
+        eq("MG16 Hidden: gone at the next showing", stats():find("FOOD", 1, true), nil)
+        -- Another ResourceManager (a new outpost data): listed afresh at the next routine read.
+        names = W.name_reads
+        local old = W.manager
+        W.manager = setmetatable({ SyncResourcesWithLoadedOutpostItems = old.SyncResourcesWithLoadedOutpostItems,
+            TryGetResource = old.TryGetResource, }, getmetatable(old))
+        mg_frames(W, 130)
+        check("MG16 a new ResourceManager: listed afresh", W.name_reads > names, W.name_reads .. "/" .. names)
+    end)
+
+    run_test("MG17 the status read over frames on a slow clock: the last status shown until the new one is complete, "
+        .. "new numbers within 10 frames of a command; a read in progress dropped when the tab is left, the window "
+        .. "closes or the round ends", function()
+        local W = mg_world()
+        local view, sv = mg_open(W)
+        local tab = mg_tab()
+        Quartermaster.tablet.clock = slow_clock()
+        local status = tab.get_state().status
+        W.amounts.food = 47
+        W.env.advance(W.env.now + tab.STATUS_INTERVAL)
+        qm_frame(W.env)
+        eq("MG17 a read in progress: the last status kept", tostring(tab.get_state().reading) .. "/"
+            .. tostring(tab.get_state().status == status) .. "/" .. sv.stats[1].text:sub(-23),
+            "true/true/FOOD ............... 48")
+        local frames = 1
+        while tab.get_state().reading and frames < 50 do
+            qm_frame(W.env)
+            frames = frames + 1
+        end
+        check("MG17 over frames", frames >= 3, tostring(frames))
+        eq("MG17 complete: the new status", tostring(tab.get_state().status ~= status) .. "/"
+            .. sv.stats[1].text:sub(-23), "true/FOOD ............... 47")
+        -- A command: its numbers within 10 frames.
+        mg_click(W, sv, "collect")
+        frames = 1
+        while mg_line(sv, "collect") ~= "[1] COLLECT TAXES | nothing due | DIM" and frames < 50 do
+            mg_frames(W, 1)
+            frames = frames + 1
+        end
+        check("MG17 collected: the new numbers within 10 frames", frames <= 10, tostring(frames))
+        -- A command picked while a read is in progress: that read (its numbers from before) dropped at once.
+        W.env.advance(W.env.now + tab.STATUS_INTERVAL)
+        qm_frame(W.env)
+        eq("MG17 a read in progress again", tab.get_state().reading, true)
+        sv.cmd.trade.button.OnClicked()
+        eq("MG17 a command picked: the read dropped", tab.get_state().reading, false)
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        mg_frames(W, 30)
+        -- Dropped: the tab left, the window closed, the round's end.
+        local function start()
+            W.env.advance(W.env.now + tab.STATUS_INTERVAL)
+            qm_frame(W.env)
+            return tab.get_state().reading
+        end
+        eq("MG17 a read started", start(), true)
+        status = tab.get_state().status
+        qm_find(view.root, "qm_tab:manifest").OnClicked()
+        qm_frame(W.env)
+        eq("MG17 the tab left: dropped, the status kept", tostring(tab.get_state().reading) .. "/"
+            .. tostring(tab.get_state().status == status), "false/true")
+        qm_find(view.root, "qm_tab:manager").OnClicked()
+        qm_frame(W.env)
+        eq("MG17 shown again: a read at once", tab.get_state().reading, true)
+        W.put_away(W.captain)
+        qm_frame(W.env)
+        eq("MG17 the window closed: dropped", tab.get_state().reading, false)
+        W.captain._held = { W.tablet, }
+        mg_frames(W, 3)
+        if h.qm_tablet_view(W).tab ~= "manager" then
+            qm_find(h.qm_tablet_view(W).root, "qm_tab:manager").OnClicked()
+        end
+        mg_frames(W, 30)
+        eq("MG17 a read started again", start(), true)
+        W.env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+        eq("MG17 the round's end: dropped", tab.get_state().reading, false)
     end)
 end

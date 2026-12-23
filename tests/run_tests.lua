@@ -338,6 +338,13 @@ end)
 -- Part 2: Integration tests loading the real Quartermaster/Lua/Autorun/init.lua against stubs
 -- =================================================================================================
 
+-- The share of its row a component was last given by the mod, before the row's layout stretched it.
+local function asked_size(comp)
+    local rt = comp.RectTransform
+    if rt.stretched ~= nil and rt.stretched == rt.RelativeSize then return rt.asked end
+    return rt.RelativeSize
+end
+
 local function new_env(opts)
     opts = opts or {}
     local env = {
@@ -854,7 +861,31 @@ local function new_env(opts)
                 end
             end
         end
-        function comp.Recalculate() end
+        -- GUILayoutGroup.Recalculate for a horizontal row that stretches (GUILayoutGroup.cs:124-244): the children not
+        -- ignored share the row, and the stretched share is written over each one's RelativeSize, so a row laid out
+        -- twice starts from the first result, as in the game. Other layouts are not mirrored.
+        function comp.Recalculate()
+            if comp.Stretch ~= true or comp.IsHorizontal ~= true then return end
+            local sum, n = 0, 0
+            for _, c in ipairs(comp._children) do
+                if c.IgnoreLayoutGroups ~= true then
+                    sum = sum + c.RectTransform.RelativeSize.X
+                    n = n + 1
+                end
+            end
+            if sum <= 0 then return end
+            local factor = 1 / (sum + (n - 1) * (comp.RelativeSpacing or 0))
+            for _, c in ipairs(comp._children) do
+                if c.IgnoreLayoutGroups ~= true then
+                    local rt = c.RectTransform
+                    local rs = rt.RelativeSize
+                    if rt.stretched ~= rs then rt.asked = rs end -- the share the mod set, for asked_size
+                    rt.stretched = { X = rs.X * factor, Y = rs.Y, }
+                    rt.RelativeSize = rt.stretched
+                    if c.fit_label ~= nil then c.fit_label() end
+                end
+            end
+        end
         -- GUIComponent.AddToGUIUpdateList: records what the game would update and draw this frame.
         function comp.AddToGUIUpdateList(_ignore_children, _order)
             env.gui_update_list[#env.gui_update_list + 1] = comp
@@ -970,6 +1001,12 @@ local function new_env(opts)
         })
     end
 
+    -- GUITextBlock.OverrideTextColor: the idle, hover, selected and disabled colours, not pressed or hover-selected.
+    local function override_text_color(tb)
+        return function(c)
+            tb.TextColor, tb.HoverTextColor, tb.SelectedTextColor, tb.DisabledTextColor = c, c, c, c
+        end
+    end
     GUI = {
         yScale = env.y_scale,
         Style = { SmallFont = stub_font, Font = stub_font, },
@@ -992,6 +1029,7 @@ local function new_env(opts)
             tb.Font = font or stub_font
             tb.TextScale = 0.85
             tb.TextAlignment = align
+            tb.OverrideTextColor = override_text_color(tb)
             return tb
         end,
         Button = function(rt, text, align, style)
@@ -1001,7 +1039,37 @@ local function new_env(opts)
             btn.Style = style
             btn.OnClicked = nil
             -- GUIButton.TextBlock: its label (GUITextBlock.AutoScaleHorizontal scales the text down to fit).
-            btn.TextBlock = { AutoScaleHorizontal = false, }
+            -- Its hover colour starts black, as the game's button style has it.
+            btn.TextBlock = { AutoScaleHorizontal = false, HoverTextColor = { R = 0, G = 0, B = 0, A = 255, }, }
+            btn.TextBlock.OverrideTextColor = override_text_color(btn.TextBlock)
+            -- The label's scale (GUITextBlock.SetTextPos, GUITextBlock.cs:476-480): with AutoScaleHorizontal it is
+            -- lowered when the text is wider than the button, on a layout and when TextScale is set, and never raised.
+            -- The button's width: its share of its parents' up to the frame, at 1920x1080 (0.4 of it).
+            local block, scale = btn.TextBlock, 1
+            function btn.fit_label()
+                if block.AutoScaleHorizontal ~= true then return end
+                local w, c = 768, btn
+                while c ~= nil and c.RectTransform.RelativeSize ~= nil do
+                    w = w * c.RectTransform.RelativeSize.X
+                    c = c.Parent
+                end
+                local px = stub_font.MeasureString(text).X
+                if px * scale > w then scale = math.max(0.1, w / px) - 0.01 end
+            end
+            setmetatable(block, {
+                __index = function(_, key)
+                    if key == "TextScale" then return scale end
+                    return nil
+                end,
+                __newindex = function(t, key, value)
+                    if key ~= "TextScale" then
+                        rawset(t, key, value)
+                        return
+                    end
+                    scale = value
+                    btn.fit_label()
+                end,
+            })
             return btn
         end,
     }
@@ -1206,10 +1274,16 @@ local function new_env(opts)
             return setmetatable({ _mode = n, }, { __tostring = function() return MODE_NAMES[n] end, })
         end
         local mode = opts_m.hull_status and 1 or 3
+        -- The buttons in their own row (GUIButton.Parent); CreateGUI builds new ones, in a new row (mm.recreate_gui).
         local tab_buttons = {}
-        for n = 1, 3 do
-            tab_buttons[n] = { _clr_type = "Barotrauma.GUIButton", UserData = mode_value(n), Selected = n == mode, }
+        local function build_tab_buttons()
+            local row = { _clr_type = "Barotrauma.GUILayoutGroup", Visible = true, }
+            for n = 1, 3 do
+                tab_buttons[n] = { _clr_type = "Barotrauma.GUIButton", UserData = mode_value(n), Selected = n == mode,
+                    Parent = row, }
+            end
         end
+        build_tab_buttons()
         local priv = {
             searchedPrefab = nil,
             miniMapFrame = opts_m.framed and { _clr_type = "Barotrauma.GUIFrame", } or nil,
@@ -1243,6 +1317,7 @@ local function new_env(opts)
                 mm.hud_updates[#mm.hud_updates + 1] = { character = character, dt = dt, cam = cam, }
                 if mm.recreate_gui then
                     mm.recreate_gui = false
+                    build_tab_buttons()
                     mm.GuiFrame.ClearChildren()
                 end
             end
@@ -7427,10 +7502,14 @@ local function qm_locate_world(env)
     W.docked_sub = { _clr_type = "Barotrauma.Submarine", TeamID = "Team1", }
     W.other_sub = { _clr_type = "Barotrauma.Submarine", TeamID = "Team2", }
     -- Submarine.IsEntityFoundOnThisSub (Submarine.cs:2540-2565): on this sub, or with connected subs on a docked one
-    -- of the same team and type.
-    function sub.IsEntityFoundOnThisSub(entity, connected)
+    -- of the same team and type; with allowDifferentType (the 4th argument) also on a docked one of another type
+    -- (W.docked_types: { [sub] = true }, a docked outpost) of the same team unless allowDifferentTeam (Submarine.cs:2558).
+    W.docked_types = {}
+    function sub.IsEntityFoundOnThisSub(entity, connected, any_team, any_type)
         local on = entity.Submarine
-        return on == sub or (connected == true and on ~= nil and on == W.docked_sub)
+        if on == sub or (connected == true and on ~= nil and on == W.docked_sub) then return true end
+        return connected == true and any_type == true and on ~= nil and W.docked_types[on] == true
+            and (any_team == true or on.TeamID == sub.TeamID)
     end
     for _, it in ipairs(W.sub_items) do
         it.Submarine = sub
@@ -14861,7 +14940,8 @@ run_test("SL21 a read's work a frame is bounded by the mod's clock: it stops onc
 end)
 
 run_test("SL22 the game's list call: once per read and timed; the next periodic read no sooner than READ_INTERVAL and "
-    .. "50 times its duration after the last; at once after a sale; a slow one said once per load", function()
+    .. "500 times its duration after the last, 30 s at most; 50 times when the tab was left and is shown again; at once "
+    .. "after a sale; a slow one said once per load", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local tablet = Quartermaster.tablet
@@ -14878,21 +14958,38 @@ run_test("SL22 the game's list call: once per read and timed; the next periodic 
     end
     qm_think(env)
     local view = sl_view(W)
+    eq("SL22 a fast list (1 ms): READ_INTERVAL", sell.wait(0.001, false), sell.READ_INTERVAL)
+    check("SL22 a 10 ms list: 5 s", math.abs(sell.wait(0.010, false) - 5) < 0.001, tostring(sell.wait(0.010, false)))
+    eq("SL22 a 100 ms list: 30 s at most", sell.wait(0.1, false), 30)
+    check("SL22 a 100 ms list, the tab shown again: 5 s", math.abs(sell.wait(0.1, true) - 5) < 0.001,
+        tostring(sell.wait(0.1, true)))
+    eq("SL22 a very slow list, the tab shown again: 30 s at most", sell.wait(2, true), 30)
     sl_open(env, view)
     eq("SL22 shown: read at once, one list call", W.reads, 1)
-    for _ = 1, 4 do
+    for _ = 1, 29 do
         env.now = env.now + 1
         qm_frame(env)
     end
-    eq("SL22 4 s later (READ_INTERVAL passed): no read yet, 50 x 100 ms is 5 s", W.reads, 1)
+    eq("SL22 29 s later: no read yet", W.reads, 1)
     env.now = env.now + 1.01
     sl_settle(env, view)
-    eq("SL22 5 s later: read", W.reads, 2)
+    eq("SL22 30 s later: read", W.reads, 2)
     eq("SL22 a slow list said, with its numbers", qm_count_logs(env, "the game's list of sellable items took 100.0 ms",
         "5 items", "frames"), 1)
-    env.now = env.now + 5.01
+    -- Another tab and back: the old list shows meanwhile, read again once 5 s (50 x 100 ms) have passed since the last.
+    view.tab_buttons.manifest.OnClicked()
+    env.now = env.now + 4
+    qm_frame(env)
+    view.tab_buttons.sell.OnClicked()
+    qm_frame(env)
+    eq("SL22 back 4 s after the last read: not read again", W.reads, 2)
+    check("SL22 the last list still shown", Quartermaster.sell_tab.get_sell().result ~= nil, "no list")
+    env.now = env.now + 1.01
     sl_settle(env, view)
-    eq("SL22 the next: read", W.reads, 3)
+    eq("SL22 5 s after it: read", W.reads, 3)
+    env.now = env.now + 5.01
+    qm_frame(env)
+    eq("SL22 staying on the tab: the long wait again", W.reads, 3)
     eq("SL22 said once per load", qm_count_logs(env, "the game's list of sellable items took"), 1)
     -- A sale: the list read again at once.
     sl_click(view, "divingknife", 0, "qm_sell_more")
@@ -17095,7 +17192,7 @@ run_test("SG8 the Sell footer: with Suggest hidden, as before Suggest (cart 0.56
         local out = {}
         for _, c in ipairs(sv.footer._children) do
             if c.Visible ~= false and not c.IgnoreLayoutGroups then
-                out[#out + 1] = tostring(c.UserData) .. "=" .. tostring(c.RectTransform.RelativeSize.X)
+                out[#out + 1] = tostring(c.UserData) .. "=" .. tostring(asked_size(c).X)
             end
         end
         return table.concat(out, ",")
@@ -17252,8 +17349,8 @@ run_test("WN2 the Sell rows show each item's icon left of its name, as a Manifes
     check("WN2 the item's inventory icon, as the Manifest's", first.Sprite == W.P.knife.InventoryIcon
         and manifest_icon.Sprite == W.P.revolver.InventoryIcon)
     eq("WN2 the name right after it", head._children[2].UserData, "qm_sell_name")
-    eq("WN2 the same size as a Manifest row's icon", first.RectTransform.RelativeSize.X .. "x" .. first.RectTransform.RelativeSize.Y,
-        manifest_icon.RectTransform.RelativeSize.X .. "x" .. manifest_icon.RectTransform.RelativeSize.Y)
+    eq("WN2 the same size as a Manifest row's icon", asked_size(first).X .. "x" .. asked_size(first).Y,
+        asked_size(manifest_icon).X .. "x" .. asked_size(manifest_icon).Y)
     eq("WN2 not focusable (clicks and tooltips are the row's)", first.CanBeFocused, false)
     local rev = sl_head(view, "revolver")._children[1]
     check("WN2 each row its own item's icon", rev.Sprite == W.P.revolver.InventoryIcon)
@@ -17324,7 +17421,7 @@ run_test("WN3 a held tablet's Item Finder tab has the Manifest's close button, i
     local close_w = view.close_button.RectTransform.RelativeSize.X / wn_width_sum(header) * root_rs.X
     local g_rs, g_off = group.RectTransform.RelativeSize, group.RectTransform.RelativeOffset
     local g_width, g_n = wn_width_sum(group)
-    local g_sum = g_width + (g_n - 1) * group.RelativeSpacing
+    local g_sum = g_width + (g_n - 1) * (group.RelativeSpacing or 0)
     local finder_close_w = close.RectTransform.RelativeSize.X / g_sum * g_rs.X
     eq("WN3 top right", group.RectTransform.Anchor, "TopRight")
     check("WN3 inset from the right as the Manifest's", math.abs(g_off.X - (1 - root_rs.X) / 2) < 0.002, tostring(g_off.X))
@@ -18199,14 +18296,50 @@ run_test("MD6b a window opened with Sell off and a tab module on: Sell hidden on
         end
         eq("MD6b " .. name .. ": four tabs", shown, 4)
     end
-    -- The finder's row starts right of its mode buttons: three of 0.25 in a group 0.5 of the finder's inner frame
-    -- (MiniMap.cs:241-264), the frame less GUIStyle.ItemFrameMargin (50 pixels wide at 1920x1080, scaled with the
-    -- screen, GUIStyle.cs:207-211, 310), centred; at the frame's 768 pixels they end at 294.
-    local margin = 50
-    local mode_right = (margin / 2 + 0.375 * (frame_px - margin)) / frame_px
-    local row_left = 1 - tablet.FINDER_TABS_OFFSET[1] - tablet.FINDER_TABS_SIZE[1]
-    check("MD6b the finder's row clears its mode buttons (" .. string.format("%.0f of %.0f", row_left * frame_px,
-        mode_right * frame_px) .. " pixels)", row_left > mode_right)
+    -- The finder's own mode buttons, under its row of tabs, are hidden, and the new ones after its CreateGUI too.
+    eq("MD6b the finder's mode buttons hidden", mm.tab_buttons[1].Parent.Visible, false)
+    local old_row = mm.tab_buttons[1].Parent
+    mm.recreate_gui = true
+    mm.UpdateHUD(W.captain, 0.02, nil) -- the game's own, for a tablet in the hand
+    qm_frame(env)
+    check("MD6b new ones after a rebuild", mm.tab_buttons[1].Parent ~= old_row)
+    eq("MD6b hidden again", mm.tab_buttons[1].Parent.Visible, false)
+    -- The same row on both frames: every part at the same place and width.
+    local function row_look(set)
+        local out = {}
+        for i, part in ipairs(set.row) do out[i] = string.format("%.4f", part[1].RectTransform.RelativeSize.X) end
+        return table.concat(out, " ") .. " x " .. string.format("%.3f", #set.row)
+    end
+    local f_set = view.finder.buttons
+    eq("MD6b the two rows the same", row_look(f_set), row_look(view.tab_buttons))
+    -- A tab hidden and shown again, twice over: the row and the labels' sizes as they were, whatever came before.
+    local function labels_look(set)
+        local out = {}
+        for _, id in ipairs({ "manifest", "finder", "sell", "stub", }) do
+            out[#out + 1] = string.format("%.2f", set[id].TextBlock.TextScale)
+        end
+        return table.concat(out, " ")
+    end
+    local widths, scales = row_look(f_set), labels_look(f_set)
+    f_set.sell.TextBlock.TextScale = 0.2
+    for _ = 1, 2 do
+        env.settings.SellingEnabled.Value = false
+        qm_frame(env)
+        env.settings.StubTab.Value = false
+        qm_frame(env)
+        env.settings.SellingEnabled.Value = true
+        qm_frame(env)
+        env.settings.StubTab.Value = true
+        qm_frame(env)
+    end
+    eq("MD6b toggled: the widths as before", row_look(f_set), widths)
+    eq("MD6b toggled: the labels as before", labels_look(f_set), scales)
+    eq("MD6b toggled: the header too", row_look(view.tab_buttons), widths)
+    -- Another resolution: no tab comes or goes, the row's width does.
+    f_set.sell.TextBlock.TextScale = 0.2
+    f_set.group.Rect = { Width = f_set.group.Rect.Width + 100, Height = f_set.group.Rect.Height, }
+    qm_frame(env)
+    eq("MD6b a wider row: the labels fitted again", labels_look(f_set), scales)
 
     -- A tab whose switch is off when its window opens, its state with no tooltip: hidden on both frames.
     env = new_env({ multiplayer = false, })
@@ -18306,7 +18439,7 @@ run_test("MD8 the Item Finder row's close button is as wide as the Manifest's an
     local close_w = view.close_button.RectTransform.RelativeSize.X / wn_width_sum(view.close_button.Parent)
         * root.RectTransform.RelativeSize.X
     local g_width, g_n = wn_width_sum(group)
-    local g_sum = g_width + (g_n - 1) * group.RelativeSpacing
+    local g_sum = g_width + (g_n - 1) * (group.RelativeSpacing or 0)
     local finder_close_w = close.RectTransform.RelativeSize.X / g_sum * group.RectTransform.RelativeSize.X
     check("MD8 WN3 with four tabs: as wide as the Manifest's", math.abs(finder_close_w - close_w) < 0.002,
         finder_close_w .. " vs " .. close_w)
@@ -21378,12 +21511,15 @@ local function buy_tests()
             eq("BY18 Sell: said", bw_last_message(env2), "Quartermaster was reloaded; nothing was sold.")
         end)
 
-        run_test("BY19 a tab module may not take the id close_for (the window's own field)", function()
-            local env = new_env({ multiplayer = false, })
-            local stub = md_stub_tab(env, { id = "close_for", })
-            md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
-            eq("BY19 refused, said once", qm_count_logs(env, "qm_stub_tab disabled", "the tab id close_for is taken"), 1)
-        end)
+        for _, id in ipairs({ "row", "laid_px", }) do
+            run_test("BY19 a tab module may not take the id " .. id .. " (the window's own field)", function()
+                local env = new_env({ multiplayer = false, })
+                local stub = md_stub_tab(env, { id = id, })
+                md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
+                eq("BY19 refused, said once", qm_count_logs(env, "qm_stub_tab disabled", "the tab id " .. id .. " is taken"),
+                    1)
+            end)
+        end
 
         run_test("BY14b the read a unit of work a frame once past its budget: a store begun or one stock entry walked, an "
             .. "entry read, an item type's lines sorted; the item types sorted in a frame of their own, by name (lower "
@@ -21704,11 +21840,12 @@ local function outpost_tests()
     local function container() return { _clr_type = QM_COMP .. "ItemContainer", } end
 
     -- The Locate world, the captain's tablet a finder tablet, the main sub of type Player (Submarine.Info.Type), and the
-    -- crew's own outpost (Level.IsLoadedTeam1Outpost: type Outpost, team Team1, OutpostGenerator.cs:2108): W.outpost_sub,
-    -- its items W.outpost_items (outpost.GetItems(true) gives them; the main sub's never include them, Submarine.cs:
-    -- 2540-2565), W.at_outpost(it) moves an item there. On it, in its store room: a cabinet with two Diving Knives, a Wire
-    -- loose, a revolver an outpost NPC carries (W.npc, in Character.CharacterList, not crew) and a welding tool the
-    -- captain carries. W.place: a place listing it, "ok" while W.place_state is "ok" (W.add_place adds it).
+    -- crew's own outpost (Level.IsLoadedTeam1Outpost: type Outpost, team Team1, OutpostGenerator.cs:2108), docked to the
+    -- main sub (W.docked_types): W.outpost_sub, its items W.outpost_items (outpost.GetItems(true) gives them; the main
+    -- sub's never include them, Submarine.cs:2540-2565), W.at_outpost(it) moves an item there. On it, in its store room: a
+    -- cabinet with two Diving Knives, a Wire loose, a revolver an outpost NPC carries (W.npc, in Character.CharacterList,
+    -- not crew) and a welding tool the captain carries. W.place: a place listing it, "ok" while W.place_state is "ok"
+    -- (W.add_place adds it).
     local function op_world(env)
         local W = qm_locate_world(env)
         W.mm = qm_finder_tablet(env, W, W.tablet)
@@ -21722,6 +21859,8 @@ local function outpost_tests()
             return make_iter(list)
         end
         function outpost.IsEntityFoundOnThisSub(entity) return entity.Submarine == outpost end
+        -- The main sub docked to it: found from the main sub only by the call that allows another type.
+        W.docked_types[outpost] = true
         function W.at_outpost(it)
             for i = #W.sub_items, 1, -1 do
                 if W.sub_items[i] == it then table.remove(W.sub_items, i) end
@@ -21873,6 +22012,9 @@ local function outpost_tests()
         eq("OP2 none ok: nothing built", qm_find(view.root, "qm_search_row"), nil)
         eq("OP2 none ok: the outpost never counted", W.outpost_scans, 0)
         local at = op_index(view.root, view.search)
+        -- Where the root's vertical layout put the box (GUILayoutGroup.Recalculate writes a child's offsets).
+        view.search.RectTransform.RelativeOffset = { X = 0, Y = 0.03, }
+        view.search.RectTransform.AbsoluteOffset = { X = 0, Y = 37, }
 
         W.place_state = "ok"
         qm_frame(env)
@@ -21880,7 +22022,9 @@ local function outpost_tests()
         check("OP2 ok: the switch built", row ~= nil)
         eq("OP2 ok: the row where the search box was", view.root._children[at], row)
         eq("OP2 ok: the search box first in it", row._children[1], view.search)
-        eq("OP2 ok: shortened", view.search.RectTransform.RelativeSize.X, Quartermaster.tablet.PLACE_SEARCH_WIDTH)
+        local s_rt = view.search.RectTransform
+        eq("OP2 ok: the box at the top of its row, not a row lower", s_rt.RelativeOffset.Y .. "/" .. s_rt.AbsoluteOffset.Y, "0/0")
+        eq("OP2 ok: shortened", asked_size(view.search).X, Quartermaster.tablet.PLACE_SEARCH_WIDTH)
         local sub_b, out_b = op_button(view, "sub"), op_button(view, "outpost")
         eq("OP2 ok: the labels", sub_b.Text.Value .. "|" .. out_b.Text.Value, "Submarine|Outpost")
         eq("OP2 ok: both shown, the submarine selected", tostring(sub_b.Visible) .. "/" .. tostring(out_b.Visible) .. "/"
@@ -22527,6 +22671,265 @@ local function outpost_tests()
         eq("OP13 ashore, the outpost listed: ready on its terminal", qm_locate_look(view, "divingknife"), "ready")
         eq("OP13 nothing logged", #qm_tablet_logs(env), 0)
     end)
+
+    -- The place finder world: op_world with a stub tab module, the Quartermaster Terminal a fixed device, one attached at
+    -- the outpost (W.term, its MiniMap W.term_mm) that W.place's finder() returns (W.place_finder), and the captain aboard
+    -- the main sub with his tablet stowed in its armory cabinet (opts.stow false: in his hands). opts.needs_tablet false:
+    -- HotkeyNeedsTablet off.
+    local function op_pf_world(opts)
+        opts = opts or {}
+        local env = new_env({ multiplayer = false, })
+        if opts.needs_tablet == false then env.settings.HotkeyNeedsTablet.Value = false end
+        local stub = md_stub_tab(env)
+        md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
+        local W = op_world(env)
+        W.env, W.stub = env, stub
+        W.term, W.term_mm = op_terminal(env, W, W.outpost_sub, function() return W.outpost_items end)
+        Quartermaster.tablet.add_device("quartermasterterminal")
+        W.place_finder = W.term
+        W.place.finder = function() return W.place_finder end
+        W.add_place()
+        if opts.stow ~= false then qm_stow(W) end
+        return W
+    end
+    -- The hotkey's window opened, the outpost listed. Returns the view.
+    local function op_pf_open(W)
+        qm_press(W.env)
+        qm_think(W.env)
+        local hv = Quartermaster.tablet.get_hotkey_view()
+        op_pick(W.env, hv, "outpost")
+        return hv
+    end
+    -- Which finder a view has: "device", "tablet", "nil" or "other", and its Item Finder tab's state.
+    local function op_pf_finder(W, view)
+        local f = view.finder
+        local which = f == nil and "nil" or (f.comp == W.term_mm and "device") or (f.comp == W.mm and "tablet") or "other"
+        return which .. "/" .. tostring(view.finder_state)
+    end
+
+    run_test("OP14 the hotkey's window, a place's finder device listed: aboard the sub its Item Finder tab shows the "
+        .. "outpost terminal's finder (drawn and updated by the mod), Locate on an outpost row searches it and shows the "
+        .. "tab; the submarine picked: the tablet's again, the search dropped; ashore too; with no tablet still the device's",
+        function()
+        local W = op_pf_world()
+        local env, tablet = W.env, Quartermaster.tablet
+        qm_press(env)
+        qm_think(env)
+        local hv = tablet.get_hotkey_view()
+        eq("OP14 the submarine listed: the tablet's finder", op_pf_finder(W, hv), "tablet/ok")
+        op_pick(env, hv, "outpost")
+        eq("OP14 the outpost listed, aboard: the device's finder", op_pf_finder(W, hv), "device/ok")
+        eq("OP14 on the Manifest: both finders hidden", tostring(W.term_mm.GuiFrame.Visible) .. "/"
+            .. tostring(W.mm.GuiFrame.Visible), "false/false")
+        hv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("OP14 the Item Finder tab shows the device's frame", qm_tab_look(hv, W.term_mm), "finder")
+        check("OP14 the device's finder drawn, the tablet's not", qm_shown(env, W.term_mm.GuiFrame)
+            and not qm_shown(env, W.mm.GuiFrame) and W.mm.GuiFrame.Visible == false)
+        eq("OP14 the device's finder updated by the mod", #W.term_mm.hud_updates, 1)
+        hv.tab_buttons.manifest.OnClicked()
+        qm_frame(env)
+        eq("OP14 an outpost row: ready", qm_locate_look(hv, "divingknife"), "ready")
+        qm_click_locate(env, hv, "divingknife")
+        eq("OP14 Locate searched the device", #W.term_mm.searches .. "/" .. #W.mm.searches, "1/0")
+        eq("OP14 Locate showed the Item Finder tab", qm_tab_look(hv, W.term_mm), "finder")
+        eq("OP14 located", tablet.locate.located_pid(), "divingknife")
+        for _ = 1, 5 do qm_frame(env) end
+        eq("OP14 still located aboard", tablet.locate.located_pid(), "divingknife")
+        hv.tab_buttons.manifest.OnClicked()
+        op_pick(env, hv, "sub")
+        eq("OP14 the submarine picked: the tablet's finder", op_pf_finder(W, hv), "tablet/ok")
+        check("OP14 the submarine picked: the search dropped", tablet.locate.located_pid() == nil
+            and W.term_mm.searchedPrefab == nil)
+        hv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("OP14 the Item Finder tab: the tablet's frame", qm_tab_look(hv, W.mm), "finder")
+        check("OP14 the device's frame hidden, not drawn", W.term_mm.GuiFrame.Visible == false
+            and not qm_shown(env, W.term_mm.GuiFrame))
+        hv.tab_buttons.manifest.OnClicked()
+        -- Ashore at the outpost: the same.
+        W.captain.Submarine = W.outpost_sub
+        op_pick(env, hv, "outpost")
+        eq("OP14 ashore: the device's finder", op_pf_finder(W, hv), "device/ok")
+        eq("OP14 nothing logged", #qm_tablet_logs(env), 0)
+
+        -- HotkeyNeedsTablet off and no tablet: the submarine's tab has none, the outpost's the device's.
+        W = op_pf_world({ needs_tablet = false, })
+        env, tablet = W.env, Quartermaster.tablet
+        qm_unlist(W, W.tablet)
+        qm_press(env)
+        qm_think(env)
+        hv = tablet.get_hotkey_view()
+        eq("OP14 no tablet: no finder on the submarine", op_pf_finder(W, hv), "nil/none")
+        op_pick(env, hv, "outpost")
+        eq("OP14 no tablet, the outpost listed: the device's finder", op_pf_finder(W, hv), "device/ok")
+        hv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("OP14 no tablet: its Item Finder tab", qm_tab_look(hv, W.term_mm), "finder")
+        eq("OP14 no tablet: nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    run_test("OP15 a place's finder device refused falls back to the hotkey tablet's finder and state: none, removed, not "
+        .. "a fixed device, no MiniMap, another team, the player's sub not docked to it, in the water, a finder() that "
+        .. "throws (logged once, the place hidden)", function()
+        local cases = {
+            { "none", function(W) W.place_finder = nil end, "tablet/ok", },
+            { "removed", function(W) W.term.Removed = true end, "tablet/ok", },
+            { "not a fixed device", function(W)
+                W.place_finder = W.finder(nil, 0, { hud = true, framed = true, sub = W.outpost_sub, })
+            end, "tablet/ok", },
+            { "no MiniMap", function(W)
+                W.place_finder = W.at_outpost(W.item(W.P.terminal, { holdable(true), { _clr_type = QM_COMP .. "ItemComponent",
+                    CanBeSelected = true, GuiFrame = W.env.new_frame(), }, }, { hull = W.hulls.engine, }))
+            end, "tablet/ok", },
+            { "another team", function(W)
+                W.env.settings.HotkeyNeedsTablet.Value = false
+                W.captain.TeamID = "Team2"
+            end, "nil/none", },
+            { "not docked", function(W) W.docked_types[W.outpost_sub] = nil end, "tablet/ok", },
+            { "in the water", function(W) W.captain.Submarine = nil end, "tablet/ok", },
+        }
+        for _, case in ipairs(cases) do
+            local W = op_pf_world()
+            case[2](W)
+            local hv = op_pf_open(W)
+            local label = "OP15 " .. case[1]
+            eq(label .. ": the outpost listed", Quartermaster.tablet.place(), "outpost")
+            eq(label .. ": today's finder", op_pf_finder(W, hv), case[3])
+            hv.tab_buttons.finder.OnClicked()
+            qm_frame(W.env)
+            check(label .. ": the device's finder never drawn", not qm_shown(W.env, W.term_mm.GuiFrame)
+                and W.term_mm.gui_adds == 0)
+            eq(label .. ": an outpost row's Locate not ready (no device in reach)", qm_locate_look(hv, "divingknife") ~= "ready",
+                true)
+            eq(label .. ": nothing logged", #qm_tablet_logs(W.env), 0)
+        end
+
+        local W = op_pf_world()
+        local hv = op_pf_open(W)
+        eq("OP15 throws: first the device's", op_pf_finder(W, hv), "device/ok")
+        W.place.finder = function() error("simulated place finder failure", 0) end
+        qm_frame(W.env)
+        eq("OP15 throws: the place hidden at once, the submarine listed", Quartermaster.tablet.place(), "sub")
+        for _ = 1, 2 do qm_frame(W.env) end
+        eq("OP15 throws: logged once", qm_count_logs(W.env, "tablet error", "place outpost.finder", "simulated place"), 1)
+        eq("OP15 throws: the tablet's finder", op_pf_finder(W, hv), "tablet/ok")
+        eq("OP15 throws: the device's frame hidden", W.term_mm.GuiFrame.Visible, false)
+    end)
+
+    run_test("OP16 a held tablet's window with a place's finder device listed keeps its own finder, and Locate on an "
+        .. "outpost row searches the device across the dock; without finder() that row is greyed as before", function()
+        local W = op_pf_world({ stow = false, })
+        qm_think(W.env)
+        local view = qm_tablet_view(W)
+        op_pick(W.env, view, "outpost")
+        eq("OP16 its own finder", op_pf_finder(W, view), "tablet/ok")
+        eq("OP16 an outpost row: ready", qm_locate_look(view, "divingknife"), "ready")
+        qm_click_locate(W.env, view, "divingknife")
+        eq("OP16 searched on the device, not the tablet", #W.term_mm.searches .. "/" .. #W.mm.searches, "1/0")
+        eq("OP16 the window stays on the Manifest", view.tab, "manifest")
+        eq("OP16 located", Quartermaster.tablet.locate.located_pid(), "divingknife")
+        for _ = 1, 10 do
+            W.env.advance(W.env.now + 0.1)
+            qm_frame(W.env)
+        end
+        eq("OP16 still located", Quartermaster.tablet.locate.located_pid(), "divingknife")
+        eq("OP16 nothing logged", #qm_tablet_logs(W.env), 0)
+
+        W = op_pf_world({ stow = false, })
+        W.place.finder = nil
+        qm_think(W.env)
+        view = qm_tablet_view(W)
+        op_pick(W.env, view, "outpost")
+        eq("OP16 no finder(): an outpost row greyed, the terminal out of reach", qm_tip(qm_locate_button(view, "divingknife")),
+            "The Item Finder only shows the place the tablet is in.")
+
+        -- Only the place's own device counts across the dock: with it unable to search (no power), a second terminal
+        -- at the outpost keeps the rule of where the player is, and the row is not ready.
+        W = op_pf_world({ stow = false, })
+        local _, other_mm = op_terminal(W.env, W, W.outpost_sub, function() return W.outpost_items end)
+        W.term_mm.HasPower = false
+        qm_think(W.env)
+        view = qm_tablet_view(W)
+        op_pick(W.env, view, "outpost")
+        check("OP16 another device at the outpost does not count across the dock",
+            qm_locate_look(view, "divingknife") ~= "ready", qm_locate_look(view, "divingknife"))
+        qm_click_locate(W.env, view, "divingknife")
+        eq("OP16 nothing searched on either", #W.term_mm.searches .. "/" .. #other_mm.searches, "0/0")
+        -- The same device with power: ready (the row above was greyed for that reason alone).
+        W.term_mm.HasPower = true
+        W.env.advance(W.env.now + 2)
+        qm_think(W.env)
+        eq("OP16 the place's own device with power: ready", qm_locate_look(view, "divingknife"), "ready")
+    end)
+
+    run_test("OP17 leaving the place's finder device: a tab module shown, the place hidden, round end, the window closed "
+        .. "and opened each give the tablet's finder with the device's frame hidden; its own window afterwards opens and "
+        .. "works, its tab row its own", function()
+        local leave = {
+            { "a tab module shown", function(W, hv)
+                hv.tab_buttons.stub.OnClicked()
+                qm_frame(W.env)
+            end, },
+            { "the place hidden", function(W)
+                W.place_state = "hidden"
+                qm_frame(W.env)
+                qm_frame(W.env)
+            end, },
+            { "round end", function(W)
+                W.env.hooks.roundEnd["Quartermaster.tablet.roundEnd"]()
+                qm_frame(W.env)
+                qm_press(W.env)
+                qm_frame(W.env)
+            end, },
+            { "closed and opened", function(W)
+                qm_press(W.env)
+                eq("OP17 closed: the device's frame hidden", W.term_mm.GuiFrame.Visible, false)
+                qm_press(W.env)
+                qm_frame(W.env)
+            end, },
+        }
+        for _, case in ipairs(leave) do
+            local W = op_pf_world()
+            local hv = op_pf_open(W)
+            hv.tab_buttons.finder.OnClicked()
+            qm_frame(W.env)
+            local label = "OP17 " .. case[1]
+            eq(label .. ": on the device's finder", qm_tab_look(hv, W.term_mm), "finder")
+            case[2](W, hv)
+            eq(label .. ": the submarine", Quartermaster.tablet.place(), "sub")
+            eq(label .. ": the tablet's finder", op_pf_finder(W, hv), "tablet/ok")
+            check(label .. ": the device's frame hidden, not drawn", W.term_mm.GuiFrame.Visible == false
+                and not qm_shown(W.env, W.term_mm.GuiFrame))
+            eq(label .. ": nothing logged", #qm_tablet_logs(W.env), 0)
+        end
+
+        -- The hotkey on the device's finder, then the terminal selected at the outpost: its window, its tab row its own.
+        local W = op_pf_world()
+        local env = W.env
+        local hv = op_pf_open(W)
+        hv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        W.captain.Submarine = W.outpost_sub
+        W.captain.SelectedItem = W.term
+        qm_think(env)
+        local dv = Quartermaster.tablet.get_views()[W.term.ID]
+        check("OP17 its window", dv ~= nil and dv.frame.Visible == true)
+        eq("OP17 the hotkey's window closed", qm_hotkey_open(), false)
+        eq("OP17 its window on the Manifest, the finder hidden", qm_tab_look(dv, W.term_mm), "manifest")
+        dv.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("OP17 its Item Finder tab", qm_tab_look(dv, W.term_mm), "finder")
+        -- A tab module turned off writes every window's tab rows: the closed hotkey window's not over the device's.
+        W.stub.throw.state = true
+        qm_frame(env)
+        eq("OP17 a tab turned off: its tab row still its own", qm_tab_look(dv, W.term_mm), "finder")
+        qm_finder_group(W.term_mm).FindChild("qm_close", false).OnClicked()
+        eq("OP17 the finder row's close: the device deselected", W.captain.SelectedItem, nil)
+        qm_frame(env)
+        eq("OP17 closed: its finder hidden", W.term_mm.GuiFrame.Visible, false)
+        eq("OP17 only the stub's failure logged", #qm_tablet_logs(env), 1)
+    end)
 end
 outpost_tests()
 
@@ -22537,6 +22940,12 @@ dofile(script_dir .. "/outpost_addon.lua")({
     qm_tablet_logs = qm_tablet_logs, qm_finder_tablet = qm_finder_tablet, qm_press = qm_press, QM_COMP = QM_COMP, QM_CAT = QM_CAT,
     qm_count_logs = qm_count_logs, sg_prefab = sg_prefab, addon_dir = script_dir .. "/../Quartermaster-Outpost",
     mod_dir = mod_dir,
+})
+-- The add-on's Trade tab (tests/outpost_trade.lua), given the same harness.
+dofile(script_dir .. "/outpost_trade.lua")({
+    run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, qm_world = qm_world,
+    qm_frame = qm_frame, qm_find = qm_find, qm_tablet_view = qm_tablet_view, qm_tablet_logs = qm_tablet_logs,
+    QM_CAT = QM_CAT, addon_dir = script_dir .. "/../Quartermaster-Outpost",
 })
 
 -- Summary -----------------------------------------------------------------------------------------

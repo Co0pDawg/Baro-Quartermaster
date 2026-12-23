@@ -8,9 +8,13 @@
 -- them, move.lua). Single player only: in multiplayer the list and Suggest work and Transfer is greyed.
 --
 -- Reading: both sides with Quartermaster's manifest.new_pass (the outpost, then the main sub, each sub.GetItems(true)),
--- then each record sorted into lines and the counts needs.lua takes, all within READ_BUDGET seconds a frame; a read
--- starts when the tab is shown, after a transfer, and READ_INTERVAL seconds after the last one ended (or failed). A
--- read that fails (a pass, or working out the lines) keeps the last list and says so once per run of failures. Items the
+-- then each record sorted into lines and the counts needs.lua takes, then each side's lines sorted and the rest worked
+-- out, each its own unit of work, within READ_BUDGET seconds a frame for the first read and one after a transfer, and
+-- READ_BUDGET_ROUTINE for the others; a read starts when the tab is shown, after a transfer, and READ_INTERVAL seconds
+-- after the last one ended (or failed). A read that shows the same as the last one (the same lines, counts, labels,
+-- categories, other-side counts and items left out) replaces it without a new version, so nothing is walked or written
+-- again. A read that fails (a pass, or working out the lines) keeps the last list and says so once per run of
+-- failures. Items the
 -- read could not read, and records that raise while their line is worked out (logged once), are left out with the
 -- window's partial note above the list. A copy at full condition that holds nothing is a line's clean full copy, the
 -- only kind Suggest counts and picks; one that holds something (a loaded gun) is listed after them with the part-used
@@ -34,12 +38,14 @@ M.KEEP_SETTING = "OutpostKeep"
 M.SIDE_TAKE, M.SIDE_SEND = "take", "send"
 -- Each side's items come from: the outpost (Take to sub) or the sub (Send to outpost).
 M.FROM = { take = "outpost", send = "sub", }
--- Seconds of reading one frame may take (on win.clock), after one unit of work at least; the items one manifest.step
--- reads between two looks at the clock; seconds from the end of one read to the next.
+-- Seconds of reading one frame may take (on win.clock), after one unit of work at least: the first read and one after a
+-- transfer, and the others; the items one manifest.step reads between two looks at the clock; seconds from the end of
+-- one read to the next.
 M.READ_BUDGET = 0.003
+M.READ_BUDGET_ROUTINE = 0.0015
 M.PASS_CHUNK = 20
-M.READ_INTERVAL = 3
--- Seconds of list building one frame may take.
+M.READ_INTERVAL = 10
+-- Seconds of list building and text writing one frame may take, after one line at least.
 M.RENDER_BUDGET = 0.003
 -- Message colours: GUIStyle.Green-like for done, GUIStyle.Red (GUIStyle.cs:273) for a problem.
 M.MESSAGE_COLOR = { 117, 211, 86, 255, }
@@ -47,8 +53,10 @@ M.WARN_COLOR = { 255, 102, 102, 255, }
 -- Genetic material is in no rule; its lines need no words.
 M.GENE_WORDS = { clean = "", tainted = "", combined = "", }
 -- A line's columns (shares of the row): icon (the window's ROW_ICON_SIZE), name, here, other side, the picker (0.29,
--- ui.picker), reason and Locate; without Locate the reason takes its share.
-M.COLUMNS = { name = 0.29, here = 0.07, other = 0.07, reason = 0.13, locate = 0.08, }
+-- ui.picker), reason and Locate; without Locate the reason takes its share. The other side's count ("Outpost: 102")
+-- and the reason ("for you, to sell") have the room their longest usual text needs at 1920x1080, and shrink to fit
+-- past it (build_entry): a text wider than its column ran under the buttons beside it.
+M.COLUMNS = { name = 0.26, here = 0.06, other = 0.11, reason = 0.14, locate = 0.07, }
 -- The side row and the footer: shares of the panel; the footer's text and buttons.
 M.FOOTER = { text = 0.34, suggest = 0.2, clear = 0.18, transfer = 0.2, }
 
@@ -63,16 +71,17 @@ local frame_ok = false -- this frame's state is "ok"
 local frame_no = 0
 local result, result_version = nil, 0 -- the last complete read
 local read_job, read_at, want_read = nil, nil, true
-local read_failed_said = false
+-- Whether the last read failed (the next counts as changed), and whether the next read follows a transfer.
+local read_failed_said, last_read_failed, after_transfer = false, false, false
 local cart, cart_version = { take = {}, send = {}, }, 0
 -- What Suggest gave each line it filled ({ for_you, to_sell } on the Take side, { reason } on the Send side); a line
 -- changed by hand loses it (its copies then count as picked by hand).
 local split = { take = {}, send = {}, }
 local narrow_epoch = 0
 local box = nil -- the open yes/no box ({ box, close })
--- What the tab pointed Locate at (nil: left to the window), and when: the read version, the finder switch, the window's
--- count running.
-local locate_side, locate_version, locate_finder, locate_scanning = nil, nil, nil, false
+-- What the tab pointed Locate at (nil: left to the window), and when: the read (its result table), the finder switch,
+-- the window's count running.
+local locate_side, locate_result, locate_finder, locate_scanning = nil, nil, nil, false
 
 -- Helpers -----------------------------------------------------------------------------------------------------------
 
@@ -179,10 +188,14 @@ local function find_setting(name, kinds)
     return nil
 end
 
+local function switch_value()
+    return own_switch.Value
+end
+
 -- OutpostTransfer, read live: on when missing or unreadable.
 local function transfer_on()
     if own_switch == nil then return true end
-    local ok, value = pcall(function() return own_switch.Value end)
+    local ok, value = pcall(switch_value)
     return not ok or value ~= false
 end
 
@@ -210,8 +223,10 @@ local function start_read()
     read_job = {
         stage = "outpost", outpost = outpost, passes = {}, cache = move.new_cache(), types = {},
         lines = { outpost = {}, sub = {}, }, other = { outpost = {}, sub = {}, }, holds = { outpost = {}, sub = {}, },
-        ri = 1, rside = "outpost", skipped = 0,
+        ri = 1, rside = "outpost", skipped = 0, sorted = {}, cats = {},
+        budget = (result == nil or after_transfer) and M.READ_BUDGET or M.READ_BUDGET_ROUTINE,
     }
+    after_transfer = false
     read_job.pass = manifest.new_pass(win.try, M.GENE_WORDS, { sub = outpost, })
 end
 
@@ -243,7 +258,7 @@ local function add_record(r, from, pass, rec)
     if line == nil then
         line = { key = key, pid = pid, q = q, name = rec.name, lower_name = string.lower(rec.name or ""), icon = rec.icon,
             prefab = rec.prefab, categories = rec.categories, label = rec.variant_label, has_quality = rec.has_quality,
-            full = {}, partial = {}, count = 0, }
+            full = {}, partial = {}, count = 0, sort_q = type(q) == "number" and q or tostring(q), }
         r.lines[from][key] = line
     end
     line.count = line.count + 1
@@ -261,10 +276,10 @@ local function add_record(r, from, pass, rec)
     end
 end
 
-local function line_before(a, b)
-    if a.name ~= b.name then return (a.name or "") < (b.name or "") end
-    local qa, qb = a.q, b.q
-    if type(qa) == "number" and type(qb) == "number" then return qa < qb end
+-- Two lines of one name: by quality as a number, else by its text (line.sort_q, worked out once a line).
+local function quality_before(a, b)
+    local qa, qb = a.sort_q, b.sort_q
+    if type(qa) == type(qb) then return qa < qb end
     return tostring(qa) < tostring(qb)
 end
 
@@ -280,15 +295,74 @@ local function crew_size()
     return n
 end
 
--- A read's lines for a side, sorted, and its category counts.
+-- A read's lines for a side, by name, then quality as a number (quality_before), and its category counts. The names
+-- are sorted as strings by the interpreter itself (with no comparator: the same < a comparator would use, which under
+-- MoonSharp compares by culture), and each name's few lines by quality.
 local function side_lines(map)
-    local list, cats = {}, {}
-    for _, line in pairs(map) do list[#list + 1] = line end
-    table.sort(list, line_before)
-    for _, line in ipairs(list) do
-        for flag in pairs(line.categories or {}) do cats[flag] = (cats[flag] or 0) + 1 end
+    local groups, names, n_names = {}, {}, 0
+    for _, line in pairs(map) do
+        local name = line.name or ""
+        local group = groups[name]
+        if group == nil then
+            group = { n = 0, }
+            groups[name] = group
+            n_names = n_names + 1
+            names[n_names] = name
+        end
+        group.n = group.n + 1
+        group[group.n] = line
+    end
+    table.sort(names)
+    local list, cats, n = {}, {}, 0
+    for i = 1, n_names do
+        local group = groups[names[i]]
+        group.n = nil
+        if group[2] ~= nil then table.sort(group, quality_before) end
+        for _, line in ipairs(group) do
+            n = n + 1
+            list[n] = line
+            for flag in pairs(line.categories or {}) do cats[flag] = (cats[flag] or 0) + 1 end
+        end
     end
     return list, cats
+end
+M.side_lines = side_lines
+
+-- Whether two flag sets ({ [flag] = true }, nil as none) hold the same flags.
+local function same_flags(a, b)
+    a, b = a or {}, b or {}
+    for k, v in pairs(a) do
+        if b[k] ~= v then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
+-- Whether two counts by line key hold the same counts.
+local function same_counts(a, b)
+    for k, v in pairs(a) do
+        if b[k] ~= v then return false end
+    end
+    for k in pairs(b) do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+
+-- Whether a side's new lines show what the last read's did: the same lines in the same order, each with the same name,
+-- label, count and categories.
+local function same_lines(old, new)
+    if #old ~= #new then return false end
+    for i, a in ipairs(new) do
+        local b = old[i]
+        if a.key ~= b.key or a.name ~= b.name or a.label ~= b.label or a.has_quality ~= b.has_quality
+            or a.count ~= b.count or not same_flags(a.categories, b.categories) then
+            return false
+        end
+    end
+    return true
 end
 
 -- The most of a line the cart may hold: a line Suggest filled, its clean full copies; else all its copies.
@@ -325,17 +399,42 @@ local function clamp_cart()
     if changed then cart_version = cart_version + 1 end
 end
 
--- The read's end: the result replaces the last one (r.skipped: records that raised).
-local function finish_read(r)
+-- The read's end, each stage its own unit of work, each started at the top of a frame (step_read): the Take side's lines
+-- sorted, the Send side's, whether each side shows the same as the last read (r.changed), then the rest, and the result
+-- replaces the last one (r.skipped: records that raised); a new version only when it changed, or the last read failed.
+local FINISH = {}
+
+function FINISH.sort_take(r)
+    r.sorted.take, r.cats.take = side_lines(r.lines.outpost)
+    r.stage = "sort_send"
+end
+
+function FINISH.sort_send(r)
+    r.sorted.send, r.cats.send = side_lines(r.lines.sub)
+    r.stage = "compare_take"
+end
+
+function FINISH.compare_take(r)
+    local skipped = r.passes.outpost.skipped + r.passes.sub.skipped + r.skipped
+    r.changed = last_read_failed or result == nil or result.skipped ~= skipped
+        or not same_lines(result.lines.take, r.sorted.take) or not same_counts(result.other.take, r.other.sub)
+    r.stage = "compare_send"
+end
+
+function FINISH.compare_send(r)
+    r.changed = r.changed or not same_lines(result.lines.send, r.sorted.send)
+        or not same_counts(result.other.send, r.other.outpost)
+    r.stage = "finish"
+end
+
+function FINISH.finish(r)
     local found = site.found()
     local stations = {}
     for id in pairs(found.stations) do stations[id] = true end
-    local take, take_cats = side_lines(r.lines.outpost)
-    local send, send_cats = side_lines(r.lines.sub)
     result = {
-        lines = { take = take, send = send, },
+        lines = { take = r.sorted.take, send = r.sorted.send, },
         by_key = { take = r.lines.outpost, send = r.lines.sub, },
-        cats = { take = take_cats, send = send_cats, },
+        cats = { take = r.cats.take, send = r.cats.send, },
         -- How many the other side has, by line key.
         other = { take = r.other.sub, send = r.other.outpost, },
         types = r.types,
@@ -348,14 +447,16 @@ local function finish_read(r)
         finders = { take = r.passes.outpost.finders, send = r.passes.sub.finders, },
         skipped = r.passes.outpost.skipped + r.passes.sub.skipped + r.skipped,
     }
-    result_version = result_version + 1
+    if r.changed then result_version = result_version + 1 end
     clamp_cart()
-    read_failed_said = false
+    read_failed_said, last_read_failed = false, false
+    r.stage = "done"
 end
 
 -- A read that failed: the last list kept, said once per run of failures, tried again READ_INTERVAL from now (M.read).
 local function read_failed(now)
     read_job, read_at, want_read = nil, now, false
+    last_read_failed = true
     if not read_failed_said then
         read_failed_said = true
         say(get_texts().read_failed, M.WARN_COLOR)
@@ -366,7 +467,7 @@ end
 -- One frame of the read. Returns whether it did any work.
 local function step_read(now)
     local r = read_job
-    local deadline = win.clock() + M.READ_BUDGET
+    local deadline = win.clock() + r.budget
     local units = 0
     while read_job == r do
         if units > 0 and win.clock() >= deadline then return true end
@@ -393,7 +494,7 @@ local function step_read(now)
                 if r.rside == "outpost" then
                     r.rside, r.ri = "sub", 1
                 else
-                    r.stage = "end"
+                    r.stage = "sort_take"
                 end
             else
                 r.ri = r.ri + 1
@@ -404,14 +505,16 @@ local function step_read(now)
                 end
             end
         else
+            -- An end stage is a few ms on a big station: it starts a frame, not after the budget's other work.
+            if units > 1 then return true end
             local last = result
-            local ok, err = pcall(finish_read, r)
-            if ok then
-                read_job, read_at, want_read = nil, now, false
-            else
+            local ok, err = pcall(FINISH[r.stage], r)
+            if not ok then
                 result = last
                 win.log_error_once("Outpost.read", err)
                 read_failed(now)
+            elseif r.stage == "done" then
+                read_job, read_at, want_read = nil, now, false
             end
         end
     end
@@ -621,19 +724,19 @@ local function sync_locate(side)
     local scanning = win.is_scanning() == true
     local rehand = locate_scanning and not scanning
     locate_scanning = scanning
-    if locate_side == side and locate_version == result_version and locate_finder == finder_on and not rehand then return end
+    if locate_side == side and locate_result == result and locate_finder == finder_on and not rehand then return end
     if side == M.SIDE_TAKE or locate_side ~= nil then
         locate.set_place(side == M.SIDE_TAKE and result.outpost or nil)
         locate.set_devices(finders_for(result.finders[side], finder_on))
         locate_side = side
     end
-    locate_version, locate_finder = result_version, finder_on
+    locate_result, locate_finder = result, finder_on
 end
 
 -- Locate back at the submarine and the sub's finders, which drops a search on the outpost.
 local function restore_locate()
     if locate_side == nil then return end
-    locate_side, locate_version = nil, nil
+    locate_side, locate_result = nil, nil
     win.try("Transfer.locate", function()
         locate.set_place(nil)
         if result ~= nil then locate.set_devices(finders_for(result.finders.send, qm_switch(win.FINDER_SETTING))) end
@@ -658,7 +761,7 @@ local function release_locate(any_open)
     if locate_side == M.SIDE_TAKE and locate.located_pid() ~= nil then
         if not any_open or a_window_shows(win.TAB_FINDER) then
             -- The window's own count may hand Locate the sub's finders meanwhile: pointed again when the tab is back.
-            locate_version = nil
+            locate_result = nil
             return
         end
     end
@@ -706,7 +809,7 @@ local function build_panel(view)
     panel.Recalculate()
     sv = { panel = panel, list = list, footer = footer, cart_block = cart_block, suggest = suggest, clear = clear,
         transfer = transfer, side_buttons = { take = take, send = send, }, side = M.SIDE_TAKE, entries = {},
-        placeholders = {}, layout = nil, width = nil, walk = nil, narrow = nil, }
+        placeholders = {}, layout = nil, width = nil, walk = nil, narrow = nil, touched = {}, pass = nil, gen = 0, }
     return sv
 end
 
@@ -748,10 +851,13 @@ local function build_entry(view, sv, side, line, width, texts, locate_on)
     entry.name_block = ui.block(layout, cols.name, "qm_xfer_name")
     entry.here = ui.block(layout, cols.here, "qm_xfer_here", GUI.Alignment.Center)
     entry.other = ui.block(layout, cols.other, "qm_xfer_other", GUI.Alignment.Center)
+    entry.other.AutoScaleHorizontal = true
+    -- A click: the line's texts are written first at the next frame (render).
     local function on_qty(fn)
         return function()
             local now = cart[side][key] or 0
             set_qty(side, key, fn(now))
+            sv.touched[#sv.touched + 1] = entry
         end
     end
     entry.picker = ui.picker(layout, "qm_xfer_", texts.all, texts.none, {
@@ -761,6 +867,7 @@ local function build_entry(view, sv, side, line, width, texts, locate_on)
         none = on_qty(function() return 0 end),
     }, win.try)
     entry.reason = ui.block(layout, locate_on and cols.reason or cols.reason + cols.locate, "qm_xfer_reason")
+    entry.reason.AutoScaleHorizontal = true
     if locate_on then
         local button = GUI.Button(GUI.RectTransform(Vector2(cols.locate, 0.9), layout.RectTransform),
             shared.make_raw_lstring(""), GUI.Alignment.Center, "StatusMonitorButton.ItemFinder")
@@ -812,8 +919,78 @@ local function update_entry(entry, line, side, texts)
     end
 end
 
--- One frame of the panel: the side buttons, the footer, the list walked again when what it shows changed (building at
--- most ROWS_PER_FRAME rows a frame within RENDER_BUDGET), and the shown lines' texts where they changed.
+-- The shown lines' texts, a few a frame: the pass over sv.shown that writes each line not yet written since what the
+-- texts show last changed (sv.gen), from where it is, until it has been once round them all (pass.left), checking the
+-- clock (deadline) after each line written, so a frame writes one at least.
+local function step_pass(sv, texts, deadline)
+    local pass, shown = sv.pass, sv.shown
+    local n = sv.shown_n or 0
+    if n == 0 then
+        sv.pass = nil
+        return
+    end
+    local wrote = false
+    while pass.left > 0 do
+        local entry = sv.entries[shown[pass.i]]
+        if entry ~= nil and entry.gen ~= sv.gen then
+            if wrote and win.clock() >= deadline then return end
+            local line = result.by_key[entry.side][entry.key]
+            if line ~= nil then
+                update_entry(entry, line, entry.side, texts)
+                wrote = true
+            end
+            entry.gen = sv.gen
+        end
+        pass.i = pass.i % n + 1
+        pass.left = pass.left - 1
+    end
+    sv.pass = nil
+end
+
+-- The seconds this frame's list layout took (apply_layout, append_layout): the timing line's "transfer layout".
+local layout_seconds = 0
+
+-- The list's layout calls, timed (layout_seconds).
+local function append_now(sv, walk)
+    local started = win.clock()
+    ui.append_layout(sv, walk)
+    layout_seconds = layout_seconds + win.clock() - started
+end
+
+local function apply_now(sv, placed, layout)
+    local started = win.clock()
+    ui.apply_layout(sv, placed, layout)
+    layout_seconds = layout_seconds + win.clock() - started
+end
+
+-- A walk shown as its lines come: the lines placed since the last frame added (the first time, the list cleared:
+-- another side's lines or the reading text go at once), and the lines shown so far are the text pass's (sv.shown): a
+-- pass in progress goes round the lines added too, and one starts when a line placed was not written since what the
+-- texts show changed.
+local function append_lines(sv, walk)
+    if walk.applied ~= nil and walk.n <= walk.applied then return end
+    local before = walk.applied or 0
+    if walk.applied == nil then
+        sv.layout_full, sv.layout_side, sv.pass = false, walk.side, nil
+    end
+    append_now(sv, walk)
+    sv.shown, sv.shown_n = walk.keys, walk.applied
+    if sv.pass ~= nil then sv.pass.left = sv.pass.left + walk.applied - before end
+    if walk.stale then
+        walk.stale = false
+        if sv.pass ~= nil then
+            sv.pass.left = sv.shown_n
+        else
+            sv.pass = { i = 1, left = sv.shown_n, }
+        end
+    end
+end
+
+-- One frame of the panel: the side buttons, the footer, the lines clicked since the last frame, the list walked again
+-- when what it shows changed (building at most ROWS_PER_FRAME rows a frame within RENDER_BUDGET, each with its texts),
+-- and the shown lines' texts where the cart, the read or Locate changed (step_pass, within what is left of the budget).
+-- While the list shows no lines, or another side's, the walk's lines show as they come (append_lines, as the Buy tab
+-- does); a walk of the side already shown keeps what is shown until it ends, then lays the list out once.
 local function render(view, sv)
     local texts = get_texts()
     local deadline = win.clock() + M.RENDER_BUDGET
@@ -823,7 +1000,8 @@ local function render(view, sv)
     if sv.width ~= width or sv.locate_on ~= locate_on then
         sv.width, sv.locate_on = width, locate_on
         sv.entries, sv.placeholders, sv.note = {}, {}, nil
-        sv.layout, sv.walk, sv.shown_key = nil, nil, nil
+        sv.layout, sv.walk, sv.shown_result, sv.layout_full = nil, nil, nil, false
+        sv.touched, sv.pass = {}, nil
     end
     -- Suggest's narrowed view ends with narrow_epoch (Clear, a transfer) or a frame this panel was not shown.
     if sv.narrow ~= nil and (sv.narrow.epoch ~= narrow_epoch or sv.shown_frame ~= frame_no - 1) then sv.narrow = nil end
@@ -835,8 +1013,12 @@ local function render(view, sv)
     end
     -- Footer.
     local multiplayer = Game ~= nil and Game.IsMultiplayer == true
-    local take, send = cart_total(M.SIDE_TAKE), cart_total(M.SIDE_SEND)
-    ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.cart, { take = take, send = send, }))
+    if sv.footer_cart ~= cart_version then
+        sv.footer_cart = cart_version
+        sv.take_n, sv.send_n = cart_total(M.SIDE_TAKE), cart_total(M.SIDE_SEND)
+        ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.cart, { take = sv.take_n, send = sv.send_n, }))
+    end
+    local take, send = sv.take_n, sv.send_n
     ui.set_enabled(sv, "clear_on", sv.clear, take + send > 0)
     ui.set_enabled(sv, "transfer_on", sv.transfer, not multiplayer and take + send > 0 and not move.running())
     local transfer_tip = multiplayer and texts.single_player or ""
@@ -855,44 +1037,90 @@ local function render(view, sv)
             or suggest_shown == "working" and texts.suggest_working or texts.suggest_tip, false)
         sv.suggest_shown = suggest_shown
     end
+    -- What the lines' texts show changed (the cart, the read, Locate): each shown line is written again, by the pass
+    -- going on from where it is once round them all.
+    local locate_now = locate.version()
+    if sv.gen_cart ~= cart_version or sv.gen_result ~= result_version or sv.gen_locate ~= locate_now then
+        sv.gen_cart, sv.gen_result, sv.gen_locate = cart_version, result_version, locate_now
+        sv.gen = sv.gen + 1
+        if sv.pass ~= nil then
+            sv.pass.left = sv.shown_n or 0
+        else
+            sv.pass = { i = 1, left = sv.shown_n or 0, }
+        end
+    end
+    -- The lines clicked since the last frame, first.
+    if sv.touched[1] ~= nil then
+        local touched = sv.touched
+        sv.touched = {}
+        for _, entry in ipairs(touched) do
+            local line = result ~= nil and result.by_key[entry.side][entry.key] or nil
+            if line ~= nil and entry.gen ~= sv.gen then
+                update_entry(entry, line, entry.side, texts)
+                entry.gen = sv.gen
+            end
+        end
+    end
     -- The list.
-    local shown_key = table.concat({ result_version, side, view.query or "", tostring(view.category),
-        tostring(sv.narrow), }, "\1")
-    if sv.shown_key ~= shown_key then
-        sv.shown_key = shown_key
-        sv.walk = { next = 1, built = 0, placed = {}, keys = {}, q = manifest.query_key(view.query or ""),
-            cat = view.category, narrow = sv.narrow ~= nil and sv.narrow.keys[side] or nil, side = side, }
-        if sv.walk.q ~= "" then sv.walk.narrow = nil end
+    local query = view.query or ""
+    if sv.shown_result ~= result_version or sv.shown_side ~= side or sv.shown_query ~= query
+        or sv.shown_category ~= view.category or sv.shown_narrow ~= sv.narrow then
+        sv.shown_result, sv.shown_side, sv.shown_query = result_version, side, query
+        sv.shown_category, sv.shown_narrow = view.category, sv.narrow
+        local walk = { next = 1, built = 0, n = 0, lines = 0, placed = {}, keys = {}, q = manifest.query_key(query),
+            cat = view.category, narrow = sv.narrow ~= nil and sv.narrow.keys[side] or nil, side = side,
+            append = not sv.layout_full or sv.layout_side ~= side, }
+        if walk.q ~= "" then walk.narrow = nil end
+        -- Items that could not be read: the window's note above the lines, and never "nothing here can be moved". Made
+        -- now for lines shown as they come, else at the walk's end (the list on screen must not get it early).
+        walk.skipped = result ~= nil and result.skipped or 0
+        if walk.skipped > 0 and walk.append then
+            walk.placed[1], walk.keys[1], walk.n = ui.note(sv, ui.fill(texts.partial, walk.skipped), width),
+                "\3qm_partial", 1
+        end
+        sv.walk = walk
         win.update_category_buttons(view)
     end
     local walk = sv.walk
+    local walked = false
     if walk ~= nil then
         walk.built = 0
         local lines = result ~= nil and result.lines[side] or {}
-        while walk.next <= #lines do
+        local count = #lines
+        while walk.next <= count do
             local line = lines[walk.next]
             if (walk.narrow == nil or walk.narrow[line.key]) and manifest.matches_key(line, walk.q)
                 and manifest.matches_category(line, walk.cat) then
                 local ekey = side .. "\1" .. line.key
                 local entry = sv.entries[ekey]
                 if entry == nil then
-                    if not ui.may_build(walk, deadline, win.clock, win.ROWS_PER_FRAME) then return true end
+                    if not ui.may_build(walk, deadline, win.clock, win.ROWS_PER_FRAME) then break end
                     entry = build_entry(view, sv, side, line, width, texts, locate_on)
                     sv.entries[ekey] = entry
                     walk.built = walk.built + 1
+                    update_entry(entry, line, side, texts)
+                    entry.gen = sv.gen
+                elseif entry.gen ~= sv.gen then
+                    walk.stale = true
                 end
-                walk.placed[#walk.placed + 1] = entry.layout
-                walk.keys[#walk.keys + 1] = ekey
+                walk.lines = walk.lines + 1
+                walk.n = walk.n + 1
+                walk.placed[walk.n] = entry.layout
+                walk.keys[walk.n] = ekey
             end
             walk.next = walk.next + 1
         end
+        walked = walk.next > count
+        if walk.append and not walked then append_lines(sv, walk) end
+    end
+    if walked then
         local placed, keys = walk.placed, walk.keys
-        -- Items that could not be read: the window's note above the lines, and never "nothing here can be moved".
-        local skipped = result ~= nil and result.skipped or 0
-        if skipped > 0 then
-            table.insert(placed, 1, ui.note(sv, ui.fill(texts.partial, skipped), width))
+        if walk.skipped > 0 and not walk.append then
+            table.insert(placed, 1, ui.note(sv, ui.fill(texts.partial, walk.skipped), width))
             table.insert(keys, 1, "\3qm_partial")
-        elseif #placed == 0 then
+            walk.n = walk.n + 1
+        end
+        if walk.n == 0 then
             local tag, message = "qm_xfer_empty", texts.empty
             if result == nil then
                 tag, message = "qm_xfer_reading", texts.reading
@@ -901,22 +1129,21 @@ local function render(view, sv)
             placed[1] = ui.placeholder(sv, tag, message, width)
             keys[1] = "\2" .. tag
         end
-        ui.apply_layout(sv, placed, table.concat(keys, "\n"))
-        sv.walk = nil
-        sv.shown = keys
-        sv.texts_key = nil
-    end
-    -- The shown lines' texts, when the cart, the read or Locate changed.
-    local texts_key = table.concat({ cart_version, result_version, locate.version(), }, "\1")
-    if result ~= nil and sv.texts_key ~= texts_key then
-        sv.texts_key = texts_key
-        for _, ekey in ipairs(sv.shown or {}) do
-            local entry = sv.entries[ekey]
-            local line = entry ~= nil and result.by_key[entry.side][entry.key] or nil
-            if line ~= nil then update_entry(entry, line, entry.side, texts) end
+        local layout = table.concat(keys, "\n")
+        if walk.append and walk.n > 0 then
+            -- Shown as they came: the last lines added make the list what apply_layout would, which it then leaves.
+            append_now(sv, walk)
+            sv.layout = layout
         end
+        apply_now(sv, placed, layout)
+        sv.layout_full, sv.layout_side = walk.lines > 0, side
+        sv.walk = nil
+        sv.shown, sv.shown_n = keys, #keys
+        -- The lines placed but not written since the last change (kept from before), once round.
+        sv.pass = { i = 1, left = sv.shown_n, }
     end
-    return false
+    if sv.pass ~= nil and result ~= nil then step_pass(sv, texts, deadline) end
+    return sv.walk ~= nil or sv.pass ~= nil
 end
 
 -- The tab (tablet.lua's tab contract) -----------------------------------------------------------------------------------
@@ -949,12 +1176,15 @@ end
 
 -- Shown: reads (when due: the tab shown, a window opened or a transfer ended, the first read, or READ_INTERVAL after the
 -- last read ended or failed) within its budget, else steps the recipe scan. Not shown: the read in progress is dropped.
+-- The time it took is the timing line's "transfer read" (site.timed); a frame of the panel's, its "transfer list", and
+-- the list's layout in it, its "transfer layout".
 function M.read(now, shown)
     if not shown then
         read_job = nil
         want_read = true
         return
     end
+    local started = win.clock()
     if read_job == nil and not move.running()
         and (want_read or read_at == nil or now - read_at >= M.READ_INTERVAL) then
         start_read()
@@ -964,6 +1194,7 @@ function M.read(now, shown)
     else
         materials.step("Outpost.suggest")
     end
+    site.timed("transfer read", win.clock() - started)
 end
 
 function M.build(view)
@@ -971,7 +1202,13 @@ function M.build(view)
 end
 
 function M.render(view, sv)
-    return render(view, sv)
+    local started = win.clock()
+    layout_seconds = 0
+    local drawing = render(view, sv)
+    local layout = layout_seconds
+    site.timed("transfer list", win.clock() - started - layout)
+    if layout > 0 then site.timed("transfer layout", layout) end
+    return drawing
 end
 
 -- The category buttons: the shown side's lines with the category (only those Suggest narrowed to, while it lasts).
@@ -990,15 +1227,19 @@ function M.count(flag, view)
 end
 
 -- Every frame: a transfer in progress takes its frame (and says how it ended); an open yes/no box closes as No once
--- the tab is no longer usable; with no window open a read in progress is dropped; Locate goes back once the tab is left.
+-- the tab is no longer usable; with no window open a read in progress is dropped (and the timing line said, once:
+-- site.windows_closed); Locate goes back once the tab is left.
 function M.tick(any_open)
     local done = move.tick(function() return site.where() end)
     if done ~= nil then
         report(done)
-        want_read = true
+        want_read, after_transfer = true, true
     end
     if box ~= nil and (not frame_ok or win.is_tab_broken(M.id)) then close_box_now() end
-    if not any_open then read_job = nil end
+    if not any_open then
+        read_job = nil
+        site.windows_closed()
+    end
     release_locate(any_open)
 end
 
@@ -1019,7 +1260,7 @@ function M.round_end()
     cart, split = { take = {}, send = {}, }, { take = {}, send = {}, }
     cart_version = cart_version + 1
     narrow_epoch = narrow_epoch + 1
-    locate_side, locate_version = nil, nil
+    locate_side, locate_result = nil, nil
     site.round_end()
 end
 
@@ -1031,9 +1272,11 @@ function M.close_box()
     return false
 end
 
--- The tab's state for tests and the console: { result, cart, split, reading }.
+-- The tab's state for tests and the console: { result, cart, split, reading, version, read_budget (the read in
+-- progress's) }.
 function M.get_state()
-    return { result = result, cart = cart, split = split, reading = read_job ~= nil, version = result_version, }
+    return { result = result, cart = cart, split = split, reading = read_job ~= nil, version = result_version,
+        read_budget = read_job ~= nil and read_job.budget or nil, }
 end
 
 -- qm: the Quartermaster table; addon: QuartermasterOutpost (its needs, site and move loaded). Resets the tab and finds
@@ -1048,10 +1291,10 @@ function M.install(quartermaster, addon)
     texts_cache = nil
     frame_ok, frame_no = false, 0
     result, result_version, read_job, read_at, want_read = nil, 0, nil, nil, true
-    read_failed_said = false
+    read_failed_said, last_read_failed, after_transfer = false, false, false
     cart, split, cart_version = { take = {}, send = {}, }, { take = {}, send = {}, }, 0
     narrow_epoch, box = 0, nil
-    locate_side, locate_version, locate_finder, locate_scanning = nil, nil, nil, false
+    locate_side, locate_result, locate_finder, locate_scanning = nil, nil, nil, false
     qm_switches = win.find_switches({ win.LOCATE_SETTING, win.FINDER_SETTING, }, {})
     own_switch = find_setting(M.TRANSFER_SETTING, { SettingBase ~= nil and SettingBase.Boolean or false, })
     keep_setting = find_setting(M.KEEP_SETTING, { SettingList ~= nil and SettingList.String or false,
