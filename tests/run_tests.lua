@@ -17086,6 +17086,10 @@ run_test("SG12 aboard follows the live Sell list: after a sale, or copies taken 
     local function open(where)
         local env = new_env({ multiplayer = false, })
         env.load_mod()
+        -- Stopped clocks: the wait before the next read grows with the time a read took, so on a busy PC the real
+        -- clock put it past sg_next_read.
+        Quartermaster.sell_tab.sell.clock = function() return 0 end
+        Quartermaster.tablet.clock = function() return 0 end
         local real_new_pass = Quartermaster.tablet.manifest.new_pass
         Quartermaster.tablet.manifest.new_pass = function(...)
             passes = passes + 1
