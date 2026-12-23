@@ -157,8 +157,9 @@ M.FINDER_TABS_SIZE = { 0.56, 0.07, }
 M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
 -- The Manifest's root (its share of the frame), and its header: the title, each tab and the close button, shares of the
 -- header (three tabs fill it: 0.36 + 3 * 0.18 + 0.1 = 1; with a fourth it stretches by 1 / 1.18, each tab then 0.14
--- of the frame, 107 pixels at 1920x1080; with a fifth by 1 / 1.36, each tab 0.122 of the frame, 94 pixels; hidden tabs
--- leave the row and the others stretch, GUILayoutGroup.Recalculate, GUILayoutGroup.cs:124-196).
+-- of the frame, 107 pixels at 1920x1080; with a fifth by 1 / 1.36, each tab 0.122 of the frame, 94 pixels; with a
+-- sixth by 1 / 1.54, each tab 0.108 of the frame, 83 pixels; hidden tabs leave the row and the others stretch,
+-- GUILayoutGroup.Recalculate, GUILayoutGroup.cs:124-196).
 M.ROOT_SIZE = { 0.92, 0.9, }
 M.HEADER_TITLE_WIDTH = 0.36
 M.HEADER_TAB_WIDTH = 0.18
@@ -168,7 +169,9 @@ M.HEADER_CLOSE_WIDTH = 0.1
 -- with three (0.092 of the frame), 0.168 with four (0.078 of the frame; each tab then 0.25 / 1.208 * 0.56 = 0.116 of the
 -- frame, 89 pixels at 1920x1080), 0.179 with five (Manifest, Item Finder, Sell, Buy and an add-on's Transfer: 0.068 of
 -- the frame; each tab 0.25 / 1.479 * 0.56 = 0.095 of the frame, 73 pixels, so a label of up to about nine characters of
--- 8 pixels shows whole and a longer one is scaled down to fit, AutoScaleHorizontal).
+-- 8 pixels shows whole and a longer one is scaled down to fit, AutoScaleHorizontal), 0.186 with six (those and the
+-- add-on's Trade: 0.060 of the frame; each tab 0.25 / 1.746 * 0.56 = 0.080 of the frame, 62 pixels, about seven
+-- characters whole).
 M.FINDER_TAB_WIDTH = 0.25
 M.FINDER_TAB_SPACING = 0.01
 M.FINDER_CLOSE_WIDTH = 0.153
