@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<contentpackage name="Quartermaster" corepackage="false" modversion="0.2.0" gameversion="1.15.41.0" steamworkshopid="3857024839">
+<contentpackage name="Quartermaster" corepackage="false" modversion="0.3.0" gameversion="1.15.41.0" steamworkshopid="3857024839">
   <Item file="%ModDir%/Items/quartermastertablet.xml" />
   <Text file="%ModDir%/Texts/English.xml" />
 </contentpackage>

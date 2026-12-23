@@ -71,6 +71,35 @@
 -- remote interactions) are in outpost.lua: a tab loads its own copy (dofile) and calls its install. A tab's master
 -- switch is a bool setting in Config/Settings.xml whose DisplayCategory (Texts/English.xml) is "Features", so the mod
 -- settings list it with the other master switches; its other settings go under "Quartermaster".
+--
+-- Places. The Manifest lists one place at a time, the same for every window: the submarine (M.PLACE_SUB, the count as
+-- above) or a place an add-on adds with M.add_place(place), where place has:
+--   id            string: its switch button's UserData "qm_place:<id>"; not M.PLACE_SUB nor one added before.
+--   label()       its button's text, read when a window's switch is built.
+--   state(now)    once a frame while a window is open: "ok", or anything else for hidden.
+--   sub()         read in each frame its state is "ok": the Submarine to list (its sub.GetItems(true), the crew read only
+--                 for their finders: manifest.new_pass's source); nil counts as hidden.
+-- Each call is guarded: a place that throws is logged once ("tablet error (logged once) in place <id>.<call>") and hidden
+-- for the load. While at least one place is "ok" the Manifest's search row has a switch right of a shortened search box
+-- (Submarine | <label>, the listed place's button selected); with none "ok", or while a tab module shows, the row is the
+-- search box at full width, and nothing is built until a place is first "ok". Picking a place drops the pass in flight
+-- and the rows shown ("Counting..."), counts the new place at once and scrolls the list to the top; the search text and
+-- the category stay. The window goes
+-- back to the submarine when a window opens, a tab module is shown, a tab asks request_count, at round end, and when the
+-- listed place is no longer "ok": so counted() and every tab module only ever see the submarine's count (counted() gives
+-- no rows while another place is listed or counted), and Locate searches only devices on a sub of the listed place's sub's
+-- type (locate.set_place). M.place() is the listed place's id. No place added: nothing of this runs.
+--
+-- Fixed devices. M.add_device(identifier): while the controlled character has selected (Character.SelectedItem) an
+-- attached (its Holdable's Attached) item of that type, the window opens for it as for a held tablet: its own view in
+-- its own frame (the item's first component with a GuiFrame that is not its MiniMap: selectable, not
+-- drawhudwhenequipped), its MiniMap as its finder, the same tabs; deselected (the game's keys, walking away), it closes
+-- as a tablet put away does. Its close button, Escape and the hotkey close it by deselecting it (Character.Controlled.
+-- SelectedItem = nil, after the Deselect input in multiplayer, as the game's client does, Character.cs:3068-3075), so
+-- selecting it again opens it again. A selected device's window is the one window: a held tablet's is hidden meanwhile
+-- and the hotkey's closes; the held window's HUD rule (is_held_window_hidden) is not its. Its finder counts as a
+-- tablet's (manifest.FINDER_IDS: the Item Finder switch and Locate's own-sub rule) but it is never the hotkey's tablet.
+-- No device added: one nil check a frame.
 
 local SBQ = Quartermaster
 local core = SBQ.core
@@ -128,8 +157,8 @@ M.FINDER_TABS_SIZE = { 0.56, 0.07, }
 M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
 -- The Manifest's root (its share of the frame), and its header: the title, each tab and the close button, shares of the
 -- header (three tabs fill it: 0.36 + 3 * 0.18 + 0.1 = 1; with a fourth it stretches by 1 / 1.18, each tab then 0.14
--- of the frame, 107 pixels at 1920x1080; hidden tabs leave the row and the others stretch, GUILayoutGroup.Recalculate,
--- GUILayoutGroup.cs:124-196).
+-- of the frame, 107 pixels at 1920x1080; with a fifth by 1 / 1.36, each tab 0.122 of the frame, 94 pixels; hidden tabs
+-- leave the row and the others stretch, GUILayoutGroup.Recalculate, GUILayoutGroup.cs:124-196).
 M.ROOT_SIZE = { 0.92, 0.9, }
 M.HEADER_TITLE_WIDTH = 0.36
 M.HEADER_TAB_WIDTH = 0.18
@@ -137,7 +166,9 @@ M.HEADER_CLOSE_WIDTH = 0.1
 -- The finder row's tabs' shares and the gap between its buttons. Its close button's share is worked out from the tabs
 -- shown (fit_finder_close), so that it is as wide as the Manifest's, and so in its place, however many tabs show: 0.153
 -- with three (0.092 of the frame), 0.168 with four (0.078 of the frame; each tab then 0.25 / 1.208 * 0.56 = 0.116 of the
--- frame, 89 pixels at 1920x1080).
+-- frame, 89 pixels at 1920x1080), 0.179 with five (Manifest, Item Finder, Sell, Buy and an add-on's Transfer: 0.068 of
+-- the frame; each tab 0.25 / 1.479 * 0.56 = 0.095 of the frame, 73 pixels, so a label of up to about nine characters of
+-- 8 pixels shows whole and a longer one is scaled down to fit, AutoScaleHorizontal).
 M.FINDER_TAB_WIDTH = 0.25
 M.FINDER_TAB_SPACING = 0.01
 M.FINDER_CLOSE_WIDTH = 0.153
@@ -151,6 +182,14 @@ M.CATEGORY_COLUMN_WIDTH = 0.06
 M.CATEGORY_SPACING = 2
 -- Wall clock for the frame times in the console line: MoonSharp's os.clock reads DateTime.UtcNow.
 M.clock = os.clock
+-- The window's own place (M.add_place), and the search row while the place switch shows: the search box's share of the
+-- row, each switch button's, and the gap between them (as the game's own filter box beside its buttons,
+-- CampaignSetupUI.cs:265).
+M.PLACE_SUB = "sub"
+M.PLACE_SEARCH_WIDTH = 0.6
+M.PLACE_BUTTON_WIDTH = 0.2
+M.PLACE_SPACING = 0.01
+M.HOLDABLE_CLASS = "Barotrauma.Items.Components.Holdable"
 
 local ROOT_TAG = "qm_root"
 local TABS_TAG = "qm_finder_tabs"
@@ -164,7 +203,8 @@ for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame",
     "is_hotkey", "tab", "finder_state", "locate_on", "entries", "placeholders", "note", "layout", "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate", "root",
     "tab_buttons", "tab_seen", "close_button", "close_for", "search", "body", "category_column", "category_buttons", "list",
-    "column_width", "column_height", }) do
+    "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_ids",
+    "places_version", "places_tab", }) do
     RESERVED_IDS[name] = true
 end
 local iter_clr = shared.iter_clr
@@ -223,6 +263,24 @@ local tab_status = {}
 local broken = {}
 local last_reader = nil
 local last_readers = {}
+-- The places (M.add_place), in the order added; by id; each one's this-frame status ({ [id] = { ok, sub } }); the ones
+-- that threw ({ [id] = true }); the listed place's id and its sub (nil for the submarine); whether any place is "ok"; and
+-- a version bumped whenever which places are "ok", or the listed one, changes (each window's switch follows it).
+local places = {}
+local place_by_id = {}
+local place_status = {}
+local broken_places = {}
+local place_id = M.PLACE_SUB
+local place_sub = nil
+local any_place_ok = false
+local places_version = 0
+-- Back on the submarine from another place, until a pass ends: the submarine is to be counted again, so a tab that waits
+-- for a count (wants_count) has it counted while it shows.
+local place_recount = false
+-- The fixed devices' identifiers (M.add_device: { [identifier] = true }), nil while none was added; and each selected
+-- device's Holdable, looked up once per item ({ [item ID] = { item, comp (false: none) } }).
+local device_ids = nil
+local device_holdables = {}
 
 -- Helpers ---------------------------------------------------------------------------------------------
 
@@ -292,7 +350,11 @@ local function get_texts()
                 no_map = text("quartermaster.locatenomap", "Open a status monitor or hold an item finder once."),
                 carried = text("quartermaster.locatecarried", "The Item Finder cannot show items the crew carries."),
                 off = text("quartermaster.locateoff", "Locating is not available. See the console (F3)."),
+                elsewhere = text("quartermaster.locateelsewhere",
+                    "The Item Finder only shows the place the tablet is in."),
             },
+            -- The place switch's own button (M.add_place).
+            place_sub = text("quartermaster.placesub", "Submarine"),
             -- The tab buttons, and the Item Finder tab's tooltips by its state (finder_state).
             tab_manifest = text("quartermaster.tabmanifest", "Manifest"),
             tab_finder = text("quartermaster.tabfinder", "Item Finder"),
@@ -348,10 +410,12 @@ local function is_finder_comp(comp)
 end
 
 -- The tablet's component that owns the manifest's frame the game draws while the tablet is held: not its finder
--- (a MiniMap), which is drawn while held as well.
-local function find_frame(item)
+-- (a MiniMap), which is drawn while held as well. device: a fixed device (M.add_device), whose components are
+-- selectable, not drawn while held: its first such component with a GuiFrame.
+local function find_frame(item, device)
     for comp in iter_clr(item.Components) do
-        if comp ~= nil and comp.DrawHudWhenEquipped == true and comp.GuiFrame ~= nil and not is_finder_comp(comp) then
+        if comp ~= nil and (device or comp.DrawHudWhenEquipped == true) and comp.GuiFrame ~= nil
+            and not is_finder_comp(comp) then
             return comp.GuiFrame
         end
     end
@@ -387,7 +451,12 @@ local function get_finder(item)
         if child ~= nil and child.UserData == TABS_TAG then stale[#stale + 1] = child end
     end
     for _, child in ipairs(stale) do frame.RemoveChild(child) end
-    f = { item = item, id = id, comp = comp, frame = frame, dev = { item = item, comp = comp, id = id, tablet = true, }, }
+    -- A fixed device's window (M.add_device) shows the device's own finder: Locate holds it to a status monitor's rule.
+    local prefab = item.Prefab
+    local fixed = device_ids ~= nil and prefab ~= nil and prefab.Identifier ~= nil
+        and device_ids[tostring(prefab.Identifier)] == true
+    f = { item = item, id = id, comp = comp, frame = frame,
+        dev = { item = item, comp = comp, id = id, tablet = true, fixed = fixed, }, }
     finders[id] = f
     return f
 end
@@ -464,6 +533,29 @@ local function held_tablets()
     return held
 end
 
+-- The fixed device (M.add_device) the controlled character has selected, when it is attached (its Holdable's Attached,
+-- the component found once per item); else nil.
+local function selected_device()
+    local ctl = Character ~= nil and Character.Controlled or nil
+    local item = ctl ~= nil and ctl.SelectedItem or nil
+    if item == nil or item.Removed == true or item.ID == nil then return nil end
+    local prefab = item.Prefab
+    if prefab == nil or prefab.Identifier == nil or not device_ids[tostring(prefab.Identifier)] then return nil end
+    local found = device_holdables[item.ID]
+    if found == nil or found.item.Removed == true then
+        found = { item = item, comp = false, }
+        for comp in iter_clr(item.Components) do
+            if comp ~= nil and LuaUserData.IsTargetType(comp, M.HOLDABLE_CLASS) == true then
+                found.comp = comp
+                break
+            end
+        end
+        device_holdables[item.ID] = found
+    end
+    if not found.comp or found.comp.Attached ~= true then return nil end
+    return item
+end
+
 -- The game leaves a held item's window out with the HUD hidden, or while the controlled character is
 -- incapacitated or stunned (CharacterHUD.AddToGUIUpdateList); a held tablet's window is then not counted for.
 local function is_held_window_hidden()
@@ -505,6 +597,7 @@ local function end_pass(now)
     local done = pass
     pass = nil
     last_scan = now
+    place_recount = false
     local request = count_request ~= nil and count_request.state == "counting" and count_request or nil
     if request ~= nil and not done.complete then request.state = "failed" end
     if not done.complete then
@@ -523,7 +616,8 @@ local function end_pass(now)
     end
     scan_tablets = tablets
     scan_tablets_version = scan_tablets_version + 1
-    count_seq = count_seq + 1
+    -- Bumped per complete count of the submarine only (a place's pass ends only while it is listed: set_place drops it).
+    if place_id == M.PLACE_SUB then count_seq = count_seq + 1 end
     local job = done.finish
     if rows == nil or job.changed or done.skipped ~= rows_skipped then
         rows = job.rows
@@ -686,6 +780,7 @@ end
 
 local update_category_buttons
 local break_tab
+local set_place
 
 -- Calls a tab module's function (the contract's what) under the window's guard: one that throws turns the tab off for
 -- this load (break_tab). Nothing for a tab turned off, or one without that (optional) function.
@@ -717,6 +812,8 @@ local function show_tab(view, tab)
     if module == nil and tab ~= M.TAB_FINDER then tab = M.TAB_MANIFEST end
     local was = view.tab
     view.tab = tab
+    -- A tab module only ever sees the submarine's count (the places, at the top of this file).
+    if module ~= nil then set_place(M.PLACE_SUB) end
     if tab == M.TAB_FINDER then
         if was ~= M.TAB_FINDER then same_place(view.frame, f.frame) end
         f.view = view
@@ -874,6 +971,19 @@ close_view = function(view)
     end
     view.closed = true
     view.frame.Visible = false
+    if view.is_device then
+        -- Deselected, as the game's client deselects (Character.cs:3068-3075): its screen goes with the window, and
+        -- selecting it again opens it again. In multiplayer the server is told with the Deselect input; without it the
+        -- server's next state would select the device again.
+        try("device.deselect", function()
+            local ctl = Character ~= nil and Character.Controlled or nil
+            local selected = ctl ~= nil and ctl.SelectedItem or nil
+            if selected ~= nil and selected.ID == view.item.ID then
+                if Game.IsMultiplayer == true then ctl.EmulateInput(InputType.Deselect) end
+                ctl.SelectedItem = nil
+            end
+        end)
+    end
 end
 
 local function toggle_row(view, pid)
@@ -1412,6 +1522,144 @@ render = function(view)
     view.dirty = false
 end
 
+-- Places ----------------------------------------------------------------------------------------------
+-- The place the Manifest lists (the places at the top of this file).
+
+-- Calls a place's function (what) under the window's guard: one that throws is logged once and hidden for this load.
+local function place_call(place, what, ...)
+    if broken_places[place.id] then return nil end
+    local ok, value = pcall(place[what], ...)
+    if ok then return value end
+    broken_places[place.id] = true
+    log_error_once("place " .. place.id .. "." .. what, value)
+    return nil
+end
+
+-- Every window built (the held tablets', the devices' and the hotkey's).
+local function all_views()
+    local all = {}
+    for _, view in pairs(views) do all[#all + 1] = view end
+    if hotkey_view ~= nil then all[#all + 1] = hotkey_view end
+    return all
+end
+
+-- Lists the place id (M.PLACE_SUB or an added place's): the pass in flight and the rows shown are dropped ("Counting..."
+-- until the new place's count), a count request too when leaving the submarine, the new place is counted at once, every
+-- window's list is scrolled to the top, and Locate is told the place's sub. Nothing when it is listed already.
+set_place = function(id)
+    if id == place_id then return end
+    place_id = id
+    local st = place_status[id]
+    place_sub = st ~= nil and st.sub or nil
+    if id ~= M.PLACE_SUB then drop_count_request() end
+    place_recount = id == M.PLACE_SUB
+    pass = nil
+    stats = nil
+    rows = nil
+    rows_by_pid = nil
+    row_categories = nil
+    rows_skipped = 0
+    count_failed = false
+    rows_version = rows_version + 1
+    last_scan = nil
+    places_version = places_version + 1
+    for _, view in ipairs(all_views()) do view.list.BarScroll = 0 end
+    try("Locate.place", function() locate.set_place(place_sub) end)
+end
+
+-- A switch button clicked: the place listed when it is "ok" (the submarine always).
+local function pick_place(id)
+    if id ~= M.PLACE_SUB then
+        local st = place_status[id]
+        if st == nil or not st.ok then return end
+    end
+    set_place(id)
+end
+
+-- The place switch of a view, built the first time a place is "ok" for it: the search box moves into a row in its
+-- place, shortened, with a button for the submarine and one per place (style GUITabButton, hidden until "ok"; a label
+-- too long is scaled down to fit), as the game puts its own filter box beside buttons (CampaignSetupUI.cs:265).
+local function build_place_switch(view)
+    local root = view.root
+    local row = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.07), root.RectTransform), true, GUI.Anchor.CenterLeft)
+    row.UserData = "qm_search_row"
+    row.Stretch = true
+    row.RelativeSpacing = M.PLACE_SPACING
+    row.RectTransform.RepositionChildInHierarchy(root.RectTransform.GetChildIndex(view.search.RectTransform))
+    view.search.RectTransform.Parent = row.RectTransform
+    local ids = { M.PLACE_SUB, }
+    local labels = { get_texts().place_sub, }
+    for _, place in ipairs(places) do
+        local label = place_call(place, "label")
+        ids[#ids + 1] = place.id
+        labels[#labels + 1] = type(label) == "string" and label or place.id
+    end
+    local buttons = { shown = {}, }
+    for i, id in ipairs(ids) do
+        local button = GUI.Button(GUI.RectTransform(Vector2(M.PLACE_BUTTON_WIDTH, 1.0), row.RectTransform),
+            make_raw_lstring(labels[i]), GUI.Alignment.Center, "GUITabButton")
+        button.UserData = "qm_place:" .. id
+        pcall(function() button.TextBlock.AutoScaleHorizontal = true end)
+        button.OnClicked = function()
+            try("place.OnClicked", function() pick_place(id) end)
+            return true
+        end
+        button.Visible = false
+        button.IgnoreLayoutGroups = true
+        buttons.shown[id] = false
+        buttons[id] = button
+    end
+    view.place_row, view.place_buttons, view.place_ids = row, buttons, ids
+end
+
+-- Brings a view's place switch up to date when which places are "ok", or the listed one, or whether the view shows a tab
+-- module changed (places_version, places_tab): built the first time one is "ok"; the "ok" ones shown, the listed one
+-- selected, the search box shortened beside them; with none "ok", or while a tab module shows (the switch is the
+-- Manifest's, and a tab module only ever sees the submarine), every button hidden and the search box at full width.
+local function update_place_switch(view)
+    local on_module = view.tab ~= M.TAB_MANIFEST and view.tab ~= M.TAB_FINDER
+    if view.places_version == places_version and view.places_tab == on_module then return end
+    view.places_version, view.places_tab = places_version, on_module
+    local on = any_place_ok and not on_module
+    if view.place_buttons == nil then
+        if not on then return end
+        build_place_switch(view)
+    end
+    local set = view.place_buttons
+    for _, id in ipairs(view.place_ids) do
+        local st = place_status[id]
+        show_button(set, id, on and (id == M.PLACE_SUB or (st ~= nil and st.ok)))
+        set[id].Selected = id == place_id
+    end
+    view.search.RectTransform.RelativeSize = Vector2(on and M.PLACE_SEARCH_WIDTH or 1.0, 1.0)
+    view.place_row.Recalculate()
+end
+
+-- Once a frame while a window is open, with places added: each place's state (and sub while "ok"); the listed place no
+-- longer "ok" goes back to the submarine.
+local function update_places(now)
+    local any = false
+    for _, place in ipairs(places) do
+        local ok, sub = false, nil
+        if place_call(place, "state", now) == "ok" then
+            sub = place_call(place, "sub")
+            ok = sub ~= nil
+        end
+        local st = place_status[place.id]
+        if st.ok ~= ok then
+            st.ok = ok
+            places_version = places_version + 1
+        end
+        st.sub = sub
+        if ok then any = true end
+    end
+    any_place_ok = any
+    if place_id ~= M.PLACE_SUB then
+        local st = place_status[place_id]
+        if st.ok then place_sub = st.sub else set_place(M.PLACE_SUB) end
+    end
+end
+
 -- Hotkey ----------------------------------------------------------------------------------------------
 
 -- The setting, or nil and why not (the line the console shows).
@@ -1742,17 +1990,28 @@ local function tick(dt)
     if not active then return end
     local held = held_tablets()
     local held_hidden = next(held) ~= nil and is_held_window_hidden()
+    -- A selected fixed device (M.add_device) is the one window shown: it wins over a held tablet.
+    local shown_items, device = held, nil
+    if device_ids ~= nil then
+        device = try("device", selected_device)
+        if device ~= nil then shown_items = { [device.ID] = device, } end
+    end
 
     for id, view in pairs(views) do
-        if held[id] == nil then
+        if shown_items[id] == nil then
             if view.item == nil or view.item.Removed == true then
                 views[id] = nil
             else
-                -- Put away: the window opens on the Manifest the next time the tablet is held.
+                -- Put away (or deselected): the window opens on the Manifest the next time the tablet is held.
                 if view.tab ~= M.TAB_MANIFEST then leave_tab(view) end
-                if view.closed then
+                if held[id] ~= nil then
+                    -- Still held while a selected device's window shows: hidden meanwhile.
+                    view.frame.Visible = false
+                    view.suppressed = true
+                elseif view.closed or view.suppressed then
                     -- Closed with the close button: the window comes back the next time the tablet is held.
                     view.closed = false
+                    view.suppressed = false
                     view.frame.Visible = true
                 end
             end
@@ -1760,20 +2019,25 @@ local function tick(dt)
     end
 
     local open = {}
-    for id, item in pairs(held) do
+    for id, item in pairs(shown_items) do
         local view = views[id]
         if view ~= nil and (view.item == nil or view.item.Removed == true) then
             -- A new tablet reusing a removed one's ID (a new round) gets its own window.
             view = nil
         end
         if view == nil then
-            local frame = find_frame(item)
+            local frame = find_frame(item, device ~= nil)
             if frame ~= nil then
                 view = build_view(item, frame)
+                view.is_device = device ~= nil
                 views[id] = view
             end
         end
-        if view ~= nil and not view.closed and not held_hidden then
+        if view ~= nil and view.suppressed then
+            view.suppressed = false
+            if not view.closed then view.frame.Visible = true end
+        end
+        if view ~= nil and not view.closed and (view.is_device or not held_hidden) then
             open[#open + 1] = view
         end
     end
@@ -1829,7 +2093,9 @@ local function tick(dt)
     local started = M.clock()
     local now = get_time()
     if not was_open then
-        -- A window opens: count afresh at once, showing "Counting..." rather than rows from an earlier open.
+        -- A window opens: count afresh at once, showing "Counting..." rather than rows from an earlier open, of the
+        -- submarine.
+        set_place(M.PLACE_SUB)
         was_open = true
         report_pending = true
         texts_cache = nil
@@ -1855,13 +2121,16 @@ local function tick(dt)
             st.state, st.tip = state, type(tip) == "string" and tip or ""
         end
     end
+    -- Each place's state, once a frame (none added: nothing).
+    if places[1] ~= nil then update_places(now) end
     -- The manifest is counted only while a window shows the Manifest or the Item Finder: a window on a tab module reads
     -- for that tab instead, and only one tab reads in a frame (the first shown; a second waits). A tab that waits for a
     -- complete count (wants_count) has a pass in flight while this open of the window has no complete count yet
-    -- finished first, and its reads start when it ends.
+    -- finished first, and its reads start when it ends; so does one shown just after another place was listed (its rows
+    -- dropped, place_recount).
     -- A tab's count request (M.request_count) counts while its window shows the tab, that tab not reading meanwhile;
     -- the window closed or on another tab drops it.
-    local counting = rows == nil and pass ~= nil
+    local counting = rows == nil and (pass ~= nil or place_recount)
     local request = count_request
     if request ~= nil and request.state == "counting" then
         local shown = false
@@ -1910,7 +2179,7 @@ local function tick(dt)
 
     -- Time-gated only, so a scan that keeps failing is retried once per interval, not every frame.
     if manifest_needed and pass == nil and (last_scan == nil or now - last_scan >= M.REFRESH_INTERVAL) then
-        pass = manifest.new_pass(try, get_gene_words())
+        pass = manifest.new_pass(try, get_gene_words(), place_id ~= M.PLACE_SUB and { sub = place_sub, } or nil)
         if report_pending and stats == nil then
             stats = { frames = 0, total = 0, worst = 0, ended = nil, }
         end
@@ -1945,6 +2214,7 @@ local function tick(dt)
             try("finder", function() run_hotkey_finder(view, ctl, dt, now, held) end)
         end
         update_finder(view, finder_on, ctl)
+        if places[1] ~= nil then update_place_switch(view) end
         -- A tab module's state changed: its buttons show it, and a window on it that can no longer use it goes back
         -- to the Manifest.
         for _, tab in ipairs(tabs) do
@@ -2059,6 +2329,10 @@ function M.round_end()
     count_failed = false
     rows_version = rows_version + 1
     last_scan = nil
+    -- The next round lists the submarine.
+    place_id, place_sub, place_recount = M.PLACE_SUB, nil, false
+    places_version = places_version + 1
+    device_holdables = {}
     -- The tab modules forget this round's too.
     for _, tab in ipairs(tabs) do tab_call(tab, "round_end") end
 end
@@ -2080,6 +2354,36 @@ function M.add_tab(tab)
     return true
 end
 
+-- Adds a place the Manifest can list (the places at the top of this file), after those added before. Raises when a
+-- field is missing or its id is taken.
+function M.add_place(place)
+    if type(place) ~= "table" or type(place.id) ~= "string" or place.id == "" then error("a place needs an id", 0) end
+    if place.id == M.PLACE_SUB or place_by_id[place.id] ~= nil then error("the place id " .. place.id .. " is taken", 0) end
+    for _, what in ipairs({ "label", "state", "sub", }) do
+        if type(place[what]) ~= "function" then error("the place " .. place.id .. " has no " .. what, 0) end
+    end
+    places[#places + 1] = place
+    place_by_id[place.id] = place
+    place_status[place.id] = { ok = false, sub = nil, }
+    places_version = places_version + 1
+    return true
+end
+
+-- The listed place's id: M.PLACE_SUB, or an added place's.
+function M.place()
+    return place_id
+end
+
+-- Adds a fixed device the window opens for while it is selected (the fixed devices at the top of this file); its finder
+-- counts as a tablet's. Raises when the identifier is not a string.
+function M.add_device(identifier)
+    if type(identifier) ~= "string" or identifier == "" then error("a device needs an item identifier", 0) end
+    device_ids = device_ids or {}
+    device_ids[identifier] = true
+    manifest.FINDER_IDS[identifier] = true
+    return true
+end
+
 -- Whether a tab module was turned off for this load (it threw).
 function M.is_tab_broken(id)
     return broken[id] ~= nil
@@ -2093,15 +2397,17 @@ M.update_category_buttons = function(view) update_category_buttons(view) end
 M.find_switches = find_switches
 M.read_switch = read_switch
 
--- The last complete Manifest count: its rows (nil before the first), { [pid] = row } and its sequence number (bumped
--- at each complete pass).
+-- The last complete Manifest count of the submarine: its rows (nil before the first, and while another place is listed
+-- or counted), { [pid] = row } and its sequence number (bumped at each complete pass of the submarine).
 function M.counted()
+    if place_id ~= M.PLACE_SUB then return nil, nil, count_seq end
     return rows, rows_by_pid, count_seq
 end
 
 -- A fresh count for the tab id shown in view (the contract at the top of this file): a request made before and still
 -- waiting is dropped, and so is the pass in flight; the new pass starts at the next frame, whatever REFRESH_INTERVAL.
 function M.request_count(id, view)
+    set_place(M.PLACE_SUB)
     drop_count_request()
     count_request = { tab = id, view = view, state = "counting", seq = nil, }
     pass = nil
@@ -2145,6 +2451,10 @@ function M.install()
     logged_errors = {}
     tabs, tab_by_id, tab_status, broken = {}, {}, {}, {}
     last_reader, last_readers = nil, {}
+    places, place_by_id, place_status, broken_places = {}, {}, {}, {}
+    place_id, place_sub, any_place_ok, places_version, place_recount = M.PLACE_SUB, nil, false, 0, false
+    device_ids, device_holdables = nil, {}
+    manifest.FINDER_IDS = { [M.TABLET_ID] = true, }
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.
     locate.install(try)
     remove_window_patch()

@@ -33,6 +33,36 @@ Three features in one package:
 
 Each feature has its own switch in **Settings → Mods**, under Quartermaster; the ones that turn a whole feature off, such as **Selling**, are listed first, under **Features**. The full description of every feature is in [docs/features.md](docs/features.md).
 
+## Add-on: Quartermaster H&H - Outpost
+
+A separate package in this repo (`Quartermaster-Outpost`, version 0.1.0) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.3.0 or later, Lua For Barotrauma and the DLC; copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, or without the add-on, the window is unchanged.
+
+- **Quartermaster Terminal.** A wall-mounted window made at the fabricator from 1 Terminal, 1 FPGA circuit and 2 electrical wire of any color (electrical 30; no store sells it, it needs no power, a wrench detaches it, it deconstructs into a Terminal). Select it to open the Quartermaster window. The add-on needs one attached at your outpost and one on your submarine.
+- **Submarine | Outpost.** With a terminal attached at your own outpost and your sub docked there, any Quartermaster window (tablet, hotkey or terminal) gets a switch by the Manifest's search box that lists the outpost's items.
+- **Transfer tab** (setting **Outpost Transfer tab**, on). Two sides, **Take to sub** (the outpost's items) and **Send to outpost** (the sub's), one line per item type and quality with how many are on each side, a picker, and **Locate**. Only items in plain storage (cabinets, lockers, crates, cargo shelves) or loose in a room move; nothing in a device, a turret, a weapon, a suit, a planter, someone's hands, or a locked or hidden container, and nothing in or into a container you could not open yourself (one for the outpost's people only, or a secure cabinet that needs an ID card you do not carry). Each item goes into the other side's preferred cabinet for it, then crates, then any storage; what finds no room stays. **Transfer** asks first and says at the end how many were taken, sent and had no room, and how many had changed or gone since the list was read. Single player only; in multiplayer the list and Suggest work and Transfer is greyed.
+- **Suggest** fills both sides, picking only full copies that hold nothing: it leaves loaded guns, a welding tool with its tank and anything else with something inside (picked by hand, they move with what they hold). A magazine's own rounds don't count as something inside. The outpost keeps the amounts below (P is its population, at least 1; the setting **Outpost keeps**: Less halves, More doubles, minimums unscaled). Below them your sub sends what it can spare; above them the outpost gives its full-condition surplus from storage, first **for you** up to your crafting-material keep level, the rest **to sell** (normal quality only), and items taken to sell are marked so the Sell tab's Suggest offers them at the next outpost, where a sale takes marked copies first.
+
+| Kind | Kept at the outpost | Surplus taken |
+|---|---|---|
+| Food (raw 1 unit, cooked 2, luxury 5) | P x 13/3 units, at most max(79, 2P) | never |
+| Reactor fuel (uranium rod 1 unit, thorium 2, volatile fulgurium 5) | 4 units per reactor | never |
+| Raw plants (with the doctor's or mechanic's workstation) | 10 each | never |
+| Uranium, thorium, fulgurium | 5 each with the electrician's workstation, else 0 | yes |
+| Aluminium, steel, iron, phosphorus | 10 each with the security ammo bench, else as a material | yes |
+| Ores (with the miner's workstation) | 10 each | never |
+| Turret ammo | 6 in all x max(1, P/20), at least 3 | what the outpost makes |
+| Hand ammo | 60 in all x max(1, P/20), at least 30 | what the outpost makes |
+| Guns (not knives, batons or other melee weapons) | 9 in all x max(1, P/20), at least 6 | the outpost's own guns, normal quality |
+| Medicine and essentials | P/2 each, at least 4 | yes |
+| Oxygen and welding fuel tanks | max(8, P/2) each | yes |
+| Welding tools, diving masks, battery cells, wire | 4 each | yes |
+| Creature products | 2 each | yes |
+| Other crafting materials | 0 | yes |
+
+The sub keeps when sending: food 2 per crew member, 4 spare fuel rods (rods in a reactor don't count), 12 turret ammo (4 of each type), 120 hand ammo (24 of each), one gun per crew member plus 2 (only normal-quality guns are sent), each material's keep level, 4 of each other raw plant, no ores; medicine, tanks, small goods and creature products are never sent.
+
+A container picked by hand (a crate, a toolbox) moves with what is in it and counts as one item; what is in it loses any sell mark.
+
 ## Testing status
 
 - The Lua logic has offline tests run under MoonSharp, the Lua engine LuaCs uses.

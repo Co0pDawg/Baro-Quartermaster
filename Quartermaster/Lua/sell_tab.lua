@@ -56,6 +56,11 @@ M.SWITCH_DEFAULTS = { [M.QUICK_SELL_SETTING] = false, [M.SELL_MERCHANT_SETTING] 
 M.SELL_STATUS_INTERVAL = 0.5
 -- The sale messages' colour: a green of the mod's own (the game's GUIStyle.Green is 154,213,163, style.xml:7).
 M.SELL_MESSAGE_COLOR = { 117, 211, 86, 255, }
+-- Marked for sale: an add-on tags items (Item.AddTag) for Suggest to sell, and turns the marks on (M.use_marks). While
+-- on, each Sell read counts per item type and variant the copies with the tag, and Suggest puts those copies in the cart
+-- for item types it has no keep level for (types with one follow their level, marks ignored); a sale takes a quality's
+-- marked copies before its others (sell.sell).
+M.MARK_TAG = "qm_for_sale"
 
 local make_raw_lstring = shared.make_raw_lstring
 local make_rich_string = shared.make_rich_string
@@ -93,11 +98,14 @@ local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened
 -- count sequence of the Manifest count it was taken for, extra = { [pid] = n } }, suggest.take_snapshot); shown_snap:
 -- the one the tooltips were last written for (a new one bumps version too: the tooltips say how many are aboard). The
 -- Suggest functions are its fields too.
-local suggest = { key = false, version = 0, snap = nil, shown_snap = false, }
+local suggest = { key = false, version = 0, snap = nil, shown_snap = false, counted = false, }
 -- Suggest's narrowed view (a panel's sv.narrow: { pids, epoch, cart }): bumping narrow_epoch ends every panel's (a
 -- Clear, a cart sale that sold something, round end). frame_no counts the frames a window is open (M.state), so a panel
 -- tells a frame it was not shown (its tab or window left: a window opens on the Manifest), which ends its view too.
 local narrow_epoch, frame_no = 0, 0
+-- Marks (M.use_marks): on or off, and the tag's Identifier (built once, the first read with marks on; false when it
+-- could not be built: logged once, nothing counted).
+local marks_on, mark_id = false, nil
 
 -- Helpers ---------------------------------------------------------------------------------------------------------
 
@@ -188,6 +196,7 @@ local function get_texts()
             sell_suggest_tip = text("quartermaster.sellsuggesttip", "Used in [count] recipes; suggested keep [keep]."),
             sell_suggest_tip_one = text("quartermaster.sellsuggesttipone", "Used in 1 recipe; suggested keep [keep]."),
             sell_suggest_tip_aboard = text("quartermaster.sellsuggesttipaboard", "[count] aboard."),
+            sell_marked_tip = text("quartermaster.sellmarkedtip", "[count] marked for sale."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
             partial = win.get_texts().partial,
@@ -366,6 +375,8 @@ end
 -- shown or filtered out. Only the item types whose lines changed are touched; their rows are brought up to date first
 -- and the rest over the next frames, as for a picker click. Does nothing while there is no snapshot (suggest.ready;
 -- the button is greyed then), and returns false then, else true. Sells nothing.
+-- An item type with no keep level and copies marked for sale (marks on: the read counted them) gets those copies,
+-- each line its own (none on a line with no marked copy).
 function suggest.fill_cart()
     local counts = materials.counts()
     if sell_result == nil or counts == nil or suggest.ready() == nil then return false end
@@ -373,9 +384,13 @@ function suggest.fill_cart()
     local changed = false
     for _, group in ipairs(sell_result.groups) do
         local keep = materials.keep_level(counts[string.lower(group.pid)], scale)
+        local choice = nil
         if keep ~= nil then
-            local choice = sell.suggest_choice(group.count_by_variant, group.total, keep,
-                suggest.aboard(group.pid, group.total))
+            choice = sell.suggest_choice(group.count_by_variant, group.total, keep, suggest.aboard(group.pid, group.total))
+        elseif group.marked ~= nil then
+            choice = group.marked
+        end
+        if choice ~= nil then
             for _, line in ipairs(group.variants) do
                 local qty = choice[line.variant]
                 if qty ~= nil and qty <= 0 then qty = nil end
@@ -423,12 +438,18 @@ end
 -- A row name's tooltip while suggestions are shown: how many recipes use the type, the copies Suggest keeps, and how
 -- many are aboard (suggest.aboard, with its sellable copies) when there is a snapshot; nil for a type it never
 -- suggests.
-function suggest.tip(pid, texts, sellable)
+-- An item type with no keep level (at the current scale) and copies marked for sale (marked: the read's count, nil when
+-- none) says how many, whether or not suggestions are shown; none while the recipes are not read.
+function suggest.tip(pid, texts, sellable, marked)
     local counts = materials.counts()
-    if not suggest.key or counts == nil then return nil end
+    if counts == nil then return nil end
     local n = counts[string.lower(pid)]
+    if materials.keep_level(n, suggest.key or materials.scale()) == nil then
+        if marked ~= nil and marked > 0 then return fill(texts.sell_marked_tip, marked) end
+        return nil
+    end
+    if not suggest.key then return nil end
     local keep = materials.keep_level(n, suggest.key)
-    if keep == nil then return nil end
     local template = n == 1 and texts.sell_suggest_tip_one or texts.sell_suggest_tip
     local tip = fill(template, n):gsub("%[keep%]", tostring(keep))
     local aboard = suggest.aboard(pid, sellable)
@@ -476,6 +497,14 @@ local function say_why_unsold(texts)
     end
 end
 
+-- The sell mark's Identifier while marks are on (built once, the first time it is needed; one that cannot be built is
+-- logged once and nothing is marked), else nil.
+local function current_mark()
+    if not marks_on then return nil end
+    if mark_id == nil then mark_id = win.try("Sell.marks", function() return sell.identifier(M.MARK_TAG) end) or false end
+    return mark_id or nil
+end
+
 -- Sells sale_cart (sell.sell) and says what was sold; empties: what sold leaves the cart (a sale from Confirm).
 -- Nothing at all with the SellingEnabled or SellFromWindow switch off (read now). quote (Confirm's: { count, total } the box named):
 -- handed to sell.sell, which sells nothing when the stores as they are at Yes no longer cover every copy quoted or
@@ -493,7 +522,8 @@ local function do_sell(sale_cart, empties, quote)
         say_why_unsold(texts)
         return
     end
-    local ok, summary = pcall(sell.sell, sell_result.order, sale_cart, switch_on(M.SELL_MERCHANT_SETTING), quote)
+    local ok, summary = pcall(sell.sell, sell_result.order, sale_cart, switch_on(M.SELL_MERCHANT_SETTING), quote,
+        current_mark())
     sell_read, sell_read_at, sell_checked = nil, nil, nil
     if not ok then
         log_error_once("Sell", summary)
@@ -779,7 +809,7 @@ local function update_sell_head(entry, group, texts, alloc)
         return
     end
     ui.set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
-    suggest.set_name_tip(entry, group.name, suggest.tip(group.pid, texts, group.total))
+    suggest.set_name_tip(entry, group.name, suggest.tip(group.pid, texts, group.total, group.marked_total))
     ui.set_text(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
     local _, _, priced = best_store(group.pid)
     ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
@@ -1119,7 +1149,9 @@ local function same_result(a, b)
     end
     for i, line in ipairs(a.order) do
         local other = b.order[i]
-        if line.key ~= other.key or line.count ~= other.count or line.label ~= other.label then return false end
+        if line.key ~= other.key or line.count ~= other.count or line.label ~= other.label or line.marked ~= other.marked then
+            return false
+        end
     end
     for i, s in ipairs(a.stores) do
         local other = b.stores[i]
@@ -1215,7 +1247,7 @@ local function step_sell_read(now)
     if sell_read == nil then
         local wait = math.max(sell.READ_INTERVAL, sell.LIST_SHARE * sell_list_time)
         if sell_read_at ~= nil and now - sell_read_at < wait then return end
-        sell_read = sell.new_read(sell_ctx, sell_describe)
+        sell_read = sell.new_read(sell_ctx, sell_describe, current_mark())
         sell_read.frames, sell_read.work = 0, 0
     end
     local read = sell_read
@@ -1297,17 +1329,19 @@ end
 -- shows it to read and it is its turn), then once with shown false, the first frame no window shows it to read. Reads
 -- what can be sold (step_sell_read); the recipes are read once per load, from the first frame the tab is shown with the
 -- SellSuggest switch on, in frames that read nothing to sell (never both in one frame). Not shown: a read in progress is
--- dropped. On every call (only then) a new keep scale, or a new snapshot while suggestions are shown, bumps
--- suggest.version (the tooltips' aboard numbers are written again).
+-- dropped. On every call (only then) a new keep scale, a new snapshot while suggestions are shown, or the recipes read
+-- (the marked tooltips need them) bumps suggest.version (the tooltips are written again).
 function M.read(now, shown)
     local read_frame = false
     if shown then read_frame = step_sell_read(now) == true else sell_read = nil end
     if shown and frame_suggest and not read_frame then materials.step("Sell.suggest") end
     local scale = frame_suggest and materials.state() == "done" and materials.scale() or false
     local snap = suggest.ready() or false
-    if scale ~= suggest.key or (scale and suggest.shown_snap ~= snap) then
+    local counted = materials.state() == "done"
+    if scale ~= suggest.key or (scale and suggest.shown_snap ~= snap) or counted ~= suggest.counted then
         suggest.key = scale
         suggest.shown_snap = snap
+        suggest.counted = counted
         suggest.version = suggest.version + 1
     end
 end
@@ -1359,15 +1393,25 @@ function M.get_sell()
         suggest_counts = (materials.counts()), }
 end
 
+-- Marks for sale (M.MARK_TAG) counted by the Sell read and followed by Suggest, on or off (off by default, and off again
+-- on install). A change drops the read in progress and reads again at once; the list shown stays until the new read.
+function M.use_marks(on)
+    on = on == true
+    if on == marks_on then return end
+    marks_on = on
+    sell_read, sell_read_at = nil, nil
+end
+
 -- window: the window's module (tablet.lua), loaded and installed. Resets the tab, reaches the sale's types, statics
 -- and enums (a failure is logged once and greys the tab), finds the switches and adds the tab to the window.
 function M.install(window)
     win, ui = window, window.ui
     texts_cache = nil
     frame_on, frame_quick, frame_suggest = false, false, false
+    marks_on, mark_id = false, nil
     reset_sell()
     slow_list_said = false
-    suggest.key, suggest.version = false, 0
+    suggest.key, suggest.version, suggest.counted = false, 0, false
     materials.install(win)
     sell.install(win.try)
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
