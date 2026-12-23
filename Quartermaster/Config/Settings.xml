@@ -13,6 +13,7 @@
     <Setting Name="HotkeyNeedsTablet" Type="bool" Value="true" />
     <Setting Name="FinderTab" Type="bool" Value="true" />
     <Setting Name="LocateButton" Type="bool" Value="true" />
+    <Setting Name="ManifestPins" Type="bool" Value="true" />
     <Setting Name="SellFromWindow" Type="bool" Value="true" />
     <Setting Name="QuickSell" Type="bool" Value="false" />
     <Setting Name="SellNeedsMerchant" Type="bool" Value="false" />
@@ -51,5 +52,7 @@
     <Setting Name="OrganizeFreeSlots" Type="rangeInt" Value="0" Min="0" Max="10" Steps="11" />
     <!-- Each cabinet's own sort order, set by its sort-order button; Lua keeps it here, so it is not in the menu. -->
     <Setting Name="OrganizeSortByCabinet" Type="string" Value="" ShowInMenus="false" />
+    <!-- Item types pinned on the Manifest, set by each row's star button; Lua keeps it here, so it is not in the menu. -->
+    <Setting Name="ManifestPinned" Type="string" Value="" ShowInMenus="false" />
   </Settings>
 </Configuration>

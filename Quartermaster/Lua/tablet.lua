@@ -118,12 +118,14 @@ local core = SBQ.core
 local shared = SBQ.shared
 local manifest = dofile(SBQ.Path .. "/Lua/manifest.lua")
 local locate = dofile(SBQ.Path .. "/Lua/locate.lua")
+local item_prefs = dofile(SBQ.Path .. "/Lua/item_prefs.lua")
 local ui = dofile(SBQ.Path .. "/Lua/ui.lua")
 ui.set_separator(manifest.HEADER_SEPARATOR)
 
 local M = {}
 M.manifest = manifest
 M.locate = locate
+M.item_prefs = item_prefs
 M.ui = ui
 
 M.TABLET_ID = manifest.TABLET_ID
@@ -147,7 +149,8 @@ M.HOTKEY_SETTING = "Hotkey"
 M.NEEDS_TABLET_SETTING = "HotkeyNeedsTablet"
 M.FINDER_SETTING = "FinderTab"
 M.LOCATE_SETTING = "LocateButton"
-M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, }
+M.PINS_SETTING = "ManifestPins"
+M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, M.PINS_SETTING, }
 -- A switch's value when its setting is not found or cannot be read: on, except these (none of the window's own).
 M.SWITCH_DEFAULTS = {}
 -- The window's own tabs; the tab modules' follow (M.add_tab).
@@ -207,8 +210,9 @@ local ROW_ICON_SIZE = M.ROW_ICON_SIZE
 -- view.tab_buttons[id] its button).
 local RESERVED_IDS = {}
 for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame", "query", "expanded", "category", "closed",
-    "is_hotkey", "tab", "finder_state", "locate_on", "entries", "placeholders", "note", "layout", "layout_full", "width",
-    "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate", "root",
+    "is_hotkey", "tab", "finder_state", "locate_on", "pins_on", "entries", "placeholders", "note", "layout", "layout_full", "width",
+    "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate",
+    "rendered_pins", "root",
     "tab_buttons", "tab_seen", "close_button", "row", "group", "laid_px", "search", "body", "category_column",
     "category_buttons", "list",
     "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_ids",
@@ -247,6 +251,13 @@ local count_seq = 0 -- bumped at each complete pass (Suggest's snapshot is taken
 local rows_skipped = 0 -- items that threw and were left out of rows
 local row_categories = nil -- { [category flag] = rows with it } for rows (manifest.new_finish's category_rows)
 local rows_version = 0 -- bumped whenever rows (or rows_skipped, or count_failed) change
+-- Manifest display list (pinned rows first, plus 0 rows for kept types absent from rows), built when rows, pins or
+-- ManifestPins change; never exposed through counted() or rows_by_pid.
+local display_rows = nil
+local display_categories = nil
+local display_rows_ver = nil
+local display_pins_ver = nil
+local display_pins_on = nil
 local count_failed = false -- the last pass failed and there is no manifest yet
 local last_scan = nil -- when the last pass ended
 local pass = nil -- the pass in progress (manifest.new_pass; pass.finish once its lists are read)
@@ -362,7 +373,12 @@ local function get_texts()
                 off = text("quartermaster.locateoff", "Locating is not available. See the console (F3)."),
                 elsewhere = text("quartermaster.locateelsewhere",
                     "The Item Finder only shows the place the tablet is in."),
+                empty = text("quartermaster.locateempty", "Nothing here to locate."),
             },
+            -- The star button on each Manifest row (ManifestPins).
+            pin = text("quartermaster.pin", "Pin to the top"),
+            unpin = text("quartermaster.unpin", "Unpin"),
+            pin_cap = text("quartermaster.pincap", "At most [count] items can be pinned."),
             -- The place switch's own button (M.add_place).
             place_sub = text("quartermaster.placesub", "Submarine"),
             -- The tab buttons, and the Item Finder tab's tooltips by its state (finder_state).
@@ -699,6 +715,134 @@ local function list_state()
     if rows ~= nil then return "rows" end
     if count_failed then return "failed" end
     return "scanning"
+end
+
+-- Display list & pins ---------------------------------------------------------------------------------
+
+local function clear_display()
+    display_rows = nil
+    display_categories = nil
+    display_rows_ver = nil
+    display_pins_ver = nil
+    display_pins_on = nil
+end
+
+local function prefs_version()
+    local v = try("pins.version", item_prefs.version)
+    return type(v) == "number" and v or 0
+end
+
+local function is_pinned(pid)
+    return try("pins.is_pinned", function() return item_prefs.is_pinned(pid) end) == true
+end
+
+local function row_before(a, b)
+    if a.lower_name ~= b.lower_name then return a.lower_name < b.lower_name end
+    return a.pid_key < b.pid_key
+end
+
+local function make_zero_row(info)
+    local pid = info.pid
+    local name = info.name
+    return {
+        pid = pid,
+        name = name,
+        lower_name = string.lower(name),
+        pid_key = tostring(pid),
+        icon = info.icon,
+        prefab = info.prefab,
+        categories = info.categories or {},
+        total = 0,
+        by_variant = {},
+        by_condition = {},
+        variant_labels = {},
+        has_split = false,
+        holders = {},
+        split_text = "",
+        holders_sig = "",
+        sig = "\0zero|" .. tostring(pid) .. "|" .. tostring(name),
+    }
+end
+
+-- Partitions the finished rows (pinned first, by name, then the others, by name) and adds 0 rows for kept types
+-- absent from rows (item_prefs.kept_rows). Rebuilt only when rows, pins or ManifestPins change, never per frame and
+-- never touching rows, rows_by_pid or counted(). Any error is logged once and falls back to plain rows.
+local function ensure_display(pins_on)
+    if rows == nil then
+        clear_display()
+        return
+    end
+    local pver = pins_on and prefs_version() or 0
+    if display_rows ~= nil and display_rows_ver == rows_version and display_pins_ver == pver
+        and display_pins_on == pins_on then
+        return
+    end
+    if not pins_on then
+        display_rows = rows
+        display_categories = row_categories
+        display_rows_ver, display_pins_ver, display_pins_on = rows_version, pver, pins_on
+        return
+    end
+    local ok, built_rows, built_cats = pcall(function()
+        local pinned_rows, other_rows = {}, {}
+        local seen_lower = {}
+        for _, row in ipairs(rows) do
+            local key = string.lower(tostring(row.pid))
+            seen_lower[key] = true
+            if item_prefs.is_pinned(key) then
+                pinned_rows[#pinned_rows + 1] = row
+            else
+                other_rows[#other_rows + 1] = row
+            end
+        end
+        local kept = item_prefs.kept_rows()
+        local zero_pinned, zero_other = false, false
+        local zero_rows = nil
+        for _, kept_pid in ipairs(kept or {}) do
+            local key = string.lower(tostring(kept_pid))
+            if not seen_lower[key] then
+                seen_lower[key] = true
+                local info = item_prefs.describe_pid(key, manifest.category_set)
+                if info ~= nil then
+                    local zrow = make_zero_row(info)
+                    if item_prefs.is_pinned(key) then
+                        pinned_rows[#pinned_rows + 1] = zrow
+                        zero_pinned = true
+                    else
+                        other_rows[#other_rows + 1] = zrow
+                        zero_other = true
+                    end
+                    zero_rows = zero_rows or {}
+                    zero_rows[#zero_rows + 1] = zrow
+                end
+            end
+        end
+        if zero_pinned then table.sort(pinned_rows, row_before) end
+        if zero_other then table.sort(other_rows, row_before) end
+        local out = {}
+        for _, row in ipairs(pinned_rows) do out[#out + 1] = row end
+        for _, row in ipairs(other_rows) do out[#out + 1] = row end
+        local cats = row_categories
+        if zero_rows ~= nil then
+            cats = {}
+            for flag, count in pairs(row_categories or {}) do cats[flag] = count end
+            for _, zrow in ipairs(zero_rows) do
+                for flag in pairs(zrow.categories) do
+                    cats[flag] = (cats[flag] or 0) + 1
+                end
+            end
+        end
+        return out, cats
+    end)
+    if ok then
+        display_rows = built_rows
+        display_categories = built_cats
+    else
+        log_error_once("pins.display", built_rows)
+        display_rows = rows
+        display_categories = row_categories
+    end
+    display_rows_ver, display_pins_ver, display_pins_on = rows_version, pver, pins_on
 end
 
 -- Window ----------------------------------------------------------------------------------------------
@@ -1098,7 +1242,8 @@ update_category_buttons = function(view)
                 -- call set; nothing more to do here.
                 if broken[module.id] ~= nil then return end
             else
-                listed = rows ~= nil and (row_categories[cb.flag] or 0) > 0
+                local cats = display_categories or row_categories
+                listed = rows ~= nil and cats ~= nil and (cats[cb.flag] or 0) > 0
             end
             cb.button.Enabled = selected or listed
         end
@@ -1208,6 +1353,7 @@ local function build_view(item, frame)
         finder_state = nil,
         tab_seen = {},
         locate_on = true,
+        pins_on = true,
         entries = {},
         placeholders = {},
         note = nil,
@@ -1221,6 +1367,7 @@ local function build_view(item, frame)
         rendered_state = nil,
         rendered_category = nil,
         rendered_locate = nil,
+        rendered_pins = nil,
     }
 
     local root = GUI.LayoutGroup(GUI.RectTransform(Vector2(M.ROOT_SIZE[1], M.ROOT_SIZE[2]), frame.RectTransform,
@@ -1284,8 +1431,8 @@ end
 -- Finder search for the row's item type (locate.lua), on the window's own tablet finder first. With the LocateButton
 -- switch off the rows have no such column and the split takes its width.
 
--- The split's share of a row, with and without the Locate column (whose width it gives up).
-local SPLIT_WIDTH, LOCATE_WIDTH = 0.34, 0.10
+-- The split's share of a row, with and without the Locate and Pin columns (whose widths it gives up).
+local SPLIT_WIDTH, LOCATE_WIDTH, PIN_WIDTH = 0.34, 0.10, 0.05
 
 -- Every holder of the row is a crew member: the game's search skips character inventories (MiniMap.cs:991).
 local function is_crew_only(row)
@@ -1295,22 +1442,44 @@ local function is_crew_only(row)
     return true
 end
 
--- Brings a row's Locate button to its state (locate.row_state), writing only when the state changed.
+-- Brings a row's Locate button to its state (locate.row_state), writing only when the state changed. A 0 row (no
+-- copies aboard) disables Locate while still allowing an active search to be cleared.
 local function show_locate(entry, pid, texts)
     if entry.locate_button == nil then return end
-    local state = locate.row_state(pid, entry.crew_only)
+    local state
+    if entry.empty_row then
+        state = locate.row_state(pid, false)
+        if state == "ready" then state = "empty" end
+    else
+        state = locate.row_state(pid, entry.crew_only)
+    end
     if entry.locate_state == state then return end
     locate.apply(entry.locate_button, state, texts.locate[state])
     entry.locate_state = state
 end
 
--- The mouse is on the row's Locate button: GUIButton.Update clicks a button whenever GUI.IsMouseOn counts it,
--- which a click on a child button also does (GUI.cs:912-921), so the row then leaves the click to the button.
-local function is_on_locate(entry)
-    local button = entry.locate_button
+-- Brings a row's pin star button to its pinned state, writing only when it changed.
+local function show_pin(entry, pid, texts)
+    if entry.pin_button == nil then return end
+    local pinned = is_pinned(pid)
+    if entry.pin_state == pinned then return end
+    try("pins.show", function()
+        entry.pin_button.Selected = pinned
+        entry.pin_button.ToolTip = make_rich_string(pinned and texts.unpin or texts.pin, false)
+    end)
+    entry.pin_state = pinned
+end
+
+-- The mouse is on a child button of the row (Locate or Pin): GUIButton.Update clicks a button whenever GUI.IsMouseOn
+-- counts it, which a click on a child button also does (GUI.cs:912-921), so the row leaves the click to the button.
+local function is_on_button(button)
     if button == nil then return false end
     local ok, on = pcall(function() return GUI.IsMouseOn(button) end)
     return ok and on == true
+end
+
+local function is_on_row_button(entry)
+    return is_on_button(entry.locate_button) or is_on_button(entry.pin_button)
 end
 
 -- Builds a row's header (a button that expands it) and returns its cache entry.
@@ -1328,7 +1497,7 @@ local function add_row(view, row, names, width, texts)
     button.UserData = "qm_row:" .. row.pid
     local pid = row.pid
     button.OnClicked = function()
-        if is_on_locate(entry) then return true end
+        if is_on_row_button(entry) then return true end
         try("row.OnClicked", function() toggle_row(view, pid) end)
         return true
     end
@@ -1366,7 +1535,7 @@ local function add_row(view, row, names, width, texts)
     total_block.UserData = "qm_total"
     entry.total_block = total_block
 
-    local split_width = view.locate_on and SPLIT_WIDTH or SPLIT_WIDTH + LOCATE_WIDTH
+    local split_width = SPLIT_WIDTH + (view.locate_on and 0 or LOCATE_WIDTH) - (view.pins_on and PIN_WIDTH or 0)
     local split_block = GUI.TextBlock(GUI.RectTransform(Vector2(split_width, 1.0), layout.RectTransform),
         make_rich_string("", false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
     split_block.CanBeFocused = false
@@ -1374,7 +1543,8 @@ local function add_row(view, row, names, width, texts)
     entry.split_block = split_block
 
     entry.prefab = row.prefab
-    entry.crew_only = is_crew_only(row)
+    entry.empty_row = row.total == 0
+    entry.crew_only = not entry.empty_row and is_crew_only(row)
     if view.locate_on then
         -- Its width taken from the split's; the style's sprite (102x48, maintainaspectratio) fits about 0.1 of a row.
         local locate_button = GUI.Button(GUI.RectTransform(Vector2(LOCATE_WIDTH, 0.9), layout.RectTransform),
@@ -1391,6 +1561,27 @@ local function add_row(view, row, names, width, texts)
         entry.locate_button = locate_button
         show_locate(entry, pid, texts)
     end
+    if view.pins_on then
+        -- Star button after Locate (Content/UI/style.xml GUIServerListFavoriteTickBox: star sprite, grey, green when
+        -- Selected, maintainaspectratio); its width taken from the split's.
+        local pin_button = try("pins.button", function()
+            local btn = GUI.Button(GUI.RectTransform(Vector2(PIN_WIDTH, 0.9), layout.RectTransform),
+                make_raw_lstring(""), GUI.Alignment.Center, "GUIServerListFavoriteTickBox")
+            btn.UserData = "qm_pin"
+            btn.OnClicked = function()
+                try("pin.OnClicked", function()
+                    local _, capped = item_prefs.toggle_pin(pid)
+                    if capped then
+                        ui.say(ui.fill(get_texts().pin_cap, item_prefs.MAX_PINS), M.MESSAGE_COLOR)
+                    end
+                end)
+                return true
+            end
+            return btn
+        end)
+        entry.pin_button = pin_button
+        show_pin(entry, pid, texts)
+    end
 
     entry.row_sig = row.sig
     layout.Recalculate()
@@ -1401,17 +1592,19 @@ local function add_row(view, row, names, width, texts)
 end
 
 -- Brings a built row's header up to date, writing only the texts that changed; a row whose signature
--- (manifest.finish_step) is unchanged only has its marker and its Locate button checked.
+-- (manifest.finish_step) is unchanged only has its marker, Locate button and pin star checked.
 local function update_row(view, entry, row, names, texts)
     set_text(entry, "marker_text", entry.marker, view.expanded[row.pid] and "-" or "+")
     if row.sig == nil or entry.row_sig ~= row.sig then
         set_text(entry, "total_text", entry.total_block, tostring(row.total))
         set_fit(entry, "split_text", entry.split_block, entry.split_fit, row_split(row, names, texts.conditions))
-        entry.crew_only = is_crew_only(row)
+        entry.empty_row = row.total == 0
+        entry.crew_only = not entry.empty_row and is_crew_only(row)
         entry.row_sig = row.sig
     end
     entry.prefab = row.prefab
     show_locate(entry, row.pid, texts)
+    show_pin(entry, row.pid, texts)
 end
 
 local function add_holder_line(view, row, line, names, texts, width)
@@ -1525,6 +1718,7 @@ render = function(view)
     end
     local walk = view.walk
     if walk == nil then
+        ensure_display(view.pins_on)
         walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), cat = view.category, }
         view.walk = walk
         -- Dirty until the walk is done, so a walk that throws part way goes on next frame.
@@ -1534,12 +1728,13 @@ render = function(view)
         view.rendered_state = list_state()
         view.rendered_category = view.category
         view.rendered_locate = view.locate_on and locate.version() or 0
+        view.rendered_pins = view.pins_on and prefs_version() or 0
         update_category_buttons(view)
     end
     walk.built = 0
     local texts = get_texts()
     local names = get_quality_names()
-    local list_rows = rows or {}
+    local list_rows = display_rows or rows or {}
     local walked = 0
     while walk.next <= #list_rows do
         if walked >= M.WALK_PER_FRAME then break end
@@ -1622,6 +1817,7 @@ set_place = function(id)
     rows = nil
     rows_by_pid = nil
     row_categories = nil
+    clear_display()
     rows_skipped = 0
     count_failed = false
     rows_version = rows_version + 1
@@ -2179,6 +2375,7 @@ local function tick(dt)
         report_pending = true
         texts_cache = nil
         rows = nil
+        clear_display()
         rows_skipped = 0
         count_failed = false
         rows_version = rows_version + 1
@@ -2277,6 +2474,7 @@ local function tick(dt)
     -- The switches, read once a frame.
     local locate_on = switch_on(M.LOCATE_SETTING)
     local finder_on = switch_on(M.FINDER_SETTING)
+    local pins_on = switch_on(M.PINS_SETTING)
     -- The Item Finder tab off hides every tablet's finder: a row located on one is dropped, its search cleared, and
     -- Locate no longer searches on one (at once, from the last pass's devices).
     if finder_on ~= devices_finder_on then hand_devices(finder_on) end
@@ -2286,6 +2484,8 @@ local function tick(dt)
         locate.check()
         locate_version = locate.version()
     end
+    ensure_display(pins_on)
+    local pins_version = pins_on and prefs_version() or 0
     local state = list_state()
     local drawing = false
     for _, view in ipairs(open) do
@@ -2308,9 +2508,10 @@ local function tick(dt)
                 end
             end
         end
-        if view.locate_on ~= locate_on then
-            -- The Locate column shown or hidden: the rows are built again (as for a new width).
+        if view.locate_on ~= locate_on or view.pins_on ~= pins_on then
+            -- The Locate or Pin column shown or hidden: the rows are built again (as for a new width).
             view.locate_on = locate_on
+            view.pins_on = pins_on
             view.width = nil
             if not locate_on then locate.drop() end
         end
@@ -2331,7 +2532,7 @@ local function tick(dt)
             drawing = tab_call(module, "render", view, view[module.id]) == true or drawing
         elseif view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state
             or view.rendered_category ~= view.category or view.rendered_locate ~= locate_version
-            or view.width == nil then
+            or view.rendered_pins ~= pins_version or view.width == nil then
             view.walk = nil
             render(view)
         elseif view.dirty then
@@ -2405,6 +2606,7 @@ function M.round_end()
     stats = nil
     was_open = false
     rows = nil
+    clear_display()
     rows_skipped = 0
     count_failed = false
     rows_version = rows_version + 1
@@ -2536,6 +2738,7 @@ function M.install()
     picked_version = nil
     last_tick = nil
     rows = nil
+    clear_display()
     rows_skipped = 0
     count_failed = false
     rows_version = 0
@@ -2558,6 +2761,9 @@ function M.install()
     manifest.FINDER_IDS = { [M.TABLET_ID] = true, }
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.
     locate.install(try)
+    -- Saved per-item preferences (Manifest pins): read once per load; a failure is logged once and leaves the
+    -- Manifest working without pins.
+    try("item_prefs.install", function() item_prefs.install() end)
     remove_window_patch()
     -- Escape closes the window (on_escape); the patch runs only when the game is about to open the pause menu.
     add_escape_patch()

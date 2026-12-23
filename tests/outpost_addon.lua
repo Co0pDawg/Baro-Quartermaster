@@ -901,7 +901,7 @@ return function(h)
         W.load_addon()
         eq("OA1 missing point: off", QuartermasterOutpost.installed, false)
         eq("OA1 missing point: the line names it",
-            #logs_with(W.env, "(found 0.3.0; missing: sell_tab.use_marks); the add-on is off."), 1)
+            #logs_with(W.env, "(found 0.4.0; missing: sell_tab.use_marks); the add-on is off."), 1)
 
         -- Without Quartermaster: nothing happens, nothing throws, nothing is said.
         W = ox_world({ order = "none", })

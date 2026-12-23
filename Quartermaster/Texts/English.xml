@@ -23,6 +23,10 @@
   <quartermaster.locatecarried>The Item Finder cannot show items the crew carries.</quartermaster.locatecarried>
   <quartermaster.locateoff>Locating is not available. See the console (F3).</quartermaster.locateoff>
   <quartermaster.locateelsewhere>The Item Finder only shows the place the tablet is in.</quartermaster.locateelsewhere>
+  <quartermaster.locateempty>Nothing here to locate.</quartermaster.locateempty>
+  <quartermaster.pin>Pin to the top</quartermaster.pin>
+  <quartermaster.unpin>Unpin</quartermaster.unpin>
+  <quartermaster.pincap>At most [count] items can be pinned.</quartermaster.pincap>
   <quartermaster.placesub>Submarine</quartermaster.placesub>
   <quartermaster.tabmanifest>Manifest</quartermaster.tabmanifest>
   <quartermaster.tabfinder>Item Finder</quartermaster.tabfinder>
@@ -172,6 +176,10 @@
   <Quartermaster.LocateButton.Description>Adds a Locate button to each row of the Quartermaster window.</Quartermaster.LocateButton.Description>
   <Quartermaster.LocateButton.Tooltip>When on, each row ends with a Locate button that shows where those items are on the Item Finder. When off, the column is gone and the quality split gets its width.</Quartermaster.LocateButton.Tooltip>
   <Quartermaster.LocateButton.DisplayCategory>Features</Quartermaster.LocateButton.DisplayCategory>
+  <Quartermaster.ManifestPins.DisplayName>Pin buttons on the list</Quartermaster.ManifestPins.DisplayName>
+  <Quartermaster.ManifestPins.Description>Adds a pin star to each row of the Manifest so pinned items stay at the top.</Quartermaster.ManifestPins.Description>
+  <Quartermaster.ManifestPins.Tooltip>When on, each row of the Manifest ends with a star button that pins that item type to the top, and pinned types with none left still show at 0. When off, the star column and 0 rows are gone, rows show in plain name order and the split gets the column's width; saved pins are kept for when it is turned on again.</Quartermaster.ManifestPins.Tooltip>
+  <Quartermaster.ManifestPins.DisplayCategory>Features</Quartermaster.ManifestPins.DisplayCategory>
   <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
   <Quartermaster.SellFromWindow.Description>Adds a Sell tab that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
   <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
@@ -236,4 +244,8 @@
   <Quartermaster.OrganizeSortByCabinet.Description>The sort orders chosen with each cabinet's sort-order button, kept between rounds and restarts.</Quartermaster.OrganizeSortByCabinet.Description>
   <Quartermaster.OrganizeSortByCabinet.Tooltip>Set by the sort-order buttons on the cabinets, not by hand. Up to 100 cabinets are kept; the one changed longest ago is dropped first and goes back to the cabinet sort order.</Quartermaster.OrganizeSortByCabinet.Tooltip>
   <Quartermaster.OrganizeSortByCabinet.DisplayCategory>Quartermaster</Quartermaster.OrganizeSortByCabinet.DisplayCategory>
+  <Quartermaster.ManifestPinned.DisplayName>Pinned items on the Manifest</Quartermaster.ManifestPinned.DisplayName>
+  <Quartermaster.ManifestPinned.Description>The item types pinned on the Manifest, kept between rounds and restarts.</Quartermaster.ManifestPinned.Description>
+  <Quartermaster.ManifestPinned.Tooltip>Set by the star buttons on the Manifest, not by hand. Up to 200 item types are kept.</Quartermaster.ManifestPinned.Tooltip>
+  <Quartermaster.ManifestPinned.DisplayCategory>Quartermaster</Quartermaster.ManifestPinned.DisplayCategory>
 </infotexts>

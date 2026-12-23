@@ -737,11 +737,23 @@ local function new_env(opts)
         end, }),
     }
     env.prefab_walks = 0
+    env.prefabs_by_id = {}
     ItemPrefab = {
         Prefabs = {
             GetEnumerator = function()
                 env.prefab_walks = env.prefab_walks + 1
                 return make_iter(env.item_prefabs)
+            end,
+            TryGet = function(id)
+                local key = string.lower(tostring(id or ""))
+                local found = env.prefabs_by_id[key]
+                if found ~= nil then return true, found end
+                for _, p in ipairs(env.item_prefabs) do
+                    if p.Identifier ~= nil and string.lower(tostring(p.Identifier)) == key then
+                        return true, p
+                    end
+                end
+                return false, nil
             end,
         },
     }
@@ -1473,6 +1485,7 @@ local function new_env(opts)
         HotkeyNeedsTablet = { _kind = "bool", Value = true, },
         FinderTab = { _kind = "bool", Value = true, },
         LocateButton = { _kind = "bool", Value = true, },
+        ManifestPins = { _kind = "bool", Value = true, },
         SellFromWindow = { _kind = "bool", Value = true, },
         QuickSell = { _kind = "bool", Value = false, },
         SellNeedsMerchant = { _kind = "bool", Value = false, },
@@ -1491,11 +1504,17 @@ local function new_env(opts)
         OrganizeSort = { _kind = "listString", Value = "Name",
             _options = { Name = true, Category = true, Quantity = true, Quality = true, Condition = true, }, },
         OrganizeSortByCabinet = { _kind = "string", Value = "", },
+        ManifestPinned = { _kind = "string", Value = "", },
     }
     -- A string setting's TrySetValue: false for a value equal to the current one (SettingEntry.TrySetValue).
     function env.settings.OrganizeSortByCabinet.TrySetValue(v)
         if v == env.settings.OrganizeSortByCabinet.Value then return false end
         env.settings.OrganizeSortByCabinet.Value = v
+        return true
+    end
+    function env.settings.ManifestPinned.TrySetValue(v)
+        if v == env.settings.ManifestPinned.Value then return false end
+        env.settings.ManifestPinned.Value = v
         return true
     end
     function env.settings.Hotkey.IsHit() return env.settings.Hotkey.hit end
@@ -1589,6 +1608,7 @@ local function new_env(opts)
         function p.GetPriceInfo(_store_info)
             return { Price = p._price, }
         end
+        env.prefabs_by_id[string.lower(tostring(id))] = p
         return p
     end
 
@@ -2506,7 +2526,7 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
         "Quartermaster.organize.roundEnd,Quartermaster.tablet.roundEnd")
     eq("one clear log line, then the tablet-only load line", #env.logs, 2)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
-    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.3.0): tablet, organize; disabled: store.")
+    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.4.0): tablet, organize; disabled: store.")
 end)
 
 run_test("S4: missing StoreInfo.Identifier rolls back cleanly to pure vanilla", function()
@@ -5318,7 +5338,7 @@ run_test("QM11 a gene that cannot be read does not blank the list", function()
     local view = Quartermaster.tablet.get_views()[W.tablet.ID]
     eq("QM11 other rows still listed", qm_row_text(view, "revolver", "qm_split", true), "3 Masterwork · 2 Good · 2 Normal")
     eq("QM11 the gene is still counted", qm_row_text(view, "geneticmaterialmudraptor", "qm_total"), "3")
-    eq("QM11 unread gene shows as unknown", qm_row_text(view, "geneticmaterialmudraptor", "qm_split"),
+    eq("QM11 unread gene shows as unknown", qm_row_text(view, "geneticmaterialmudraptor", "qm_split", true),
         "1 ? · 1 Clean · 1 Tainted")
     eq("QM11 error logged once: the load line, the error and the window's manifest line", #env.logs, 3)
     eq("QM11 one manifest line", #qm_manifest_lines(env), 1)
@@ -5967,15 +5987,18 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         .. "room, its Suggest on, spending up to 50%; then Organize's: on, 1 stack, by name",
         table.concat(declared, ","),
         "SellingEnabled:bool=true,StoreQualityLines:bool=true,HotkeyEnabled:bool=true,Hotkey:control=F5,"
-        .. "HotkeyNeedsTablet:bool=true,FinderTab:bool=true,LocateButton:bool=true,SellFromWindow:bool=true,QuickSell:bool=false,"
+        .. "HotkeyNeedsTablet:bool=true,FinderTab:bool=true,LocateButton:bool=true,ManifestPins:bool=true,"
+        .. "SellFromWindow:bool=true,QuickSell:bool=false,"
         .. "SellNeedsMerchant:bool=false,SellSuggest:bool=true,SellSuggestKeep:listString=Normal,"
         .. "BuyingEnabled:bool=false,BuyNeedsMerchant:bool=false,BuyDelivery:listString=Cargo,"
         .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,"
         .. "OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
         .. "OrganizeSort:listString=Name,OrganizePackSmall:bool=true,OrganizeOnClose:bool=false,"
-        .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=")
-    -- The cabinets' own sort orders are a hidden setting: kept between runs, never shown in the menu.
+        .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=,ManifestPinned:string=")
+    -- The cabinets' own sort orders and Manifest pins are hidden settings: kept between runs, never shown in the menu.
     check("QM20 the cabinets' sort orders are hidden", settings:find('<Setting Name="OrganizeSortByCabinet" Type="string" '
+        .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
+    check("QM20 the Manifest pins are hidden", settings:find('<Setting Name="ManifestPinned" Type="string" '
         .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
     -- The test settings (env.settings) mirror the file's.
     local stub_settings = new_env({}).settings
@@ -6009,11 +6032,12 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         .. 'Max="100" Steps="10"', 1, true) ~= nil)
     local english = read(mod_dir .. "/Texts/English.xml")
     for _, name in ipairs({ "SellingEnabled", "StoreQualityLines", "HotkeyEnabled", "Hotkey", "HotkeyNeedsTablet",
-        "FinderTab", "LocateButton", "SellFromWindow", "QuickSell", "SellNeedsMerchant", "SellSuggest", "SellSuggestKeep",
+        "FinderTab", "LocateButton", "ManifestPins", "SellFromWindow", "QuickSell", "SellNeedsMerchant", "SellSuggest",
+        "SellSuggestKeep",
         "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery", "BuySuggest", "BuySuggestSpend",
         "OrganizeEnabled",
         "OrganizeKeepStacks", "OrganizeSort",
-        "OrganizePackSmall", "OrganizeOnClose", "OrganizeFreeSlots", "OrganizeSortByCabinet", }) do
+        "OrganizePackSmall", "OrganizeOnClose", "OrganizeFreeSlots", "OrganizeSortByCabinet", "ManifestPinned", }) do
         for _, field in ipairs({ "DisplayName", "Description", "Tooltip", "DisplayCategory", }) do
             local tag = ("Quartermaster." .. name .. "." .. field):gsub("%.", "%%.")
             check("QM20 text " .. name .. "." .. field, english:find("<" .. tag .. ">[^<]+</" .. tag .. ">") ~= nil)
@@ -6412,7 +6436,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store.lua fails: logged", qm_count_logs(env, "store disabled", "simulated error loading store.lua"), 1)
     eq("QM30 store.lua fails: no store", Quartermaster.store, nil)
     eq("QM30 store.lua fails: no store patch", env.count_patches(), 0)
-    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0): tablet, organize; disabled: store.")
+    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0): tablet, organize; disabled: store.")
     local W = qm_world(env)
     qm_think(env)
     eq("QM30 store.lua fails: the tablet works",
@@ -6426,7 +6450,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 tablet.lua fails: logged", qm_count_logs(env, "tablet disabled", "simulated error loading tablet.lua"), 1)
     eq("QM30 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
     eq("QM30 tablet.lua fails: no tablet think hook", env.hooks.think["Quartermaster.tablet"], nil)
-    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0): store, organize; disabled: tablet.")
+    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0): store, organize; disabled: tablet.")
 
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6440,11 +6464,11 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store install throws: no store roundEnd hook", env.hooks.roundEnd["Quartermaster.roundEnd"], nil)
     eq("QM30 store install throws: the tablet on", Quartermaster.tablet.is_active(), true)
     eq("QM30 store install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): tablet, organize; disabled: store.")
+        "[Quartermaster] loaded (v0.4.0): tablet, organize; disabled: store.")
 
     env = new_env({ multiplayer = false, })
     env.load_mod()
-    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0).")
+    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0).")
 
     -- Organize's file fails to load, or its install throws (finding 28): logged, the others work, the line names it.
     env = new_env({ multiplayer = false, })
@@ -6458,7 +6482,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize.lua fails: the store and the tablet on", tostring(Quartermaster.store.is_active()) .. "/"
         .. tostring(Quartermaster.tablet.is_active()), "true/true")
     eq("QM30 organize.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.4.0): store, tablet; disabled: organize.")
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
         local feature = real_dofile(path)
@@ -6470,7 +6494,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize install throws: logged", qm_count_logs(env, "organize disabled",
         "simulated organize install failure"), 1)
     eq("QM30 organize install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.4.0): store, tablet; disabled: organize.")
     -- Only organize loads: still a load line.
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6478,7 +6502,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
         return real_dofile(path)
     end)
     eq("QM30 organize only: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): organize; disabled: store, tablet.")
+        "[Quartermaster] loaded (v0.4.0): organize; disabled: store, tablet.")
 end)
 
 run_test("QM31 a new list width builds the rows again at that width; a zero width uses the window's", function()
@@ -7612,8 +7636,8 @@ local function qm_tablet_logs(env)
     return out
 end
 
-run_test("QM54 Locate: a button at the far right of every row, in both windows, the status monitor's Item Finder button "
-    .. "style, its width taken from the split; a click on it never expands the row, a click elsewhere still does", function()
+run_test("QM54 Locate: a button at the right of every row, before the pin star, in both windows, the status monitor's Item "
+    .. "Finder button style, its width taken from the split; a click on it never expands the row, a click elsewhere still does", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local W = qm_locate_world(env)
@@ -7623,15 +7647,17 @@ run_test("QM54 Locate: a button at the far right of every row, in both windows, 
     for pid in qm_row_pids(view):gmatch("[^,]+") do
         local row = qm_find(view.list.Content, "qm_row:" .. pid)
         local layout = row._children[1]
-        local last = layout._children[#layout._children]
-        eq("QM54 " .. pid .. ": the Locate button is the row's last column", last.UserData, "qm_locate")
-        eq("QM54 " .. pid .. ": the Item Finder mode button's style", last.Style, "StatusMonitorButton.ItemFinder")
+        local n = #layout._children
+        eq("QM54 " .. pid .. ": the pin star is the row's last column", layout._children[n].UserData, "qm_pin")
+        eq("QM54 " .. pid .. ": the Locate button is the one before it", layout._children[n - 1].UserData, "qm_locate")
+        eq("QM54 " .. pid .. ": the Item Finder mode button's style", layout._children[n - 1].Style,
+            "StatusMonitorButton.ItemFinder")
     end
     local row = qm_find(view.list.Content, "qm_row:revolver")
     local layout = row._children[1]
     local width = layout.RectTransform.NonScaledSize.X
-    eq("QM54 the split's column: 0.34 of the row", row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
-        math.floor(width * 0.34))
+    eq("QM54 the split's column: 0.29 of the row (0.34 less the star's 0.05)",
+        row.FindChild("qm_split", true).RectTransform.NonScaledSize.X, math.floor(width * 0.29))
     eq("QM54 the button's: 0.10, taken from the split", qm_locate_button(view, "revolver").RectTransform.NonScaledSize.X,
         math.floor(width * 0.10))
     local sum = 0
@@ -8671,7 +8697,7 @@ run_test("TF6 the switches, read live: LocateButton hides the column (its width 
     local row = qm_find(view.list.Content, "qm_row:revolver")
     local width = row._children[1].RectTransform.NonScaledSize.X
     eq("TF6 Locate off: the split takes its width", row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
-        math.floor(width * 0.44))
+        math.floor(width * 0.39))
     eq("TF6 Locate off: the located row dropped", locate.located_pid(), nil)
     checks = 0
     for _ = 1, 5 do qm_frame(env) end
@@ -17905,21 +17931,21 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local env = load({ { name = "qm_stub", }, }, { qm_stub = "simulated error loading qm_stub.lua", })
     eq("MD1 file fails: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated error loading"), 1)
     eq("MD1 file fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 file fails", env, true)
 
     -- Its install throws.
     env = load({ { name = "qm_stub", }, }, { qm_stub = { install = function() error("simulated stub install failure", 0) end, }, })
     eq("MD1 install throws: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated stub install"), 1)
     eq("MD1 install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 install throws", env, true)
 
     -- Its install returns false, saying nothing itself: the load line names it, once.
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return false end, reset = function() end, }, })
     eq("MD1 install returns false: named once, in the load line", lines(env, "qm_stub"),
-        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: qm_stub.")
     eq("MD1 install returns false: its roundEnd hook not added", env.hooks.roundEnd["Quartermaster.stub.roundEnd"], nil)
     works("MD1 install returns false", env, true)
 
@@ -17927,7 +17953,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local resets = 0
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return true end, reset = function() resets = resets + 1 end, }, })
-    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0).")
+    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0).")
     eq("MD1 installed: the module at Quartermaster.qm_stub", type(Quartermaster.qm_stub), "table")
     env.hooks.roundEnd["Quartermaster.stub.roundEnd"]()
     eq("MD1 installed: its roundEnd call", resets, 1)
@@ -17936,7 +17962,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     env = load(nil, { sell_tab = "simulated error loading sell_tab.lua", })
     eq("MD1 sell_tab.lua fails: logged", qm_count_logs(env, "sell_tab disabled", "simulated error loading sell_tab.lua"), 1)
     eq("MD1 sell_tab.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab.lua fails", env, false)
     env = load(nil, { sell_tab = function(real_dofile)
         local m = real_dofile(mod_dir .. "/Lua/sell_tab.lua")
@@ -17945,13 +17971,13 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     end, })
     eq("MD1 sell_tab install throws: logged", qm_count_logs(env, "sell_tab disabled", "simulated sell_tab install"), 1)
     eq("MD1 sell_tab install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab install throws", env, false)
 
     -- The window fails: its tab modules are skipped and not named (the window is).
     env = load({ { name = "qm_stub_tab", parent = "tablet", }, }, { tablet = "simulated error loading tablet.lua", })
     eq("MD1 tablet.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.3.0): store, organize; disabled: tablet.")
+        "[Quartermaster] loaded (v0.4.0): store, organize; disabled: tablet.")
     eq("MD1 tablet.lua fails: its tabs not named", lines(env, "sell_tab") .. lines(env, "qm_stub_tab"), "")
     eq("MD1 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
 end)
@@ -17962,7 +17988,7 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     local env = new_env({ multiplayer = false, })
     local stub = md_stub_tab(env)
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
-    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0).")
+    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0).")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18062,7 +18088,7 @@ run_test("MD3 a tab module needs nothing of selling: with the store not loaded a
     local stub = md_stub_tab(env, { outpost = true, })
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, },
         { qm_stub_tab = stub, store = "simulated error loading store.lua", })
-    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.3.0): tablet, organize; disabled: store.")
+    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0): tablet, organize; disabled: store.")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18492,7 +18518,7 @@ run_test("MD10 a module file that gives no module table (true, a number) is logg
         local label = "MD10 " .. type(value)
         eq(label .. ": logged with its name", qm_count_logs(env, "qm_stub disabled", "its file gave " .. type(value)), 1)
         eq(label .. ": the load line", env.logs[#env.logs],
-            "[Quartermaster] loaded (v0.3.0): store, tablet, organize; disabled: qm_stub.")
+            "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: qm_stub.")
         eq(label .. ": nothing at Quartermaster.qm_stub", Quartermaster.qm_stub, nil)
         eq(label .. ": the store works", Quartermaster.store.is_active(), true)
         eq(label .. ": the window works", Quartermaster.tablet.is_active(), true)
@@ -21656,7 +21682,7 @@ local function panel_fix_tests()
         end
         table.sort(features)
         eq("QM20b the Features category", table.concat(features, ","),
-            "BuyingEnabled,FinderTab,LocateButton,OrganizeEnabled,SellingEnabled")
+            "BuyingEnabled,FinderTab,LocateButton,ManifestPins,OrganizeEnabled,SellingEnabled")
     end)
 
     run_test("QM79 the module list could not be read: one line says so, nothing is loaded, no hook or patch is added",
@@ -21945,7 +21971,7 @@ local function outpost_tests()
             and works_seen:find("tablet=true", 1, true) ~= nil and works_seen:find("sell_tab=true", 1, true) ~= nil,
             tostring(works_seen))
         eq("OP1 the hook once, after the load line, the window there", table.concat(seen, " | "),
-            "true/true/[Quartermaster] loaded (v0.3.0).")
+            "true/true/[Quartermaster] loaded (v0.4.0).")
         eq("OP1 called once", env.hook_calls["Quartermaster.loaded"], 1)
 
         env = new_env({ server = true, })
@@ -22932,6 +22958,548 @@ local function outpost_tests()
     end)
 end
 outpost_tests()
+
+-- Manifest pins (0.4.0, item_prefs.lua and tablet.lua): star button, ordering, 0 rows, store, live switch, 300 types -
+local function pin_tests()
+    local function pn_button(view, pid)
+        local row = qm_find(view.list.Content, "qm_row:" .. pid)
+        return row ~= nil and row.FindChild("qm_pin", true) or nil
+    end
+
+    local function pn_click(env, view, pid)
+        local row = qm_find(view.list.Content, "qm_row:" .. pid)
+        local btn = row ~= nil and row.FindChild("qm_pin", true) or nil
+        check("PN click: button exists for " .. pid, btn ~= nil)
+        GUI.MouseOn = btn
+        row.OnClicked()
+        local res = btn.OnClicked()
+        GUI.MouseOn = nil
+        qm_frame(env)
+        return res
+    end
+
+    local function pn_logs(env, needle)
+        local n = 0
+        for _, line in ipairs(env.logs) do
+            if line:find("manifest pins", 1, true) and (needle == nil or line:find(needle, 1, true)) then
+                n = n + 1
+            end
+        end
+        return n
+    end
+
+    run_test("PN1 star button: after Locate, GUIServerListFavoriteTickBox, tooltips, 0.05 width from split, click guard, "
+        .. "both windows, English texts", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_locate_world(env)
+        W.monitor(500, { framed = true, })
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        for pid in qm_row_pids(view):gmatch("[^,]+") do
+            local row = qm_find(view.list.Content, "qm_row:" .. pid)
+            local layout = row._children[1]
+            local last = layout._children[#layout._children]
+            local prev = layout._children[#layout._children - 1]
+            eq("PN1 " .. pid .. ": star is last", last.UserData, "qm_pin")
+            eq("PN1 " .. pid .. ": Locate is before star", prev.UserData, "qm_locate")
+            eq("PN1 " .. pid .. ": star style", last.Style, "GUIServerListFavoriteTickBox")
+            eq("PN1 " .. pid .. ": unpinned Selected", last.Selected, false)
+            eq("PN1 " .. pid .. ": unpinned tooltip", qm_tip(last), "Pin to the top")
+        end
+        local row = qm_find(view.list.Content, "qm_row:revolver")
+        local layout = row._children[1]
+        local width = layout.RectTransform.NonScaledSize.X
+        eq("PN1 split width: 0.29", row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.29))
+        eq("PN1 name keeps 0.37", row.FindChild("qm_name", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.37))
+        eq("PN1 total keeps 0.08", row.FindChild("qm_total", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.08))
+        eq("PN1 locate keeps 0.10", qm_locate_button(view, "revolver").RectTransform.NonScaledSize.X,
+            math.floor(width * 0.10))
+        eq("PN1 pin takes 0.05", pn_button(view, "revolver").RectTransform.NonScaledSize.X,
+            math.floor(width * 0.05))
+        local sum = 0
+        for _, c in ipairs(layout._children) do sum = sum + c.RectTransform.NonScaledSize.X end
+        check("PN1 columns fill row", sum <= width and sum >= width - #layout._children, sum .. " of " .. width)
+
+        -- Clicking star never expands/collapses the row; clicking name still does.
+        eq("PN1 star click returns true", pn_click(env, view, "revolver"), true)
+        eq("PN1 star click did not expand row", #qm_holder_texts(view, "revolver"), 0)
+        eq("PN1 pinned Selected", pn_button(view, "revolver").Selected, true)
+        eq("PN1 pinned tooltip", qm_tip(pn_button(view, "revolver")), "Unpin")
+        GUI.MouseOn = row.FindChild("qm_name", true)
+        row.OnClicked()
+        GUI.MouseOn = nil
+        qm_frame(env)
+        eq("PN1 name click expands row", #qm_holder_texts(view, "revolver"), 3)
+        -- Clicking star on expanded row does not collapse it.
+        pn_click(env, view, "revolver")
+        eq("PN1 star click did not collapse row", #qm_holder_texts(view, "revolver"), 3)
+        eq("PN1 unpinned again", pn_button(view, "revolver").Selected, false)
+
+        -- Works in hotkey window too and shares pin state.
+        pn_click(env, view, "weldingtool")
+        W.put_away(W.captain)
+        env.settings.HotkeyEnabled.Value = true
+        qm_press(env)
+        qm_think(env)
+        local hv = Quartermaster.tablet.get_hotkey_view()
+        check("PN1 hotkey open", hv ~= nil and qm_hotkey_open() == true)
+        eq("PN1 hotkey star style", pn_button(hv, "weldingtool").Style, "GUIServerListFavoriteTickBox")
+        eq("PN1 hotkey pinned state", pn_button(hv, "weldingtool").Selected, true)
+        eq("PN1 hotkey pinned first", qm_row_pids(hv):match("^[^,]+"), "weldingtool")
+
+        -- Texts exist in English.xml and match fallbacks.
+        local tf = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
+        local english = tf:read("*a")
+        tf:close()
+        eq("PN1 pin text", english:match("<quartermaster%.pin>([^<]+)</"), "Pin to the top")
+        eq("PN1 unpin text", english:match("<quartermaster%.unpin>([^<]+)</"), "Unpin")
+        eq("PN1 pincap text", english:match("<quartermaster%.pincap>([^<]+)</"), "At most [count] items can be pinned.")
+        eq("PN1 locateempty text", english:match("<quartermaster%.locateempty>([^<]+)</"), "Nothing here to locate.")
+        eq("PN1 nothing logged", #qm_tablet_logs(env) + pn_logs(env), 0)
+    end)
+
+    run_test("PN2 order, unpin without rescan, reload persistence, and add-on places", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        local scans = W.sub_scans
+        -- Pin two items (Welding Tool, Diving Knife): both move to top sorted by name, no new scan.
+        pn_click(env, view, "weldingtool")
+        pn_click(env, view, "divingknife")
+        eq("PN2 no rescan on pin clicks", W.sub_scans, scans)
+        eq("PN2 pinned first by name, then others by name", qm_row_pids(view),
+            "divingknife,weldingtool,andcomponent,circuitbox,quartermastertablet,revolver,revolverround,"
+            .. "smgmagazine,toolbox,wire")
+
+        -- Unpin Diving Knife: goes back to its place without rescan.
+        pn_click(env, view, "divingknife")
+        eq("PN2 no rescan on unpin", W.sub_scans, scans)
+        eq("PN2 unpinned back in place", qm_row_pids(view),
+            "weldingtool,andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,"
+            .. "smgmagazine,toolbox,wire")
+
+        -- Reload Lua keeping saved setting: pin survives reload.
+        local saved_value = env.settings.ManifestPinned.Value
+        eq("PN2 setting saved", saved_value, "1;weldingtool")
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.Value = saved_value
+        env.load_mod()
+        W = qm_world(env)
+        qm_think(env)
+        view = qm_tablet_view(W)
+        eq("PN2 pin persisted across reload", qm_row_pids(view):match("^[^,]+"), "weldingtool")
+        eq("PN2 star selected after reload", pn_button(view, "weldingtool").Selected, true)
+
+        -- Holds for an add-on's place too (both pinned present and pinned 0 row on the other place).
+        local out_sub = {
+            _clr_type = "Barotrauma.Submarine",
+            TeamID = "FriendlyNPC",
+            _items = {},
+        }
+        out_sub.GetItems = function() return make_iter(out_sub._items) end
+        local out_wire = W.item(W.P.wire, { { _clr_type = QM_COMP .. "Pickable", }, }, { hull = W.hulls.armory, })
+        local out_box = W.item(W.P.toolbox, { { _clr_type = QM_COMP .. "Pickable", }, }, { hull = W.hulls.armory, })
+        out_sub._items = { out_wire, out_box, }
+        Quartermaster.tablet.add_place({
+            id = "outpost",
+            label = function() return "Outpost" end,
+            state = function() return "ok" end,
+            sub = function() return out_sub end,
+        })
+        qm_frame(env)
+        view.place_buttons.outpost.OnClicked()
+        qm_think(env)
+        -- Welding Tool is pinned (0 on outpost), Toolbox and Wire are on outpost: Welding Tool at top with 0.
+        eq("PN2 place order with pinned 0 row", qm_row_pids(view), "weldingtool,toolbox,wire")
+        eq("PN2 place 0 row total", qm_row_text(view, "weldingtool", "qm_total"), "0")
+        -- Pin Wire on outpost: Welding Tool (0) and Wire (1) both on top by name, then Toolbox.
+        pn_click(env, view, "wire")
+        eq("PN2 place pinned first by name", qm_row_pids(view), "weldingtool,wire,toolbox")
+        eq("PN2 nothing logged", #qm_tablet_logs(env) + pn_logs(env), 0)
+    end)
+
+    run_test("PN3 search and categories filter pinned rows; category with only a 0 row is clickable", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        -- Fuel Rod defined in game prefabs, 0 copies aboard.
+        local fuel_p = W.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+        check("PN3 fuelrod prefab registered", fuel_p ~= nil)
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        eq("PN3 Fuel category disabled before pin", qm_cat(view, "Fuel").Enabled, false)
+
+        pn_click(env, view, "weldingtool")
+        -- Search matching only an unpinned row shows only that row.
+        view.search.Text = "toolbox"
+        qm_frame(env)
+        eq("PN3 search hides non-matching pinned row", qm_row_pids(view), "toolbox")
+        -- Search matching both pinned and unpinned keeps pinned first.
+        view.search.Text = "o"
+        qm_frame(env)
+        eq("PN3 search keeps pinned first", qm_row_pids(view):match("^[^,]+"), "weldingtool")
+        view.search.Text = ""
+        qm_frame(env)
+
+        -- Category filter filters pinned rows like any other row.
+        qm_click_cat(env, view, "Weapon")
+        eq("PN3 Weapon hides Equipment pin", qm_row_pids(view), "divingknife,revolver,revolverround,smgmagazine")
+        qm_click_cat(env, view, "Equipment")
+        eq("PN3 Equipment puts pinned first", qm_row_pids(view), "weldingtool,quartermastertablet,toolbox")
+        qm_click_cat(env, view, "All")
+
+        -- Pin a 0-copy item in Fuel: Fuel category becomes clickable and lists the 0 row.
+        Quartermaster.tablet.item_prefs.toggle_pin("fuelrod")
+        qm_frame(env)
+        eq("PN3 Fuel category enabled for 0 row", qm_cat(view, "Fuel").Enabled, true)
+        qm_click_cat(env, view, "Fuel")
+        eq("PN3 Fuel shows only the 0 row", qm_row_pids(view), "fuelrod")
+        eq("PN3 Fuel 0 row total", qm_row_text(view, "fuelrod", "qm_total"), "0")
+        -- Unpin the 0 row: disappears; picking All disables Fuel again.
+        pn_click(env, view, "fuelrod")
+        eq("PN3 unpinned 0 row gone", qm_row_pids(view), "")
+        check("PN3 selected empty category shows Nothing found", qm_find(view.list.Content, "qm_empty") ~= nil)
+        qm_click_cat(env, view, "All")
+        eq("PN3 Fuel disabled again", qm_cat(view, "Fuel").Enabled, false)
+    end)
+
+    run_test("PN4 0 rows: disappear->0->reappear, expand/collapse, Locate, unknown mod item, counted()/rows_by_pid/"
+        .. "Sell/Buy untouched, kept_rows() hook, no 0 rows during scanning/failed", function()
+        local env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.Value = "1;unknown_mod_item"
+        env.load_mod()
+        local W = qm_locate_world(env)
+        W.monitor(500, { framed = true, })
+        -- Before first count ends: Counting..., no 0 rows (even with a known pinned item).
+        Quartermaster.tablet.item_prefs.toggle_pin("divingknife")
+        Quartermaster.tablet.ITEMS_PER_FRAME = 1
+        qm_frame(env)
+        local view = qm_tablet_view(W)
+        check("PN4 scanning shows Counting", qm_find(view.list.Content, "qm_scanning") ~= nil)
+        eq("PN4 no 0 rows while scanning", qm_row_pids(view), "")
+        Quartermaster.tablet.ITEMS_PER_FRAME = 40
+        qm_think(env)
+
+        -- Unknown mod item has no row, logs no error, and stays saved.
+        eq("PN4 unknown mod item not listed", qm_find(view.list.Content, "qm_row:unknown_mod_item"), nil)
+        eq("PN4 unknown mod item stayed saved", env.settings.ManifestPinned.Value, "1;divingknife;unknown_mod_item")
+        eq("PN4 no error for unknown mod item", #qm_tablet_logs(env) + pn_logs(env), 0)
+
+        -- Locate Diving Knife, then remove every copy of Diving Knife: stays at top with 0, Locate still clearable,
+        -- then disabled once cleared.
+        qm_click_locate(env, view, "divingknife")
+        eq("PN4 located before vanishing", qm_locate_look(view, "divingknife"), "located")
+        for _, it in ipairs(W.sub_items) do
+            if it.Prefab == W.P.knife then it.Removed = true end
+        end
+        qm_refresh(env)
+        eq("PN4 0 row stays at top", qm_row_pids(view):match("^[^,]+"), "divingknife")
+        eq("PN4 0 row total is 0", qm_row_text(view, "divingknife", "qm_total"), "0")
+        eq("PN4 0 row split is empty", qm_row_text(view, "divingknife", "qm_split"), "")
+        eq("PN4 0 row stays clearable while located", qm_locate_look(view, "divingknife"), "located")
+        qm_click_locate(env, view, "divingknife")
+        local loc_btn = qm_locate_button(view, "divingknife")
+        eq("PN4 0 row Locate disabled after clear", loc_btn.Enabled, false)
+        eq("PN4 0 row Locate not selected", loc_btn.Selected, false)
+        eq("PN4 0 row Locate tooltip", qm_tip(loc_btn), "Nothing here to locate.")
+
+        -- 0 row expands and collapses with no holder lines.
+        local krow = qm_find(view.list.Content, "qm_row:divingknife")
+        GUI.MouseOn = krow.FindChild("qm_name", true)
+        krow.OnClicked()
+        GUI.MouseOn = nil
+        qm_frame(env)
+        eq("PN4 0 row expanded marker", krow._children[1]._children[1].Text.SanitizedValue, "-")
+        eq("PN4 0 row has no holder lines", #qm_holder_texts(view, "divingknife"), 0)
+        GUI.MouseOn = krow.FindChild("qm_name", true)
+        krow.OnClicked()
+        GUI.MouseOn = nil
+        qm_frame(env)
+        eq("PN4 0 row collapsed marker", krow._children[1]._children[1].Text.SanitizedValue, "+")
+
+        -- counted() and rows_by_pid must NOT contain the 0 row.
+        local c_rows, c_by_pid = Quartermaster.tablet.counted()
+        eq("PN4 rows_by_pid has no 0 row", c_by_pid["divingknife"], nil)
+        local found_in_counted = false
+        for _, r in ipairs(c_rows) do
+            if r.pid == "divingknife" then found_in_counted = true end
+        end
+        eq("PN4 counted() rows has no 0 row", found_in_counted, false)
+
+        -- Respawn a copy: total becomes 1, split returns, Locate becomes ready again.
+        W.item(W.P.knife, { { _clr_type = QM_COMP .. "Pickable", }, { _clr_type = QM_COMP .. "Quality", }, },
+            { hull = W.hulls.armory, quality = 2, })
+        qm_refresh(env)
+        eq("PN4 respawned total", qm_row_text(view, "divingknife", "qm_total"), "1")
+        eq("PN4 respawned split", qm_row_text(view, "divingknife", "qm_split"), "1 Excellent")
+        eq("PN4 respawned Locate ready", qm_locate_look(view, "divingknife"), "ready")
+
+        -- kept_rows() extension point (part 2): an unpinned type returned by kept_rows() gets a 0 row in the
+        -- unpinned section without touching tablet.lua.
+        local fuel_p = W.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+        check("PN4 fuel prefab", fuel_p ~= nil)
+        local prefs = Quartermaster.tablet.item_prefs
+        local real_kept = prefs.kept_rows
+        local real_ver = prefs.version
+        prefs.kept_rows = function()
+            local list = real_kept()
+            list[#list + 1] = "fuelrod"
+            return list
+        end
+        prefs.version = function() return real_ver() + 100 end
+        qm_frame(env)
+        prefs.kept_rows, prefs.version = real_kept, real_ver
+        eq("PN4 unpinned kept_rows() 0 row in unpinned section", qm_row_pids(view),
+            "divingknife,andcomponent,circuitbox,fuelrod,quartermastertablet,revolver,revolverround,"
+            .. "smgmagazine,toolbox,weldingtool,wire")
+        eq("PN4 unpinned 0 row star unselected", pn_button(view, "fuelrod").Selected, false)
+        eq("PN4 unpinned 0 row total 0", qm_row_text(view, "fuelrod", "qm_total"), "0")
+
+        -- Failed first count: no 0 rows shown, shows failed message.
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.Value = "1;divingknife"
+        env.load_mod()
+        W = qm_world(env)
+        Submarine.MainSub.GetItems = function() error("simulated sub failure", 0) end
+        qm_think(env)
+        view = qm_tablet_view(W)
+        check("PN4 failed count shows failed placeholder", qm_find(view.list.Content, "qm_failed") ~= nil)
+        eq("PN4 failed count shows no 0 rows", qm_row_pids(view), "")
+    end)
+
+    run_test("PN5 store: escaping, case, write-only-on-click, CLR conversion ok, bad entries, unknown format, missing/"
+        .. "failing setting, cap of 200 with ui.say", function()
+        -- Escaping, case-insensitivity, and read-once / write-only-on-click.
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local prefs = Quartermaster.tablet.item_prefs
+        eq("PN5 nothing saved on load", #env.saved_settings, 0)
+        local special = "Mod:Fuel;Rod,100%"
+        local pinned, capped = prefs.toggle_pin(special)
+        eq("PN5 special pinned", pinned, true)
+        eq("PN5 not capped", capped, false)
+        eq("PN5 case-insensitive lookup", prefs.is_pinned("MOD:FUEL;ROD,100%"), true)
+        eq("PN5 escaped in setting", env.settings.ManifestPinned.Value, "1;mod%3Afuel%3Brod%2C100%25")
+        eq("PN5 saved once on click", #env.saved_settings, 1)
+        -- Reload with escaped value.
+        local raw = env.settings.ManifestPinned.Value
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.Value = raw
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("PN5 escaped round-trip", prefs.is_pinned(special), true)
+        eq("PN5 nothing written on reload", #env.saved_settings, 0)
+
+        -- "cannot convert clr type" from SaveConfigValue is NOT a failure.
+        ConfigService.SaveConfigValue = function() error("cannot convert clr type FluentResults.Result", 0) end
+        prefs.toggle_pin("revolver")
+        eq("PN5 clr convert not logged as error", pn_logs(env), 0)
+
+        -- Real SaveConfigValue failure logs once and pins still work until reload.
+        ConfigService.SaveConfigValue = function() error("disk full", 0) end
+        prefs.toggle_pin("divingknife")
+        prefs.toggle_pin("wire")
+        eq("PN5 save failure logged once", pn_logs(env, "disk full"), 1)
+        eq("PN5 pins still work in memory", prefs.is_pinned("wire"), true)
+
+        -- TrySetValue failure logs once and stops writing for this load.
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.TrySetValue = function() return false end
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        prefs.toggle_pin("revolver")
+        prefs.toggle_pin("wire")
+        eq("PN5 TrySetValue refusal logged once", pn_logs(env, "refused"), 1)
+        eq("PN5 still pinned in memory", prefs.is_pinned("wire"), true)
+
+        -- Unknown format left untouched and logged once; pins made now last until reload.
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.Value = "2;revolver;wire"
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("PN5 unknown format logged once", pn_logs(env, "another version"), 1)
+        eq("PN5 unknown format loads empty", #prefs.pinned(), 0)
+        prefs.toggle_pin("divingknife")
+        eq("PN5 unknown format not overwritten", env.settings.ManifestPinned.Value, "2;revolver;wire")
+        eq("PN5 new pin works in memory", prefs.is_pinned("divingknife"), true)
+
+        -- Bad entries dropped, good entries kept, logged once.
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.Value = "1;revolver;;bad%ZZ;divingknife;bad,entry"
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("PN5 bad entries logged once", pn_logs(env, "3 saved pins could not be read"), 1)
+        eq("PN5 good entries kept", table.concat(prefs.pinned(), ","), "divingknife,revolver")
+
+        -- Missing setting: one console line, pins work until reload.
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned = nil
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("PN5 missing setting logged once", pn_logs(env, "setting not found: ManifestPinned"), 1)
+        prefs.toggle_pin("revolver")
+        eq("PN5 missing setting works in memory", prefs.is_pinned("revolver"), true)
+
+        -- Cap of 200 pins: 201st click pins nothing and says so via ui.say (GUI.AddMessage).
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        prefs = Quartermaster.tablet.item_prefs
+        for i = 1, prefs.MAX_PINS do
+            local ok_pin, cap = prefs.toggle_pin("capitem_" .. i)
+            if not ok_pin or cap then error("unexpected cap at " .. i) end
+        end
+        local ver_before = prefs.version()
+        local msgs_before = #env.messages
+        pn_click(env, view, "revolver")
+        eq("PN5 cap: 201st not pinned", prefs.is_pinned("revolver"), false)
+        eq("PN5 cap: version unchanged", prefs.version(), ver_before)
+        eq("PN5 cap: ui.say shown", #env.messages, msgs_before + 1)
+        eq("PN5 cap: message text", env.messages[#env.messages].text, "At most 200 items can be pinned.")
+        -- Unpin one, then pinning succeeds.
+        prefs.toggle_pin("capitem_1")
+        pn_click(env, view, "revolver")
+        eq("PN5 cap: pinned after freeing a slot", prefs.is_pinned("revolver"), true)
+    end)
+
+    run_test("PN6 ManifestPins live switch: off hides star, restores 0.3.0 widths, plain order and no 0 rows; on "
+        .. "restores saved pins", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        local fuel_p = W.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+        check("PN6 fuel prefab", fuel_p ~= nil)
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        pn_click(env, view, "weldingtool")
+        Quartermaster.tablet.item_prefs.toggle_pin("fuelrod")
+        qm_frame(env)
+        eq("PN6 pins on: pinned + 0 row first", qm_row_pids(view):match("^[^,]+,[^,]+"), "fuelrod,weldingtool")
+        eq("PN6 pins on: Fuel enabled", qm_cat(view, "Fuel").Enabled, true)
+
+        -- Turn ManifestPins off live: star gone, split takes 0.34, plain order, no 0 rows.
+        env.settings.ManifestPins.Value = false
+        qm_frame(env)
+        eq("PN6 pins off: no star button", pn_button(view, "weldingtool"), nil)
+        local row = qm_find(view.list.Content, "qm_row:revolver")
+        local width = row._children[1].RectTransform.NonScaledSize.X
+        eq("PN6 pins off: split is 0.34", row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.34))
+        eq("PN6 pins off: Locate is last", row._children[1]._children[#row._children[1]._children].UserData, "qm_locate")
+        eq("PN6 pins off: plain name order, no 0 rows", qm_row_pids(view),
+            "andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,"
+            .. "smgmagazine,toolbox,weldingtool,wire")
+        eq("PN6 pins off: Fuel disabled", qm_cat(view, "Fuel").Enabled, false)
+
+        -- Also with LocateButton off: split is 0.44.
+        env.settings.LocateButton.Value = false
+        qm_frame(env)
+        row = qm_find(view.list.Content, "qm_row:revolver")
+        width = row._children[1].RectTransform.NonScaledSize.X
+        eq("PN6 pins off + Locate off: split is 0.44", row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.44))
+
+        -- Turn both back on: saved pins and 0 row return.
+        env.settings.LocateButton.Value = true
+        env.settings.ManifestPins.Value = true
+        qm_frame(env)
+        eq("PN6 pins on again: star back", pn_button(view, "weldingtool").Selected, true)
+        eq("PN6 pins on again: pinned + 0 row back", qm_row_pids(view):match("^[^,]+,[^,]+"), "fuelrod,weldingtool")
+        eq("PN6 pins on again: Fuel enabled", qm_cat(view, "Fuel").Enabled, true)
+        eq("PN6 nothing logged", #qm_tablet_logs(env) + pn_logs(env), 0)
+    end)
+
+    run_test("PN7 failure isolation: errors in item_prefs or star button log once and leave Manifest working", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        local prefs = Quartermaster.tablet.item_prefs
+        local real_kept = prefs.kept_rows
+        prefs.kept_rows = function() error("simulated kept_rows failure", 0) end
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        eq("PN7 Manifest still lists rows", qm_row_pids(view),
+            "andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,"
+            .. "smgmagazine,toolbox,weldingtool,wire")
+        eq("PN7 logged once", qm_count_logs(env, "simulated kept_rows failure"), 1)
+        qm_refresh(env)
+        eq("PN7 still logged once after refresh", qm_count_logs(env, "simulated kept_rows failure"), 1)
+        prefs.kept_rows = real_kept
+
+        -- ItemPrefab.Prefabs.TryGet throws for a 0 row: logged once, other rows unaffected.
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.Value = "1;fuelrod"
+        env.load_mod()
+        W = qm_world(env)
+        ItemPrefab.Prefabs.TryGet = function() error("simulated TryGet failure", 0) end
+        qm_think(env)
+        view = qm_tablet_view(W)
+        eq("PN7 TryGet error: rows still shown", qm_row_pids(view),
+            "andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,"
+            .. "smgmagazine,toolbox,weldingtool,wire")
+        eq("PN7 TryGet error logged once", pn_logs(env, "simulated TryGet failure"), 1)
+    end)
+
+    run_test("PN8 scale precondition: 300 item types with pinned items spread across, 1 pinned 0-copy and 1 unknown "
+        .. "mod item; per-frame limits and counted() intact", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        local cats = { QM_CAT.Weapon, QM_CAT.Medical, QM_CAT.Equipment, QM_CAT.Electrical, QM_CAT.Material, QM_CAT.Misc, }
+        -- qm_world starts with 10 real item types aboard; add 290 more for an exact 300-type submarine.
+        local pick = function() return { _clr_type = QM_COMP .. "Pickable", } end
+        for i = 1, 290 do
+            local tag = string.format("item_%03d", i)
+            local name = string.format("Item %03d", i)
+            local p = W.prefab(tag, name, cats[(i % #cats) + 1])
+            W.item(p, { pick(), }, { hull = W.hulls.armory, })
+        end
+        -- 1 defined prefab with 0 copies aboard.
+        local zero_p = W.prefab("item_zero", "Item Zero Fuel", QM_CAT.Fuel)
+        check("PN8 zero prefab", zero_p ~= nil)
+        -- Pin items spread across the 300 (start, middle, end), the 0-copy item, and an unknown mod item.
+        local prefs = Quartermaster.tablet.item_prefs
+        for _, id in ipairs({ "item_005", "item_150", "item_285", "item_zero", "no_mod_defines_this", }) do
+            prefs.toggle_pin(id)
+        end
+        -- Run enough frames for the budgeted scan + finish + walk + row builds.
+        for _ = 1, 100 do qm_frame(env) end
+        local view = qm_tablet_view(W)
+        eq("PN8 walk finished", view.dirty, false)
+        local pids = {}
+        for pid in qm_row_pids(view):gmatch("[^,]+") do pids[#pids + 1] = pid end
+        -- 300 real types + 1 pinned 0-copy = 301 rows (unknown mod item has no row).
+        eq("PN8 total displayed rows", #pids, 301)
+        eq("PN8 first 4 are the pinned rows in name order",
+            pids[1] .. "," .. pids[2] .. "," .. pids[3] .. "," .. pids[4],
+            "item_005,item_150,item_285,item_zero")
+        eq("PN8 0 row total", qm_row_text(view, "item_zero", "qm_total"), "0")
+        eq("PN8 unknown mod item absent", qm_find(view.list.Content, "qm_row:no_mod_defines_this"), nil)
+        eq("PN8 unknown mod item still saved", prefs.is_pinned("no_mod_defines_this"), true)
+        -- counted() has strictly the 300 real rows, no 0 row.
+        local c_rows, c_by_pid = Quartermaster.tablet.counted()
+        eq("PN8 counted() has 300 rows", #c_rows, 300)
+        eq("PN8 rows_by_pid excludes 0 row", c_by_pid["item_zero"], nil)
+        -- Unpinning item_150 moves it back without a new scan.
+        local scans = W.sub_scans
+        pn_click(env, view, "item_150")
+        for _ = 1, 20 do qm_frame(env) end
+        eq("PN8 no rescan on unpin", W.sub_scans, scans)
+        local pids2 = {}
+        for pid in qm_row_pids(view):gmatch("[^,]+") do pids2[#pids2 + 1] = pid end
+        eq("PN8 top 3 after unpin", pids2[1] .. "," .. pids2[2] .. "," .. pids2[3], "item_005,item_285,item_zero")
+        eq("PN8 nothing logged", #qm_tablet_logs(env) + pn_logs(env), 0)
+    end)
+end
+pin_tests()
 
 -- The add-on Quartermaster H&H - Outpost (tests/outpost_addon.lua), given this harness.
 dofile(script_dir .. "/outpost_addon.lua")({

@@ -13,7 +13,7 @@ Quartermaster.Path = ...
 -- settings (Config/Settings.xml) for every feature's switches.
 local mod_info = select(2, ...)
 Quartermaster.Package = type(mod_info) == "table" and mod_info.Package or nil
-Quartermaster.VERSION = "0.3.0"
+Quartermaster.VERSION = "0.4.0"
 
 function Quartermaster.log(message)
     print("[Quartermaster] " .. tostring(message))
