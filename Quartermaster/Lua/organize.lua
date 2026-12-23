@@ -1136,7 +1136,7 @@ local function setting_value(setting, context)
     local ok, value = pcall(value_of, setting)
     if ok then return value end
     log_error_once(context, value)
-    return nil
+    return nil, false
 end
 
 local function is_enabled()
@@ -1232,7 +1232,9 @@ end
 -- not written for this load (settings.store = nil), so the choices made now last until the Lua reloads (said once).
 local function read_store()
     stored, stored_seq = {}, 0
-    local text_value = setting_value(settings.store, "reading " .. M.STORE_SETTING)
+    local text_value, readable = setting_value(settings.store, "reading " .. M.STORE_SETTING)
+    -- Unreadable now but perhaps not at the next click, whose write would replace every saved order.
+    if readable == false then settings.store = nil end
     if type(text_value) ~= "string" or text_value == "" then return end
     local format, rest = text_value:match("^(%d+)(.*)$")
     if format ~= M.STORE_FORMAT then

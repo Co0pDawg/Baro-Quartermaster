@@ -64,12 +64,13 @@ local function value_of(setting)
     return setting.Value
 end
 
+-- The setting's value, or nil and false when reading it throws (logged once).
 local function setting_value(setting, context)
     if setting == nil then return nil end
     local ok, value = pcall(value_of, setting)
     if ok then return value end
     log_error_once(context, value)
-    return nil
+    return nil, false
 end
 
 -- Looks up ManifestPinned once at load (ConfigService.TryGetConfig, ConfigService.cs:643-668; SettingBase.String,
@@ -94,11 +95,13 @@ local function find_store_setting()
 end
 
 -- Reads the store's text into pins. An entry that is not one this file writes is dropped and the others kept (said
--- once in the console). A text that does not start with this file's format is left as it is: store_setting is cleared
--- for this load so nothing overwrites it and pins made now last until the Lua reloads (said once).
+-- once in the console). A text that could not be read, or does not start with this file's format, is left as it is:
+-- store_setting is cleared for this load so nothing overwrites it and pins made now last until the Lua reloads (said
+-- once).
 local function read_store()
     pins, pin_count = {}, 0
-    local text_value = setting_value(store_setting, "reading " .. M.STORE_SETTING)
+    local text_value, readable = setting_value(store_setting, "reading " .. M.STORE_SETTING)
+    if readable == false then store_setting = nil end
     if type(text_value) ~= "string" or text_value == "" then return end
     local format, rest = text_value:match("^(%d+)(.*)$")
     if format ~= M.STORE_FORMAT then
@@ -211,12 +214,20 @@ function M.toggle_pin(pid)
     return true, false
 end
 
--- Sorted array of pinned lower-case item identifiers.
+-- Sorted array of pinned lower-case item identifiers (a fresh one: the caller may change it).
 function M.pinned()
-    local list = {}
-    for pid in pairs(pins) do list[#list + 1] = pid end
+    local list, n = {}, 0 -- counted by hand: # is slow after an append on MoonSharp
+    for pid in pairs(pins) do
+        n = n + 1
+        list[n] = pid
+    end
     table.sort(list)
     return list
+end
+
+-- The pinned types as { [lower-case pid] = true }, to look up many at once: read only, and only until the next change.
+function M.pinned_set()
+    return pins
 end
 
 -- Item types that keep a 0 row on the Manifest when none are aboard (now the pinned types; part 2 will include types
@@ -230,8 +241,13 @@ function M.version()
     return version
 end
 
--- Describes an item type from its ItemPrefab (name, icon, categories) for a 0 row, cached per load. Returns nil when
--- no enabled mod defines pid (kept saved, no row shown) or when the lookup fails (logged once).
+-- Forgets the described prefabs, so names follow a language change (tablet.lua, for each window it builds).
+function M.forget_prefabs()
+    prefab_cache = {}
+end
+
+-- Describes an item type from its ItemPrefab (name, icon, categories) for a 0 row, cached until forget_prefabs.
+-- Returns nil when no enabled mod defines pid (kept saved, no row shown) or when the lookup fails (logged once).
 function M.describe_pid(pid, category_set)
     local key = norm_pid(pid)
     if key == nil then return nil end

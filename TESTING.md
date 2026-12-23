@@ -159,13 +159,13 @@ Setup: a campaign in single player, docked at an outpost whose stores sell Capta
 
 ## Master switches and hidden tabs
 
-- [ ] **Menu:** Open Settings → Mods, Quartermaster. The first group is **Features**, with **Buy tab in the window** (off), **Item Finder tab in the window**, **Locate buttons on the list**, **Organize buttons on cabinets** and **Selling**, in that order; each tooltip says what goes away when it is off. The other settings follow under **Quartermaster**.
+- [ ] **Menu:** Open Settings → Mods, Quartermaster. The first group is **Features**, with **Buy tab in the window** (off), **Item Finder tab in the window**, **Locate buttons on the list**, **Organize buttons on cabinets**, **Pin buttons on the list** and **Selling**, in that order; each tooltip says what goes away when it is off. The other settings follow under **Quartermaster**.
 - [ ] **Selling off with the store open:** At an outpost store with quality lines showing on the **Sell** and **Submarine** tabs, turn **Selling** off: the lines go and the owned text is vanilla once the store next builds or updates its lists (switch tabs or reopen the store); a sale sells as vanilla. Turn it on again: the store rebuilds its lists, the lines are back, and a chosen quality is sold.
 - [ ] **Selling off with the window on Sell:** With the held tablet's window on the Sell tab (and Quick sell buttons on), turn **Selling** off: the window goes back to the Manifest and the Sell tab is gone from both frames (the Manifest's header and the Item Finder's row), the other tabs closing up; no **Sell 1**, **Sell all** or **Suggest** anywhere. Turn it on again: the Sell tab is back at once, live, with its buttons.
 - [ ] **Selling off with a sale's box open:** Click **Sell**, then turn **Selling** off: the box closes and nothing is sold; turn it on, and a new sale goes through.
 - [ ] **Item Finder off:** Turn **Item Finder tab in the window** off: its tab is gone from the Manifest's header (no greyed button), the other tabs close up; turn it on: back.
 - [ ] **Tab rows:** At 1920x1080 and at 1280x720, with all four tabs shown (Manifest, Item Finder, Sell and Buy, **Buy tab in the window** on), every label is whole and about the same size in both rows (the Manifest's header and the Item Finder's), and no tab moves when you switch between the Manifest and the Item Finder. Turn **Selling** off and on a few times: the tabs and their labels come back at the same sizes. A handheld item finder and a status monitor still have their own mode icons.
-- [ ] **Console:** No `[LUA ERROR]` and no `tablet error` line while doing the above, and the load line is `[Quartermaster] loaded (v0.3.0).`
+- [ ] **Console:** No `[LUA ERROR]` and no `tablet error` line while doing the above, and the load line is `[Quartermaster] loaded (v0.4.0).`
 
 ## Add-on: Quartermaster H&H - Outpost
 

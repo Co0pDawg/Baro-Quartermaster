@@ -174,7 +174,7 @@
   <Quartermaster.FinderTab.DisplayCategory>Features</Quartermaster.FinderTab.DisplayCategory>
   <Quartermaster.LocateButton.DisplayName>Locate buttons on the list</Quartermaster.LocateButton.DisplayName>
   <Quartermaster.LocateButton.Description>Adds a Locate button to each row of the Quartermaster window.</Quartermaster.LocateButton.Description>
-  <Quartermaster.LocateButton.Tooltip>When on, each row ends with a Locate button that shows where those items are on the Item Finder. When off, the column is gone and the quality split gets its width.</Quartermaster.LocateButton.Tooltip>
+  <Quartermaster.LocateButton.Tooltip>When on, each row has a Locate button that shows where those items are on the Item Finder. When off, the column is gone and the quality split gets its width.</Quartermaster.LocateButton.Tooltip>
   <Quartermaster.LocateButton.DisplayCategory>Features</Quartermaster.LocateButton.DisplayCategory>
   <Quartermaster.ManifestPins.DisplayName>Pin buttons on the list</Quartermaster.ManifestPins.DisplayName>
   <Quartermaster.ManifestPins.Description>Adds a pin star to each row of the Manifest so pinned items stay at the top.</Quartermaster.ManifestPins.Description>

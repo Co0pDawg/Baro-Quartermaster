@@ -6,9 +6,9 @@
 -- below; Sell, sell_tab.lua, is the first) on the Manifest's frame, and shows one frame while it hides the other. The
 -- hotkey (mod settings, on by default) opens the same window without holding the tablet, in a frame of the same style, while a tablet is
 -- aboard (or without one, as a setting allows); that tablet's finder is the window's. Each row ends with a Locate
--- button that runs the game's Item Finder search for its item type (locate.lua), on the window's own finder first. Each
--- of these has a switch in the mod settings. The window closes with the close button on either frame, or with Escape
--- (on_escape). Client-side only.
+-- button that runs the game's Item Finder search for its item type (locate.lua), on the window's own finder first, and
+-- a star that pins the item type to the top of the list (item_prefs.lua). Each of these has a switch in the mod
+-- settings. The window closes with the close button on either frame, or with Escape (on_escape). Client-side only.
 -- Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster table.
 --
 -- Frame budget: a scan pass reads at most ITEMS_PER_FRAME items per frame (manifest.step) and only while a window
@@ -764,6 +764,12 @@ local function make_zero_row(info)
     }
 end
 
+-- The type's 0 row, made once and kept with item_prefs' description of it (gone when that is forgotten).
+local function zero_row_of(info)
+    if info.zero_row == nil then info.zero_row = make_zero_row(info) end
+    return info.zero_row
+end
+
 -- Partitions the finished rows (pinned first, by name, then the others, by name) and adds 0 rows for kept types
 -- absent from rows (item_prefs.kept_rows). Rebuilt only when rows, pins or ManifestPins change, never per frame and
 -- never touching rows, rows_by_pid or counted(). Any error is logged once and falls back to plain rows.
@@ -784,44 +790,51 @@ local function ensure_display(pins_on)
         return
     end
     local ok, built_rows, built_cats = pcall(function()
-        local pinned_rows, other_rows = {}, {}
+        -- Counted by hand, not by #: MoonSharp counts a list again after each append, and 300 of them cost 2 ms.
+        local pinned_rows, pinned_n = {}, 0
+        local other_rows, other_n = {}, 0
         local seen_lower = {}
+        local pinned = item_prefs.pinned_set()
         for _, row in ipairs(rows) do
             local key = string.lower(tostring(row.pid))
             seen_lower[key] = true
-            if item_prefs.is_pinned(key) then
-                pinned_rows[#pinned_rows + 1] = row
+            if pinned[key] then
+                pinned_n = pinned_n + 1
+                pinned_rows[pinned_n] = row
             else
-                other_rows[#other_rows + 1] = row
+                other_n = other_n + 1
+                other_rows[other_n] = row
             end
         end
         local kept = item_prefs.kept_rows()
         local zero_pinned, zero_other = false, false
-        local zero_rows = nil
+        local zero_rows, zero_n = nil, 0
         for _, kept_pid in ipairs(kept or {}) do
             local key = string.lower(tostring(kept_pid))
             if not seen_lower[key] then
                 seen_lower[key] = true
                 local info = item_prefs.describe_pid(key, manifest.category_set)
                 if info ~= nil then
-                    local zrow = make_zero_row(info)
-                    if item_prefs.is_pinned(key) then
-                        pinned_rows[#pinned_rows + 1] = zrow
+                    local zrow = zero_row_of(info)
+                    if pinned[key] then
+                        pinned_n = pinned_n + 1
+                        pinned_rows[pinned_n] = zrow
                         zero_pinned = true
                     else
-                        other_rows[#other_rows + 1] = zrow
+                        other_n = other_n + 1
+                        other_rows[other_n] = zrow
                         zero_other = true
                     end
                     zero_rows = zero_rows or {}
-                    zero_rows[#zero_rows + 1] = zrow
+                    zero_n = zero_n + 1
+                    zero_rows[zero_n] = zrow
                 end
             end
         end
         if zero_pinned then table.sort(pinned_rows, row_before) end
         if zero_other then table.sort(other_rows, row_before) end
-        local out = {}
-        for _, row in ipairs(pinned_rows) do out[#out + 1] = row end
-        for _, row in ipairs(other_rows) do out[#out + 1] = row end
+        local out = pinned_rows
+        for i = 1, other_n do out[pinned_n + i] = other_rows[i] end
         local cats = row_categories
         if zero_rows ~= nil then
             cats = {}
@@ -1340,6 +1353,8 @@ local keep_bar_space = ui.keep_bar_space
 -- rendered_category, rendered_locate (locate.version) (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
+    -- A new frame can come from a language change: a 0 row's name is looked up again.
+    try("pins.forget_prefabs", item_prefs.forget_prefabs)
     local view = {
         item = item,
         frame = frame,

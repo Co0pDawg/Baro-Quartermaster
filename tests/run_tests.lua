@@ -11100,6 +11100,26 @@ run_test("OG37 settings and install failures: a lookup that throws is said with 
     W.mine(cab).sort.OnClicked()
     eq("OG37 the write's error logged once", og_logs(env, "simulated write failure"), 1)
     check("OG37 the order went on locally", og_sort_tip(W, cab):find("sort order: quantity", 1, true) ~= nil)
+    -- A store that throws while it loads and works later: the saved orders are not replaced by the next click.
+    local broken, held = true, "1;9,quantity,Sub/cabinet/1,1"
+    local env2 = new_env({ multiplayer = false, })
+    env2.settings.OrganizeSortByCabinet = setmetatable({
+        _kind = "string",
+        TrySetValue = function(v) held = v return true end,
+    }, { __index = function(_, key)
+        if key ~= "Value" then return nil end
+        if broken then error("simulated read failure", 0) end
+        return held
+    end, })
+    env2.load_mod()
+    broken = false
+    W = og_world(env2)
+    cab = W.cabinet()
+    W.create_gui(cab)
+    W.mine(cab).sort.OnClicked()
+    eq("OG37 the read's error logged once", og_logs(env2, "simulated read failure"), 1)
+    check("OG37 the order went on locally too", og_sort_tip(W, cab):find("sort order: ", 1, true) ~= nil)
+    eq("OG37 the saved orders untouched", held, "1;9,quantity,Sub/cabinet/1,1")
     -- A multiplayer check that throws outright: logged once, the next tick runs.
     local organize
     env, W, organize = og_load({ multiplayer = true, })
@@ -23264,6 +23284,8 @@ local function pin_tests()
             .. "smgmagazine,toolbox,weldingtool,wire")
         eq("PN4 unpinned 0 row star unselected", pn_button(view, "fuelrod").Selected, false)
         eq("PN4 unpinned 0 row total 0", qm_row_text(view, "fuelrod", "qm_total"), "0")
+        local zero_icon = qm_find(view.list.Content, "qm_row:fuelrod")._children[1]._children[2]
+        check("PN4 0 row has the item's icon", zero_icon.Sprite ~= nil and zero_icon.Sprite == fuel_p.InventoryIcon)
 
         -- Failed first count: no 0 rows shown, shows failed message.
         env = new_env({ multiplayer = false, })
@@ -23321,6 +23343,28 @@ local function pin_tests()
         prefs.toggle_pin("wire")
         eq("PN5 TrySetValue refusal logged once", pn_logs(env, "refused"), 1)
         eq("PN5 still pinned in memory", prefs.is_pinned("wire"), true)
+        env.settings.ManifestPinned.TrySetValue = function(v) env.settings.ManifestPinned.Value = v return true end
+        prefs.toggle_pin("divingknife")
+        eq("PN5 no write after a refusal", env.settings.ManifestPinned.Value, "")
+
+        -- A setting that throws while it loads and works later: the saved pins are not replaced by the next click.
+        env = new_env({ multiplayer = false, })
+        local broken, held = true, "1;fuelrod;wire"
+        env.settings.ManifestPinned = setmetatable({
+            _kind = "string",
+            TrySetValue = function(v) held = v return true end,
+        }, { __index = function(_, key)
+            if key ~= "Value" then return nil end
+            if broken then error("simulated read failure", 0) end
+            return held
+        end, })
+        env.load_mod()
+        broken = false
+        prefs = Quartermaster.tablet.item_prefs
+        eq("PN5 unreadable setting logged once", pn_logs(env, "simulated read failure"), 1)
+        prefs.toggle_pin("revolver")
+        eq("PN5 unreadable setting: pinned in memory", prefs.is_pinned("revolver"), true)
+        eq("PN5 unreadable setting: saved pins untouched", held, "1;fuelrod;wire")
 
         -- Unknown format left untouched and logged once; pins made now last until reload.
         env = new_env({ multiplayer = false, })
@@ -23372,6 +23416,15 @@ local function pin_tests()
         prefs.toggle_pin("capitem_1")
         pn_click(env, view, "revolver")
         eq("PN5 cap: pinned after freeing a slot", prefs.is_pinned("revolver"), true)
+        -- Pins read from the setting count towards the cap.
+        local full = env.settings.ManifestPinned.Value
+        env = new_env({ multiplayer = false, })
+        env.settings.ManifestPinned.Value = full
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("PN5 cap after a reload: all read", #prefs.pinned(), prefs.MAX_PINS)
+        local now_pinned, at_cap = prefs.toggle_pin("one_more")
+        eq("PN5 cap after a reload: refused", tostring(now_pinned) .. "/" .. tostring(at_cap), "false/true")
     end)
 
     run_test("PN6 ManifestPins live switch: off hides star, restores 0.3.0 widths, plain order and no 0 rows; on "
@@ -23450,6 +23503,44 @@ local function pin_tests()
             "andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,"
             .. "smgmagazine,toolbox,weldingtool,wire")
         eq("PN7 TryGet error logged once", pn_logs(env, "simulated TryGet failure"), 1)
+
+        -- The star's button cannot be built: said once, every row there with its texts and no star.
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
+        W = qm_world(env)
+        local real_button = GUI.Button
+        GUI.Button = function(rt, text, align, style, ...)
+            if style == "GUIServerListFavoriteTickBox" then error("simulated star failure", 0) end
+            return real_button(rt, text, align, style, ...)
+        end
+        qm_think(env)
+        view = qm_tablet_view(W)
+        eq("PN7 star error: rows still shown", qm_row_pids(view),
+            "andcomponent,circuitbox,divingknife,quartermastertablet,revolver,revolverround,"
+            .. "smgmagazine,toolbox,weldingtool,wire")
+        eq("PN7 star error: no star", pn_button(view, "revolver"), nil)
+        eq("PN7 star error: the row's total", qm_row_text(view, "wire", "qm_total") ~= nil, true)
+        eq("PN7 star error logged once", qm_count_logs(env, "simulated star failure"), 1)
+
+        -- A type no mod defines is looked up once, not at every change; a new window looks again (forget_prefabs), so
+        -- a 0 row's name follows a language change.
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
+        W = qm_world(env)
+        prefs = Quartermaster.tablet.item_prefs
+        local lookups, real_get = 0, ItemPrefab.Prefabs.TryGet
+        ItemPrefab.Prefabs.TryGet = function(id) lookups = lookups + 1 return real_get(id) end
+        local set = Quartermaster.tablet.manifest.category_set
+        eq("PN7 missing type: none", prefs.describe_pid("later_item", set), nil)
+        eq("PN7 missing type: still none", prefs.describe_pid("later_item", set), nil)
+        eq("PN7 missing type: looked up once", lookups, 1)
+        W.prefab("later_item", "Later Item", QM_CAT.Misc)
+        prefs.forget_prefabs()
+        eq("PN7 looked up again after forget_prefabs", (prefs.describe_pid("later_item", set) or {}).name, "Later Item")
+        local forgot, real_forget = 0, prefs.forget_prefabs
+        prefs.forget_prefabs = function() forgot = forgot + 1 real_forget() end
+        qm_think(env)
+        check("PN7 a new window forgets them", forgot >= 1, tostring(forgot))
     end)
 
     run_test("PN8 scale precondition: 300 item types with pinned items spread across, 1 pinned 0-copy and 1 unknown "
@@ -23492,6 +23583,12 @@ local function pin_tests()
         local c_rows, c_by_pid = Quartermaster.tablet.counted()
         eq("PN8 counted() has 300 rows", #c_rows, 300)
         eq("PN8 rows_by_pid excludes 0 row", c_by_pid["item_zero"], nil)
+        -- Nothing is put together again while nothing changes.
+        local builds, real_kept = 0, prefs.kept_rows
+        prefs.kept_rows = function() builds = builds + 1 return real_kept() end
+        for _ = 1, 10 do qm_frame(env) end
+        eq("PN8 idle frames build no list", builds, 0)
+        prefs.kept_rows = real_kept
         -- Unpinning item_150 moves it back without a new scan.
         local scans = W.sub_scans
         pn_click(env, view, "item_150")
