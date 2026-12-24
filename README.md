@@ -59,7 +59,7 @@ A separate package in this repo (`Quartermaster-Outpost`, version 0.3.1) for the
 | Creature products | 2 each | yes |
 | Other crafting materials | 0 | yes |
 
-The sub keeps when sending: food 2 per crew member, 4 spare fuel rods (rods in a reactor don't count), 12 turret ammo (4 of each type), 120 hand ammo (24 of each), one gun per crew member plus 2 (only normal-quality guns are sent), each material's keep level, 4 of each other raw plant, no ores; medicine, tanks, small goods and creature products are never sent. On Quartermaster 0.4.0 or later, an item type's **Desired amount** replaces what the sub keeps for it on both sides (and a non-excluded type with no row of its own is taken **for you** up to its desired amount, never to sell); outpost targets and items never taken are unchanged.
+The sub keeps when sending: food 2 per crew member, 4 spare fuel rods (rods in a reactor don't count), 12 turret ammo (4 of each type), 120 hand ammo (24 of each), one gun per crew member plus 2 (only normal-quality guns are sent), each material's keep level, 4 of each other raw plant, no ores; medicine, tanks, small goods and creature products are never sent. On Quartermaster 0.4.0 or later, an item type's **Desired amount** replaces what the sub keeps for it on both sides, counting the copies your crew carries (and a non-excluded type with no row of its own is taken **for you** up to its desired amount, never to sell); outpost targets and items never taken are unchanged.
 
 A container picked by hand (a crate, a toolbox) moves with what is in it and counts as one item; what is in it loses any sell mark.
 

@@ -55,7 +55,7 @@ return function(h)
             types[pid] = { tags = set_of(t.tags), outpost = t.outpost, sub = t.sub, }
         end
         return needs.suggest({ population = input.p or 15, scale = input.s or 1, crew = input.crew or 4,
-            reactors = input.reactors or 0, stations = set_of(input.stations), types = types,
+            reactors = input.reactors or 0, stations = set_of(input.stations), types = types, carried = input.carried,
             keep = function(pid)
                 if custom[pid] ~= nil then return custom[pid], true, keep[pid] ~= nil end
                 return keep[pid], false, keep[pid] ~= nil
@@ -421,6 +421,13 @@ return function(h)
         eq("ON7 fiberplant send keeps desired 10 (sends 2, not 8)",
             as_text(suggest({ stations = { needs.DOCTOR, }, custom = { fiberplant = 10, }, types = plant, })),
             "take  | send fiberplant q0 2 workstations")
+        -- Carried copies count towards a number, for what is sent, and never towards a keep level.
+        eq("ON7 fiberplant: 3 more carried, sends 5",
+            as_text(suggest({ stations = { needs.DOCTOR, }, custom = { fiberplant = 10, }, carried = { fiberplant = 3, },
+                types = plant, })), "take  | send fiberplant q0 5 workstations")
+        eq("ON7 fiberplant with no number: carried copies change nothing",
+            as_text(suggest({ stations = { needs.DOCTOR, }, carried = { fiberplant = 3, }, types = plant, })),
+            as_text(suggest({ stations = { needs.DOCTOR, }, types = plant, })))
         -- Per-type take row (oxygentank, target 8 at P 15): 12 at outpost (4 spare), 7 aboard, desired 10 -> 3/1.
         local oxy = {
             oxygentank = { tags = {}, outpost = side(12, 12), sub = side(7, 7), },
@@ -3409,6 +3416,18 @@ return function(h)
         eq("OA38 crowbar taken for you only (3/0)",
             cs ~= nil and (cs.for_you .. "/" .. cs.to_sell) or nil, "3/0")
         eq("OA38 crowbar cart quantity is 3", st.cart.take["crowbar|0"], 3)
+
+        -- What the crew carries counts, except empty copies: 2 good crowbars and an empty one on the captain, 1 short.
+        local on_captain = {}
+        for i = 1, 3 do
+            on_captain[i] = ox_add(W, crowbar_p, W.main, { cond = i == 3 and 0 or 100, })
+            W.give(W.captain, on_captain[i])
+        end
+        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Show all
+        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Suggest
+        qm_frame(W.env)
+        eq("OA38 2 crowbars carried: 1 short", tab.get_state().cart.take["crowbar|0"], 1)
+        for _, it in ipairs(on_captain) do it.Removed = true end
 
         -- Switch DesiredAmountsEnabled off: reverts to Quartermaster 0.3.0 suggestions.
         W.env.settings.DesiredAmountsEnabled.Value = false

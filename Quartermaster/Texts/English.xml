@@ -186,7 +186,7 @@
   <Quartermaster.LocateButton.DisplayCategory>Features</Quartermaster.LocateButton.DisplayCategory>
   <Quartermaster.ManifestPins.DisplayName>Pin buttons on the list</Quartermaster.ManifestPins.DisplayName>
   <Quartermaster.ManifestPins.Description>Adds a pin star to each row of the Manifest so pinned items stay at the top.</Quartermaster.ManifestPins.Description>
-  <Quartermaster.ManifestPins.Tooltip>When on, each row of the Manifest ends with a star button that pins that item type to the top, and pinned types with none left still show at 0. When off, the star column and 0 rows are gone, rows show in plain name order and the split gets the column's width; saved pins are kept for when it is turned on again.</Quartermaster.ManifestPins.Tooltip>
+  <Quartermaster.ManifestPins.Tooltip>When on, each row of the Manifest ends with a star button that pins that item type to the top, and pinned types with none left still show at 0. When off, the star column and the 0 rows of pinned items are gone, rows show in plain name order and the split gets the column's width; saved pins are kept for when it is turned on again.</Quartermaster.ManifestPins.Tooltip>
   <Quartermaster.ManifestPins.DisplayCategory>Features</Quartermaster.ManifestPins.DisplayCategory>
   <Quartermaster.DesiredAmountsEnabled.DisplayName>Desired amounts on the list</Quartermaster.DesiredAmountsEnabled.DisplayName>
   <Quartermaster.DesiredAmountsEnabled.Description>Lets you type a desired amount on each Manifest row so Suggest buys up to it and sells above it.</Quartermaster.DesiredAmountsEnabled.Description>

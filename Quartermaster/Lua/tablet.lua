@@ -1657,9 +1657,15 @@ function amounts.apply_total_color(entry, short)
     end
 end
 
+-- Numbers are what the player wants aboard: with another place listed (the outpost) its rows show plain totals, no
+-- number line and no 0 rows from numbers.
+function amounts.shown(on)
+    return on == true and place_id == M.PLACE_SUB
+end
+
 -- Brings a row's total column to plain total or usable/desired (orange while short, tooltip when empty copies exist).
 function amounts.show_total(view, entry, pid, texts)
-    local desired = view.amounts_on and amounts.get(pid) or nil
+    local desired = amounts.shown(view.amounts_on) and amounts.get(pid) or nil
     local total = entry.row_total or 0
     local empty = entry.row_empty or 0
     local usable = math.max(0, total - empty)
@@ -1991,7 +1997,8 @@ local function walk_row(view, walk, row, names, texts)
         walk.keys[#walk.keys + 1] = row.pid
         return true
     end
-    if view.amounts_on and entry.amount_line == nil then
+    local with_line = amounts.shown(view.amounts_on)
+    if with_line and entry.amount_line == nil then
         if walk.built >= M.ROWS_PER_FRAME then return false end
         entry.amount_line = amounts.add_line(view, row.pid, texts, width) or false
         walk.built = walk.built + 1
@@ -2014,13 +2021,14 @@ local function walk_row(view, walk, row, names, texts)
         entry.next_sig = nil
     end
     walk.placed[#walk.placed + 1] = entry.button
-    if type(entry.amount_line) == "table" then
+    with_line = with_line and type(entry.amount_line) == "table"
+    if with_line then
         walk.placed[#walk.placed + 1] = entry.amount_line.comp
     end
     for _, line_block in ipairs(entry.holder_lines) do
         walk.placed[#walk.placed + 1] = line_block
     end
-    walk.keys[#walk.keys + 1] = row.pid .. "\1" .. (type(entry.amount_line) == "table" and "1" or "0") .. "\1" .. sig
+    walk.keys[#walk.keys + 1] = row.pid .. "\1" .. (with_line and "1" or "0") .. "\1" .. sig
     return true
 end
 
@@ -2051,7 +2059,7 @@ render = function(view)
     end
     local walk = view.walk
     if walk == nil then
-        ensure_display(view.pins_on, view.amounts_on)
+        ensure_display(view.pins_on, amounts.shown(view.amounts_on))
         walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), cat = view.category, }
         view.walk = walk
         -- Dirty until the walk is done, so a walk that throws part way goes on next frame.
@@ -2829,7 +2837,7 @@ local function tick(dt)
             end
         end
     end
-    ensure_display(pins_on, amounts_on)
+    ensure_display(pins_on, amounts.shown(amounts_on))
     local pins_version = (pins_on or amounts_on) and prefs_version() or 0
     local state = list_state()
     local drawing = false

@@ -541,6 +541,31 @@ local function set_qty(side, key, qty)
     cart_version = cart_version + 1
 end
 
+-- The copies the crew carries that are not empty, of the types with a desired amount ({ [pid] = n }): a read of the sub
+-- leaves carried items out (manifest.new_pass's source), and a number counts them, as on the Manifest. Read at the click,
+-- and only when a number is set.
+local function carried_copies()
+    local numbers = materials.desired_amounts ~= nil and materials.desired_amounts() or {}
+    local carried = {}
+    if next(numbers) == nil then return carried end
+    local session = Game ~= nil and Game.GameSession or nil
+    local crew = session ~= nil and session.CrewManager or nil
+    if crew == nil then return carried end
+    for c in shared.iter_clr(crew.GetCharacters()) do
+        if c ~= nil and c.Inventory ~= nil then
+            for item in shared.iter_clr(c.Inventory.FindAllItems(nil, true)) do
+                if item ~= nil and item.Removed ~= true then
+                    local pid = string.lower(tostring(item.Prefab.Identifier))
+                    if numbers[pid] ~= nil and manifest.condition_state(item.ConditionPercentage) ~= "empty" then
+                        carried[pid] = (carried[pid] or 0) + 1
+                    end
+                end
+            end
+        end
+    end
+    return carried
+end
+
 -- Suggest: needs.lua's suggestion for both sides fills the cart (replacing it) and narrows sv's list to it. Returns
 -- whether anything was suggested.
 local function suggest_fill()
@@ -552,6 +577,7 @@ local function suggest_fill()
     local out = needs.suggest({
         population = result.population, reactors = result.reactors, stations = result.stations, scale = keep_scale(),
         crew = result.crew, types = result.types,
+        carried = has_target and win.try("Outpost.carried", carried_copies) or nil,
         keep = function(pid)
             local n = counts ~= nil and counts[pid] or nil
             local mat = n ~= nil and materials.keep_level(n, scale_name) or nil

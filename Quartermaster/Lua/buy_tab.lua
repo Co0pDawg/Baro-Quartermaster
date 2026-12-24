@@ -546,8 +546,9 @@ end
 -- amount (above 0, material or not) and each common material (used by materials.COMMON_RECIPES recipes or more) below
 -- its target that a store here sells with the reputation met gets copies up to its target within the budget
 -- (min(BuySuggestSpend percent of the money, rounded down, the money less the rest of the cart)), worked out over the
--- next frames (buy.new_suggest_fill; suggest_apply once done). Nothing below its target: says so, the click ends and
--- nothing changes.
+-- next frames (buy.new_suggest_fill; suggest_apply once done). A type with a desired amount already met is taken out of
+-- the cart, as the Sell tab's Suggest does (its number may have been lowered since the last click). Nothing below its
+-- target: says so, and the click ends.
 local function suggest_plan(bv, pending)
     local texts = get_texts()
     local counts, prefabs = materials.counts()
@@ -572,11 +573,26 @@ local function suggest_plan(bv, pending)
     local missing, missing_n = {}, 0
     local filled = {}
     local any = false
+    local function take_out(group)
+        local changed = false
+        for i = 1, group.n_lines do
+            local key = group.lines[i].key
+            if cart[key] ~= nil then
+                cart[key] = nil
+                changed = true
+            end
+        end
+        if changed then
+            cart_version = cart_version + 1
+            touch(group.pid)
+        end
+    end
     local function consider(lpid)
         local n = counts[lpid] or 0
         local keep, custom = materials.target(lpid, scale)
-        if keep == nil or keep <= 0 then return end
         local group = by_lower[lpid]
+        if custom and keep <= 0 and group ~= nil then take_out(group) end
+        if keep == nil or keep <= 0 then return end
         local prefab = prefabs[lpid] or (group ~= nil and group.prefab or nil)
         local row = (group ~= nil and rows_by_pid[group.pid]) or rows_by_lower[lpid]
         if prefab == nil and row ~= nil then prefab = row.prefab end
@@ -616,6 +632,8 @@ local function suggest_plan(bv, pending)
                     end
                 end
             end
+        elseif custom and group ~= nil then
+            take_out(group)
         end
     end
     for lpid in pairs(counts) do consider(lpid) end

@@ -333,6 +333,8 @@ end
 --               hold nothing } }
 --   keep(pid)   the type's target, whether it is a player desired amount (optional), and whether it has a materials
 --               keep level (optional, defaults to true when a non-custom target is given); nil when none.
+--   carried     { [pid] = copies the crew carries that are not empty } of the types with a desired amount, whose number
+--               counts them as the Manifest does (nil: none). Every other type's keep leaves them out.
 -- Returns { take = { [pid] = { [q] = { for_you, to_sell } } }, send = { [pid] = { [q] = { n, reason } } }, rows =
 -- { [pid] = { row, target (per type, or the row's for food, fuel and military) } } }.
 function M.suggest(input)
@@ -374,6 +376,12 @@ function M.suggest(input)
         return input.types[pid][name] or { all = 0, cond = 0, full = {}, }
     end
 
+    -- What the sub has of a type, against its target: the carried copies too when the target is a desired amount.
+    local carried = input.carried or {}
+    local function aboard(pid, custom)
+        return (side(pid, "sub").all or 0) + (custom == true and carried[pid] or 0)
+    end
+
     -- Per-type rows.
     for _, pid in ipairs(pids) do
         local r = rows[pid]
@@ -383,7 +391,8 @@ function M.suggest(input)
             if have > r.target then
                 if r.row ~= "plant" and r.row ~= "ore" then
                     local n = math.min(have - r.target, count_full(out.full, false))
-                    local short = math.max(0, (keep(pid) or 0) - (sub.all or 0))
+                    local k, custom = keep(pid)
+                    local short = math.max(0, (k or 0) - aboard(pid, custom))
                     if n > 0 then take_copies(take, pid, out.full, n, short, false) end
                 end
             elseif have < r.target then
@@ -391,7 +400,7 @@ function M.suggest(input)
                 local keeps = sub_keeps(r.row, crew, k)
                 if keeps ~= nil then
                     local each = (custom == true and k ~= nil) and k or keeps.each
-                    local spare = math.min(count_full(sub.full, false), (sub.all or 0) - each)
+                    local spare = math.min(count_full(sub.full, false), aboard(pid, custom) - each)
                     local n = math.min(r.target - have, spare)
                     if n > 0 then send_copies(send, pid, sub.full, n, M.REASONS[r.row], false) end
                 end
@@ -402,8 +411,8 @@ function M.suggest(input)
     -- Types with a desired amount and no row of their own: taken only up to what the sub is short of, never to sell.
     for i = 1, custom_take_n do
         local c = custom_take[i]
-        local out, sub = side(c.pid, "outpost"), side(c.pid, "sub")
-        local short = math.max(0, c.keep - (sub.all or 0))
+        local out = side(c.pid, "outpost")
+        local short = math.max(0, c.keep - aboard(c.pid, true))
         local n = math.min(short, count_full(out.full, false))
         if n > 0 then take_copies(take, c.pid, out.full, n, n, false) end
     end
@@ -442,7 +451,8 @@ function M.suggest(input)
             for _, c in ipairs(cands) do
                 if surplus <= 0 then break end
                 local n = math.min(surplus, c.n)
-                local short = math.max(0, (keep(c.pid) or 0) - (side(c.pid, "sub").all or 0))
+                local k, custom = keep(c.pid)
+                local short = math.max(0, (k or 0) - aboard(c.pid, custom))
                 take_copies(take, c.pid, side(c.pid, "outpost").full, n, short, only_normal)
                 surplus = surplus - n
             end
@@ -456,7 +466,7 @@ function M.suggest(input)
                 total = total + (row == "fuel" and count_full(sub.full, false) or sub.all or 0)
                 local k, custom = keep(pid)
                 local each = (custom == true and k ~= nil) and k or keeps.each
-                local spare = math.min(count_full(sub.full, only_normal), (sub.all or 0) - each)
+                local spare = math.min(count_full(sub.full, only_normal), aboard(pid, custom) - each)
                 if spare > 0 then cands[#cands + 1] = { pid = pid, n = spare, units = rows[pid].rule.units or 1, } end
             end
             table.sort(cands, function(a, b)

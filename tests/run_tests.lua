@@ -21062,6 +21062,24 @@ local function buy_tests()
                 "Rare Mask(grey)|0 aboard, 5 desired.(grey)|None to buy here now.(grey)")
             eq("DA5 unknown mod item not listed", bs_missing(view, "unknown_mod_buy_item"), nil)
 
+            -- A lowered number: the cart follows it down, and a type whose number is met or 0 leaves the cart.
+            prefs.set_amount("iron", 40)
+            bs_suggest(env, view)
+            eq("DA5 Iron lowered to 40", bw_get().cart["iron\1merchantcity"], 12)
+            prefs.set_amount("iron", 20)
+            prefs.set_amount("fuelrod", 0)
+            bs_suggest(env, view)
+            eq("DA5 Iron lowered below what is aboard: out of the cart", bw_cart(), "coilgunammobox/merchantcity=3")
+            -- Copies bought for the next round count as aboard.
+            prefs.set_amount("iron", 63)
+            prefs.set_amount("fuelrod", 10)
+            local buy = Quartermaster.buy_tab.buy
+            local real_departure = buy.pending_departure
+            buy.pending_departure = function() return { iron = 15, } end
+            bs_suggest(env, view)
+            buy.pending_departure = real_departure
+            eq("DA5 Iron with 15 bought for the next round", bw_get().cart["iron\1merchantcity"], 20)
+
             env.settings.SellSuggestKeep.Value = "More"
             view.buy.clear.OnClicked()
             bw_settle(env, view)
@@ -22325,6 +22343,36 @@ local function outpost_tests()
         Quartermaster.tablet.request_count("sell", view)
         eq("OP2 request_count: the submarine", Quartermaster.tablet.place(), "sub")
         eq("OP2 nothing logged", #qm_tablet_logs(env), 0)
+    end)
+
+    run_test("DA7 desired amounts are for the submarine: with the outpost listed, plain totals, no number line and no 0 "
+        .. "row from a number; back on the submarine, as before", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = op_world(env)
+        W.add_place()
+        local prefs = Quartermaster.tablet.item_prefs
+        W.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+        prefs.set_amount("divingknife", 9)
+        prefs.set_amount("fuelrod", 4)
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        local knives = qm_row_text(view, "divingknife", "qm_total")
+        check("DA7 submarine: against the number", knives:match("^%d+/9$") ~= nil, knives)
+        eq("DA7 submarine: the 0 row", qm_row_text(view, "fuelrod", "qm_total"), "0/4")
+        qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
+        qm_frame(env)
+        check("DA7 submarine: the number line", qm_find(view.list.Content, "qm_amount_line:divingknife") ~= nil)
+        qm_find(view.root, "qm_place:outpost").OnClicked()
+        qm_think(env)
+        eq("DA7 outpost: a plain total", qm_row_text(view, "divingknife", "qm_total"), "2")
+        eq("DA7 outpost: no 0 row", qm_find(view.list.Content, "qm_row:fuelrod"), nil)
+        eq("DA7 outpost: no number line", qm_find(view.list.Content, "qm_amount_line:divingknife"), nil)
+        qm_find(view.root, "qm_place:sub").OnClicked()
+        qm_think(env)
+        eq("DA7 submarine again: the total", qm_row_text(view, "divingknife", "qm_total"), knives)
+        eq("DA7 submarine again: the 0 row", qm_row_text(view, "fuelrod", "qm_total"), "0/4")
+        check("DA7 submarine again: the number line", qm_find(view.list.Content, "qm_amount_line:divingknife") ~= nil)
     end)
 
     run_test("OP3 a place whose state, sub or label throws is logged once and hidden for the load; the window works; "
@@ -24069,6 +24117,40 @@ local function desired_amount_tests()
         eq("DA1 0 row has number line with 10", zp.box.Text, "10")
         eq("DA1 0 row has no holder lines", #qm_holder_texts(view, "fuelrod"), 0)
 
+        -- Every other way the box goes away saves what was typed: a column hidden (the rows are built again), the tablet
+        -- put away, the round's end.
+        local typed = 200
+        local function goes(what, act, undo)
+            W.put_away(W.captain)
+            qm_frame(env)
+            W.captain._held = { W.tablet, }
+            qm_think(env)
+            view = qm_tablet_view(W)
+            if not view.expanded.revolver then da_expand(env, view, "revolver") end
+            local box = da_parts(view, "revolver").box
+            typed = typed + 1
+            box.Select()
+            qm_frame(env)
+            box.Text = tostring(typed)
+            act()
+            eq("DA1 " .. what .. ": saved", prefs.amount("revolver"), typed)
+            eq("DA1 " .. what .. ": no longer selected", box.Selected, false)
+            if undo ~= nil then undo() end
+            for _ = 1, 3 do qm_frame(env) end
+        end
+        goes("the Locate column hidden", function()
+            env.settings.LocateButton.Value = false
+            qm_frame(env)
+        end, function() env.settings.LocateButton.Value = true end)
+        goes("the tablet put away", function()
+            W.put_away(W.captain)
+            qm_frame(env)
+        end)
+        goes("the round's end", function() Quartermaster.tablet.round_end() end)
+        W.captain._held = { W.tablet, }
+        qm_think(env)
+        view = qm_tablet_view(W)
+
         -- The box is no longer drawn (scrolled away): the game takes the keyboard back (GUI.cs:781) and leaves the box
         -- Selected. What was typed is saved then, once, not when the row is next on screen.
         da_expand(env, view, "wire")
@@ -24249,6 +24331,18 @@ local function desired_amount_tests()
         prefs.set_amount("wire", 8)
         eq("DA3 unknown format not overwritten", env.settings.DesiredAmounts.Value, "2;iron=63")
         eq("DA3 unknown format: new amount in memory", prefs.amount("wire"), 8)
+
+        -- A refused write: said once, and nothing more is written in this load.
+        env = new_env({ multiplayer = false, })
+        env.settings.DesiredAmounts.TrySetValue = function() return false end
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        prefs.set_amount("wire", 8)
+        eq("DA3 refused write logged once", da_logs(env, "refused"), 1)
+        env.settings.DesiredAmounts.TrySetValue = function(v) env.settings.DesiredAmounts.Value = v return true end
+        prefs.set_amount("wire", 9)
+        eq("DA3 no write after a refusal", env.settings.DesiredAmounts.Value, "")
+        eq("DA3 refused write: still in memory", prefs.amount("wire"), 9)
 
         env = new_env({ multiplayer = false, })
         env.settings.DesiredAmounts.Value = "1;iron=63;;bad=abc;steel=10000;copper=-1;bad%ZZ=5;wire=0"
