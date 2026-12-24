@@ -55,15 +55,16 @@
 -- Every call is guarded: a tab that throws is logged once ("tablet error (logged once) in <name>.<call>"), turned off
 -- for the load (greyed with unavailable(), its yes/no box closed), the windows on it go back to the Manifest, and every
 -- other tab keeps working; a box or button left on screen must then do nothing (window.is_tab_broken(id)). The window
--- gives tabs: try(context, fn), log_error_once(context, err), get_texts() (partial), quality_names(), counted(),
--- update_category_buttons(view), is_tab_broken(id), request_count(id, view) (a fresh Manifest count for the tab
--- shown in view: a pass in flight is dropped and a new one starts at once, run while view shows the tab within the usual
--- per-frame limits, the tab not reading meanwhile; returns a request whose state is "counting", then "done" (seq: its
--- count_seq; skipped: how many items the count could not read and left out; the count is counted()'s) or "failed", or
--- "dropped" when view is closed or leaves the tab, the round ends or another request replaces it), count_busy() (whether
--- a request is still "counting", in any window: a tab that asks for a count of its own accord, not for a click, checks it
--- first, since a new request replaces the one waiting), text_colors(block) and apply_short_color(block, colors, short)
--- (a text block's colours kept, and given back or the Manifest's orange for a type short of its desired amount),
+-- gives tabs: try(context, fn), log_error_once(context, err), get_texts() (partial), quality_names(), counted() (rows,
+-- rows by identifier, count_seq, items left out), update_category_buttons(view), is_tab_broken(id), request_count(id,
+-- view) (a fresh Manifest count for the tab shown in view: a pass in flight is dropped and a new one starts at once,
+-- run while view shows the tab within the usual per-frame limits, the tab not reading meanwhile; returns a request
+-- whose state is "counting", then "done" (seq: its count_seq; skipped: how many items the count could not read and left
+-- out; the count is counted()'s) or "failed", or "dropped" when view is closed or leaves the tab, the round ends or
+-- another request replaces it), count_busy() (whether a request is still "counting", in any window: a tab that asks
+-- for a count of its own accord, not for a click, checks it first, since a new request replaces the one waiting),
+-- text_colors(block) and apply_short_color(block, colors, short) (a text block's colours kept, and given back or the
+-- Manifest's orange for a type short of its desired amount),
 -- find_switches(names, defaults) (the bool settings by name, looked up once at install, a missing one said once:
 -- { [name] = setting }; defaults[name] == false means off when missing) and read_switch(found, defaults, name) (a switch
 -- read live, its default when missing or unreadable), ui (ui.lua: rows,
@@ -3084,10 +3085,11 @@ function M.is_amounts_enabled()
 end
 
 -- The last complete Manifest count of the submarine: its rows (nil before the first, and while another place is listed
--- or counted), { [pid] = row } and its sequence number (bumped at each complete pass of the submarine).
+-- or counted), { [pid] = row }, its sequence number (bumped at each complete pass of the submarine) and how many items
+-- it could not read and left out (rows_skipped: totals are short by them).
 function M.counted()
     if place_id ~= M.PLACE_SUB then return nil, nil, count_seq end
-    return rows, rows_by_pid, count_seq
+    return rows, rows_by_pid, count_seq, rows_skipped
 end
 
 -- A fresh count for the tab id shown in view (the contract at the top of this file): a request made before and still

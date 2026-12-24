@@ -113,11 +113,14 @@ local frame_owned = false -- BuyOwnedColumn (with buying on) as this frame's sta
 local spend_setting = nil -- the BuySuggestSpend setting, when found
 -- Reads that ended done and that threw, counted: Suggest waits for one after its count.
 local reads_done, reads_failed = 0, 0
--- The aboard column: owned_version changes when what its cells show may have (the window's count was replaced, or the
--- desired amounts or their switch changed), owned_rows and owned_amounts are what it was last made for, and owned_data
--- the count's rows and the desired amounts read once for the version (owned_cells). owned_ask_reads: a count is asked
--- for (window.request_count) once reads_done has reached it and no read is in progress; nil: none is wanted.
+-- The aboard column: owned_version changes when what its cells show may have (the window's count was replaced, the
+-- desired amounts or their switch changed, or a count asked for failed), owned_rows, owned_amounts and owned_stale are
+-- what it was last made for, and owned_data the count's rows, how many items it left out and the desired amounts, read
+-- once for the version (owned_cells). owned_ask_reads: a count is asked for (window.request_count) once reads_done has
+-- reached it and no read is in progress; nil: none is wanted. owned_request: the request made, until it ends, and
+-- owned_failed the count_seq a count that failed left standing: the cells are empty (owned_stale) until a newer count.
 local owned_version, owned_rows, owned_amounts, owned_data, owned_ask_reads = 0, nil, nil, nil, nil
+local owned_request, owned_failed, owned_stale = nil, nil, false
 -- Suggest's narrowed view (a panel's bv.narrow: { pids, info, missing, epoch, cart }): bumping narrow_epoch ends every
 -- panel's (Clear, a purchase that bought something, round end). frame_no counts the frames a window is open (M.state),
 -- so a panel tells a frame it was not shown (its tab or window left), which ends its view and its count request.
@@ -869,13 +872,15 @@ end
 -- space there), how many are left, the price, the store or why it is greyed, the picker (buy_columns) and the total.
 -- The text columns' shares add up to the same 0.42 with the aboard column as without it, so the name column is as wide
 -- either way (OW3, OW4): the others give up what they had to spare, measured with the game's font (Exo2-SemiBold at
--- 1280x720 and 1920x1080 and 2560x1440, the list 557, 836 and about 1115 pixels wide), at the smallest size: "8888"
--- left, "10,000 mk" for a price (the dearest any vanilla store asks: three alien blueprints, 5,000 mk at twice the
--- price in the research and military stores), "88,888 mk" for a row's total and "888 aboard" in the aboard column. The
--- store column gave up most, as a name too long for it is cut with its whole name for the tooltip: "Store", "Armory"
--- and "12 stores" are whole at every size, "Medical Supplies" and "Engineering Supplies" are cut at the smaller ones.
+-- 1280x720 and 1920x1080 and 2560x1440, the list 557, 836 and about 1115 pixels wide, OW14's table), at the smallest
+-- size: "8888" left, "100,000 mk" for a price (the dearest vanilla item is 10,000 mk, before the difficulty's price
+-- multiplier and the stores' modifiers), "888,888 mk" for a row's total (as without the column) and "888 aboard" in
+-- the aboard column. The store column gave up most, as a name too long for it is cut with its whole name for the
+-- tooltip: "Store", "Armory" and "12 stores" are whole at every size, "Medical Supplies" and "Engineering Supplies" are
+-- cut at every size (with the column off, only the second is).
 local PLAIN_SHARES = { avail = 0.07, price = 0.1, note = 0.15, total = 0.1, owned = 0, }
-local OWNED_SHARES = { avail = 0.045, price = 0.086, note = 0.101, total = 0.09, owned = 0.098, }
+local OWNED_SHARES = { avail = 0.045, price = 0.095, note = 0.08, total = 0.102, owned = 0.098, }
+M.BUY_OWNED_SHARES = OWNED_SHARES
 
 -- A label's width in pixels on a GUIButtonSmall (ui.button_px), BUY_BUTTON_PAD each side.
 local function button_px(label)
@@ -1004,12 +1009,15 @@ end
 
 -- The aboard column ---------------------------------------------------------------------------------------------------
 
--- What the cells read, taken once for each owned_version: the window's last count (nil rows: none yet), its rows by
--- identifier, and the desired amounts ({ [lower-case pid] = n }; empty with the numbers off).
+-- What the cells read, taken once for each owned_version: the window's last count (nil rows: none yet, or the count asked
+-- for failed), its rows by identifier, how many items it could not read, and the desired amounts ({ [lower-case pid] =
+-- n }; empty with the numbers off).
 local function owned_cells()
     if owned_data == nil then
-        local rows, rows_by_pid = win.counted()
-        owned_data = { rows = rows, by_pid = rows_by_pid or {}, by_lower = nil, desired = materials.desired_amounts(), }
+        local rows, rows_by_pid, _, skipped = win.counted()
+        if owned_stale then rows, rows_by_pid, skipped = nil, nil, nil end
+        owned_data = { rows = rows, by_pid = rows_by_pid or {}, by_lower = nil, skipped = tonumber(skipped) or 0,
+            desired = materials.desired_amounts(), }
     end
     return owned_data
 end
@@ -1030,7 +1038,9 @@ end
 -- An item type's aboard cell: the text with its label ("12 aboard"), the number alone (shown when the label does not
 -- fit its column), whether the type is short of the player's own number, and its tooltip (nil: none). With the player's
 -- number the text is the Manifest's own ("8/10"), item_prefs.have_text's, and its tooltip says what counts and what
--- does not. No count yet: an empty cell, never a false 0.
+-- does not. A count that could not read some items still shows, its tooltip saying how many, as Suggest's message
+-- does: one broken modded item must not blank the column for good. No count (none yet, or the one asked for failed):
+-- an empty cell, never a false 0.
 local function owned_text(group, texts)
     local data = owned_cells()
     if data.rows == nil then return "", "", false, nil end
@@ -1039,9 +1049,14 @@ local function owned_text(group, texts)
     local empty = row ~= nil and win.manifest.empty_count(row) or 0
     local desired = data.desired[string.lower(group.pid)]
     local value, short, usable = win.item_prefs.have_text(total, empty, desired)
-    if desired == nil then return fill(texts.buy_owned, value), value, false, nil end
+    local note = data.skipped > 0 and fill(texts.buy_suggest_skipped, data.skipped) or nil
+    if desired == nil then
+        local label = fill(texts.buy_owned, value)
+        return label, value, false, note ~= nil and (label .. ". " .. note) or nil
+    end
     local tip = fill_tag(fill(texts.buy_suggest_desired, usable), "keep", desired)
     if empty > 0 then tip = tip .. " " .. fill(texts.desired_empty, empty) end
+    if note ~= nil then tip = tip .. " " .. note end
     return value, value, short, tip
 end
 
@@ -1085,19 +1100,29 @@ local function update_owned(entry, group, texts)
 end
 
 -- owned_version brought up to date: it changes when the window's count was replaced (a pass that finds the same
--- Manifest keeps its rows) or a desired amount or their switch changed.
+-- Manifest keeps its rows), a desired amount or their switch changed, or the count this tab asked for failed: the
+-- Manifest keeps the rows of the count before it, which what called for a new one (a purchase, or goods sold) made out of
+-- date, so the cells are empty until a newer count comes (count_seq moves), as when there is none.
 local function owned_check()
-    local rows = win.counted()
+    local rows, _, seq = win.counted()
+    local request = owned_request
+    if request ~= nil and request.state ~= "counting" then
+        owned_request = nil
+        if request.state == "failed" then owned_failed = seq end
+    end
+    if owned_failed ~= nil and owned_failed ~= seq then owned_failed = nil end
     local amounts = materials.amounts_key()
-    if rows ~= owned_rows or amounts ~= owned_amounts then
-        owned_rows, owned_amounts = rows, amounts
+    local stale = owned_failed ~= nil
+    if rows ~= owned_rows or amounts ~= owned_amounts or stale ~= owned_stale then
+        owned_rows, owned_amounts, owned_stale = rows, amounts, stale
         owned_version = owned_version + 1
         owned_data = nil
     end
 end
 
 -- A row's texts and buttons; nothing is formatted or written when the read, the texts, the cart and the cap are the
--- ones it last showed. One store: the row carries its line (its store, or why it is greyed, and its text greyed).
+-- ones it last showed (the aboard cell has its own check, update_owned). One store: the row carries its line (its store,
+-- or why it is greyed, and its text greyed).
 local function update_buy_head(entry, group, texts)
     update_owned(entry, group, texts)
     local qty, money = 0, 0
@@ -1260,8 +1285,9 @@ local function refresh_buy_group(bv, group, texts)
     end
 end
 
--- One frame of bringing the rows' texts up to date after the cart changed: the item types a click changed first, then
--- every other in the list's order, until the frame's budget has passed. Returns whether it is done.
+-- One frame of bringing the rows' texts up to date after the cart changed, or a new count or desired amount did (the
+-- aboard column): the item types a click changed first, then every other in the list's order, until the frame's budget
+-- has passed. Returns whether it is done.
 local function step_buy_refresh(bv, texts, deadline)
     local r = bv.refresh
     local groups = buy_result ~= nil and buy_result.groups or {}
@@ -1292,9 +1318,9 @@ end
 
 -- Brings the Buy list up to date with the last read, the cart, the search text and the category, as the Sell list
 -- is; and the footer with the cart's count and total and the player's money. A new read, search or category starts a
--- walk over the list; a cart change alone only brings the texts up to date, the item types clicked first. Both are
--- spread over frames by BUY_FRAME_BUDGET. The Suggest button is shown with suggest_on, live; a click waiting goes on
--- here (suggest_step).
+-- walk over the list; a cart change alone, or a new count or desired amount, only brings the texts up to date, the item
+-- types clicked first. Both are spread over frames by BUY_FRAME_BUDGET. The Suggest button is shown with suggest_on,
+-- live; a click waiting goes on here (suggest_step).
 local function buy_render(view, bv, suggest_on, owned_on)
     local texts = get_texts()
     local deadline = win.clock() + M.BUY_FRAME_BUDGET
@@ -1319,15 +1345,17 @@ local function buy_render(view, bv, suggest_on, owned_on)
     if bv.pending ~= nil then suggest_step(view, bv) end
     -- The aboard column's count: asked for once a store read has ended after the panel was shown (the Manifest counts
     -- only while it is shown, and a sale may have changed what is aboard) or after a purchase that put goods aboard.
-    -- Once, whatever becomes of it. Never over a request still counting (a click's, in any window) nor with a click of
-    -- this panel waiting for its count: the request replaces the one before and would end that click quietly. The
+    -- Once, whatever becomes of it (a failed one empties the cells, owned_check). Never over a request still counting (a
+    -- click's, in any window) nor with a click of this panel waiting for its count or its fill (bv.pending): the request
+    -- replaces the one before, which would end that click quietly, or change the count its fill works from. Nor while
+    -- another window lists another place (an add-on's): asking would list the submarine again under that window. The
     -- read comes first, so the list is as quick as without the column.
     if owned_on then
         if left then owned_ask_reads = math.max(owned_ask_reads or 0, reads_done + 1) end
         if owned_ask_reads ~= nil and reads_done >= owned_ask_reads and buy_read == nil and buy_read_at ~= nil
-            and bv.pending == nil and not win.count_busy() then
+            and bv.pending == nil and not win.count_busy() and win.place() == win.PLACE_SUB then
             owned_ask_reads = nil
-            win.request_count(M.id, view)
+            owned_request = win.request_count(M.id, view)
         end
     end
     local narrow = bv.narrow
@@ -1548,7 +1576,7 @@ local function reset_buy()
     buy_where = nil
     buy_box = nil
     narrow_epoch = narrow_epoch + 1
-    owned_ask_reads, owned_data = nil, nil
+    owned_ask_reads, owned_data, owned_request, owned_failed = nil, nil, nil, nil
     owned_version = owned_version + 1
 end
 
@@ -1691,6 +1719,7 @@ function M.on_open()
     -- Set here, not left to buy_render's "left": a window the game hid for a moment (its store or map, the HUD off, a
     -- stun) and shows again is still on this tab, and frame_no stood still meanwhile, so the panel never sees itself leave.
     owned_ask_reads = reads_done + 1
+    owned_request, owned_failed = nil, nil
 end
 
 -- Once a frame while a window is open: hidden while BuyingEnabled is off; greyed with why when no purchase may be made
@@ -1758,11 +1787,13 @@ function M.close_box()
     return false
 end
 
--- The Buy tab's state for tests and the console: { state, result, cart, reading, balance, delivery (buy.delivery's) }.
+-- The Buy tab's state for tests and the console: { state, result, cart, reading, balance, delivery (buy.delivery's),
+-- suggest (the recipes' state), spend (Suggest's share of the money), owned_ask (the reads_done the aboard column's
+-- count waits for; nil: none wanted), reads (reads_done) }.
 function M.get_buy()
     return { state = buy_state, result = buy_result, cart = cart, reading = buy_read ~= nil, balance = balance,
-        delivery = plan, suggest = materials.state(), spend = spend_percent(), owned_version = owned_version,
-        owned_ask = owned_ask_reads, reads = reads_done, }
+        delivery = plan, suggest = materials.state(), spend = spend_percent(), owned_ask = owned_ask_reads,
+        reads = reads_done, }
 end
 
 -- window: the window's module (tablet.lua), loaded and installed. Resets the tab, reaches the purchase's types and
@@ -1771,7 +1802,7 @@ function M.install(window)
     win, ui = window, window.ui
     texts_cache = nil
     frame_on, frame_suggest, frame_owned = false, false, false
-    owned_rows, owned_amounts = nil, nil
+    owned_rows, owned_amounts, owned_stale = nil, nil, false
     reset_buy()
     reads_done, reads_failed = 0, 0
     materials.install(win)

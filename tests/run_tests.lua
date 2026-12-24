@@ -21656,16 +21656,19 @@ local function buy_tests()
         end
         -- The passes the window starts and the counts the Buy tab asks for, from now on (stop() gives the functions back).
         local function ow_watch()
-            local w = { passes = 0, asks = 0, }
+            local w = { passes = 0, asks = 0, waiting = 0, }
             local tablet = Quartermaster.tablet
             local real_pass, real_ask = tablet.manifest.new_pass, tablet.request_count
             tablet.manifest.new_pass = function(...)
                 w.passes = w.passes + 1
                 return real_pass(...)
             end
-            tablet.request_count = function(...)
+            tablet.request_count = function(id, view, ...)
                 w.asks = w.asks + 1
-                return real_ask(...)
+                -- Made over a click of that panel still waiting for its count or its fill (Suggest's): waiting.
+                local bv = view ~= nil and view[id] or nil
+                if bv ~= nil and bv.pending ~= nil then w.waiting = w.waiting + 1 end
+                return real_ask(id, view, ...)
             end
             function w.stop() tablet.manifest.new_pass, tablet.request_count = real_pass, real_ask end
             return w
@@ -21963,12 +21966,23 @@ local function buy_tests()
             bw_confirm(env, view).Buttons[1].OnClicked()
             check("OW7 a count waits to be asked for", bw_get().owned_ask ~= nil)
             local watch = ow_watch()
+            -- Suggest's fill takes a few frames: the read after the purchase ends meanwhile, and the count is due.
+            local buy = Quartermaster.buy_tab.buy
+            local real_fill, fill_calls = buy.suggest_fill_step, 0
+            buy.suggest_fill_step = function(job, deadline)
+                fill_calls = fill_calls + 1
+                if fill_calls <= 3 then return false end
+                return real_fill(job, deadline)
+            end
             view.buy.suggest.OnClicked()
             check("OW7 Suggest waits for its count", view.buy.pending ~= nil)
             bs_wait(env, view)
+            buy.suggest_fill_step = real_fill
             watch.stop()
+            check("OW7 the fill took frames", fill_calls > 3, tostring(fill_calls))
             check("OW7 Suggest filled the cart: its click was not ended", bs_cart() ~= "", bs_cart())
             eq("OW7 Suggest's count, then the column's once Suggest was done", watch.asks, 2)
+            eq("OW7 none over the click's fill", watch.waiting, 0)
             eq("OW7 nothing waiting", tostring(bw_get().owned_ask), "nil")
             -- Another window's request counting (its Suggest's): the window's one request would be replaced and that click
             -- ended. A counting request pauses the Buy reads, so a count cannot fall due meanwhile in play; count_busy is
@@ -22043,6 +22057,10 @@ local function buy_tests()
             eq("OW9 nothing known", show(nil, nil, nil), "0|false|0")
             eq("OW9 more empty than copies", show(3, 9, 2), "0/2|true|0")
             eq("OW9 no request: not busy", Quartermaster.tablet.count_busy(), false)
+            local request = Quartermaster.tablet.request_count("buy", {})
+            eq("OW9 a request counting: busy", Quartermaster.tablet.count_busy(), true)
+            request.state = "done"
+            eq("OW9 a request that ended: not busy", Quartermaster.tablet.count_busy(), false)
         end)
 
         run_test("OW10 the game hides the window for a while with the Buy tab shown (its campaign screens, the HUD off, "
@@ -22078,6 +22096,150 @@ local function buy_tests()
                 eq(label .. ": nothing waiting", tostring(bw_get().owned_ask), "nil")
                 eq(label .. ": nothing logged", #qm_tablet_logs(env), 0)
             end
+        end)
+
+        run_test("OW11 the count asked for after a purchase fails: the cells go empty (the count before it is out of date: "
+            .. "never the old number, never a false 0), the tab asks once, and the next count fills them", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            eq("OW11 before", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40 aboard|30 aboard")
+            local manifest = Quartermaster.tablet.manifest
+            local real_step = manifest.step
+            bw_row_click(view, "steel", "more")
+            bw_settle(env, view)
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            manifest.step = function() error("simulated count failure", 0) end
+            local watch = ow_watch()
+            env.now = env.now + 5
+            for _ = 1, 120 do qm_frame(env) end
+            watch.stop()
+            eq("OW11 the cells are empty", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "|")
+            eq("OW11 asked for once, nothing waiting", watch.asks .. "|" .. tostring(bw_get().owned_ask), "1|nil")
+            manifest.step = real_step
+            -- Shown again (after the Manifest): counted afresh, the cells filled with the new number.
+            view.tab_buttons.manifest.OnClicked()
+            qm_refresh(env)
+            env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
+            bw_open(env, view)
+            eq("OW11 filled again", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41 aboard|30 aboard")
+            check("OW11 the failure logged once at most", #qm_tablet_logs(env) <= 1, tostring(#qm_tablet_logs(env)))
+        end)
+
+        run_test("OW12 a count that left items out keeps its numbers and says how many in each cell's tooltip (as "
+            .. "Suggest's message does); a clean count drops the note", function()
+            local bad
+            local env, _, view = bs_ready(nil, { money = 10000, edit = function(_, W)
+                bad = W.sellable(W.mats.steel, 0)
+                bad.real_owner = bad.GetRootInventoryOwner
+                bad.GetRootInventoryOwner = function() error("simulated item failure") end
+            end, })
+            ow_wide(env, view)
+            Quartermaster.tablet.item_prefs.set_amount("plastic", 50)
+            bw_settle(env, view)
+            local note = "1 items aboard could not be counted."
+            eq("OW12 a plain type: its text and the note", ow_text(view, "steel") .. "|" .. select(2, ow_cell(view, "steel")),
+                "40 aboard|40 aboard. " .. note)
+            eq("OW12 a type with a number: what counts of it and the note", ow_text(view, "plastic") .. "|"
+                .. select(2, ow_cell(view, "plastic")), "30/50|30 aboard, 50 desired. " .. note)
+            check("OW12 an unreadable item logged once at most", #qm_tablet_logs(env) <= 1, tostring(#qm_tablet_logs(env)))
+            -- The item readable again: the next count has no note.
+            bad.GetRootInventoryOwner = bad.real_owner
+            view.tab_buttons.manifest.OnClicked()
+            qm_refresh(env)
+            env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
+            bw_open(env, view)
+            eq("OW12 clean: the numbers", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41 aboard|30/50")
+            eq("OW12 clean: no note", select(2, ow_cell(view, "steel")) .. "|" .. select(2, ow_cell(view, "plastic")),
+                "|30 aboard, 50 desired.")
+        end)
+
+        run_test("OW13 a cell that cannot be worked out is empty and logged once, the rest of its row and every other row "
+            .. "unharmed; an item type under an identifier that differs only in case finds its row", function()
+            local env, _, view = bs_ready(nil, { money = 10000, edit = function(env2, W)
+                -- Steel again under an identifier in capitals, as a store's list may spell it: the row is found by lower case.
+                local up = W.prefab("STEEL", "Steel Bar (store)", QM_CAT.Material)
+                sg_prefab(env2, up, { "smallitem", })
+                W.stock("merchantcity", up, 10, 30)
+            end, })
+            ow_wide(env, view)
+            eq("OW13 found by lower case", ow_text(view, "STEEL") .. "|" .. ow_text(view, "steel"), "40 aboard|40 aboard")
+            local before = bw_row_text(view, "steel")
+            local manifest = Quartermaster.tablet.manifest
+            local real_empty = manifest.empty_count
+            manifest.empty_count = function(row)
+                if row.pid == "steel" then error("simulated cell failure", 0) end
+                return real_empty(row)
+            end
+            local prefs = Quartermaster.tablet.item_prefs
+            prefs.set_amount("plastic", 40) -- what the cells read changed: each is worked out again
+            bw_settle(env, view)
+            eq("OW13 the cell that failed is empty, the others are not", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic")
+                .. "|" .. ow_text(view, "rubber"), "|30/40|10 aboard")
+            eq("OW13 the rest of its row as it was", bw_row_text(view, "steel"), before)
+            prefs.set_amount("rubber", 3)
+            bw_settle(env, view)
+            eq("OW13 logged once", qm_count_logs(env, "Buy.owned"), 1)
+            manifest.empty_count = real_empty
+            prefs.set_amount("rubber", 4)
+            bw_settle(env, view)
+            eq("OW13 the cell back once it can be worked out", ow_text(view, "steel") .. "|" .. ow_text(view, "rubber"),
+                "40 aboard|10/4")
+        end)
+
+        run_test("OW14 the aboard column's shares hold the widest realistic texts at the smallest size of each screen, in the "
+            .. "game's own font (measured offline: Exo2-SemiBold, 12, 14 and 16 px, the list 557, 836 and 1115 pixels wide)",
+            function()
+            local env = new_env({ multiplayer = false, })
+            env.load_mod()
+            local shares = Quartermaster.buy_tab.BUY_OWNED_SHARES
+            local sum = shares.avail + shares.price + shares.note + shares.total + shares.owned
+            check("OW14 the text columns add up to 0.42, as without the aboard column", math.abs(sum - 0.42) < 1e-9, tostring(sum))
+            -- Per screen: the list's width, then the widest of "8888" (left), "100,000 mk" (price), "12 stores" (store), "888,888 mk"
+            -- (a row's total) and "888 aboard" in pixels. Longer store names are cut, their whole name the tooltip.
+            for _, size in ipairs({ { 557, 24, 52, 41, 54, 54, }, { 836, 28, 62, 51, 64, 64, }, { 1115, 36, 76, 59, 79, 76, }, }) do
+                local px = size[1]
+                for i, col in ipairs({ "avail", "price", "note", "total", "owned", }) do
+                    check("OW14 " .. col .. " at " .. px, shares[col] * px >= size[i + 1],
+                        string.format("%.1f px for a text %d px wide", shares[col] * px, size[i + 1]))
+                end
+            end
+        end)
+
+        run_test("OW15 the column's count is not asked for while another window lists another place (the ask would list "
+            .. "the submarine again under it), nor while the stores are being read; asked for once when neither", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            bw_row_click(view, "steel", "more")
+            bw_settle(env, view)
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            local tablet = Quartermaster.tablet
+            local real_place = tablet.place
+            tablet.place = function() return "outpost" end
+            local watch = ow_watch()
+            env.now = env.now + 5
+            for _ = 1, 80 do qm_frame(env) end
+            local g = bw_get()
+            check("OW15 the stores were read after the purchase: the count is due", g.owned_ask ~= nil and g.reads >= g.owned_ask)
+            eq("OW15 none asked for while another place is listed", watch.asks, 0)
+            -- The next read under way (a few entries a frame), the place back: the count waits for the read to end.
+            local buy = Quartermaster.buy_tab.buy
+            local real_entries = buy.ENTRIES_PER_FRAME
+            buy.ENTRIES_PER_FRAME = 1
+            env.now = env.now + buy.READ_INTERVAL + 0.1
+            local n = 0
+            repeat
+                qm_frame(env)
+                n = n + 1
+            until bw_get().reading or n > 50
+            check("OW15 a read is under way", bw_get().reading)
+            tablet.place = real_place
+            qm_frame(env)
+            check("OW15 the read still under way", bw_get().reading)
+            eq("OW15 none asked for over the read", watch.asks, 0)
+            buy.ENTRIES_PER_FRAME = real_entries
+            bw_settle(env, view)
+            watch.stop()
+            eq("OW15 asked for once when neither", watch.asks .. "|" .. ow_text(view, "steel"), "1|41 aboard")
         end)
     end
     -- The review panel's fixes (a function of its own: the main chunk holds at most 200 locals).
