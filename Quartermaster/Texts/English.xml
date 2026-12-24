@@ -144,6 +144,7 @@
   <quartermaster.buysuggestshortcart>Suggested up to [money], what the rest of the cart leaves; some are still short.</quartermaster.buysuggestshortcart>
   <quartermaster.buysuggestinfo>[count] aboard, [keep] recommended.</quartermaster.buysuggestinfo>
   <quartermaster.buysuggestdesired>[count] aboard, [keep] desired.</quartermaster.buysuggestdesired>
+  <quartermaster.buyowned>[count] aboard</quartermaster.buyowned>
   <quartermaster.buynotsold>None to buy here now.</quartermaster.buynotsold>
   <Quartermaster.BuyingEnabled.DisplayName>Buy tab in the window</Quartermaster.BuyingEnabled.DisplayName>
   <Quartermaster.BuyingEnabled.Description>Adds a Buy tab that buys from every store at the docked outpost without opening the store.</Quartermaster.BuyingEnabled.Description>
@@ -165,6 +166,10 @@
   <Quartermaster.BuySuggestSpend.Description>The share of your money the Buy tab's Suggest button may spend.</Quartermaster.BuySuggestSpend.Description>
   <Quartermaster.BuySuggestSpend.Tooltip>Suggest fills the cart with no more than this percent of your money, and never more than what the rest of the cart leaves. The money is shared out one copy at a time to the item furthest below its number; when it runs out first, a message says so. 50 by default.</Quartermaster.BuySuggestSpend.Tooltip>
   <Quartermaster.BuySuggestSpend.DisplayCategory>Quartermaster</Quartermaster.BuySuggestSpend.DisplayCategory>
+  <Quartermaster.BuyOwnedColumn.DisplayName>Aboard column on the Buy tab</Quartermaster.BuyOwnedColumn.DisplayName>
+  <Quartermaster.BuyOwnedColumn.Description>Shows how many of each item you have aboard on every row of the Buy tab, so you can see what you are low on.</Quartermaster.BuyOwnedColumn.Description>
+  <Quartermaster.BuyOwnedColumn.Tooltip>When on, each row of the Buy tab shows how many of that item are aboard, as the Manifest counts them (the sub, docked ships of your crew and the crew, crates included), for example "12 aboard". An item with a desired amount of your own shows what counts toward it, as the Manifest does ("8/10", orange while short; empty copies are not counted). The count is the Manifest's last one: it is made again after a purchase that put goods aboard, and each time the Buy tab is shown. Goods bought for the next round are not counted until they arrive. When off, the column is gone and the other columns take its width back.</Quartermaster.BuyOwnedColumn.Tooltip>
+  <Quartermaster.BuyOwnedColumn.DisplayCategory>Quartermaster</Quartermaster.BuyOwnedColumn.DisplayCategory>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>
   <Quartermaster.HotkeyEnabled.Tooltip>When on, the hotkey below opens and closes the Quartermaster window during a round, for whichever crew member you control, without holding the tablet. With "Hotkey needs a tablet aboard" on, a Quartermaster Tablet must be aboard. A held tablet works either way.</Quartermaster.HotkeyEnabled.Tooltip>

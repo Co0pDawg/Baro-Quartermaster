@@ -389,6 +389,19 @@ function M.version()
     return version
 end
 
+-- How an item type's copies aboard show next to its desired amount: the one rule the Manifest's total column and the
+-- Buy tab's aboard column share, so they never disagree. total: the copies of the type aboard (the Manifest row's total,
+-- empty ones included), empty: how many of those are empty (they do not count toward a number), desired: the player's
+-- number for the type, or nil when there is none (or the numbers are off). Returns the text ("12", the plain total, or
+-- "8/10": the copies that count of the desired amount), whether the type is short (fewer count than desired) and the
+-- copies that count (total less the empty ones, never below 0).
+function M.have_text(total, empty, desired)
+    total, empty = total or 0, empty or 0
+    local usable = math.max(0, total - empty)
+    if desired == nil then return tostring(total), false, usable end
+    return tostring(usable) .. "/" .. tostring(desired), usable < desired, usable
+end
+
 -- Forgets the described prefabs, so names follow a language change (tablet.lua, for each window it builds).
 function M.forget_prefabs()
     prefab_cache = {}

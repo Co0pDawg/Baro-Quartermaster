@@ -1506,6 +1506,7 @@ local function new_env(opts)
         BuyDelivery = { _kind = "listString", Value = "Cargo", _options = { Cargo = true, Departure = true, Me = true, }, },
         BuySuggest = { _kind = "bool", Value = true, },
         BuySuggestSpend = { _kind = "rangeInt", Value = 50, },
+        BuyOwnedColumn = { _kind = "bool", Value = true, },
         OrganizeEnabled = { _kind = "bool", Value = true, },
         OrganizeKeepStacks = { _kind = "rangeInt", Value = 1, },
         OrganizePackSmall = { _kind = "bool", Value = true, },
@@ -6000,7 +6001,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     -- (Enum.TryParse<Keys>, ignoring case): "F5" is Keys.F5.
     eq("QM20 the switches: selling on; store lines on; the hotkey on, key F5, needs a tablet; the Item Finder tab and Locate "
         .. "on; the Sell tab on, quick selling and the merchant rule off; the Buy tab off, its merchant rule off, to the cargo "
-        .. "room, its Suggest on, spending up to 50%; then Organize's: on, 1 stack, by name",
+        .. "room, its Suggest on, spending up to 50%, its aboard column on; then Organize's: on, 1 stack, by name",
         table.concat(declared, ","),
         "SellingEnabled:bool=true,StoreQualityLines:bool=true,HotkeyEnabled:bool=true,Hotkey:control=F5,"
         .. "HotkeyNeedsTablet:bool=true,FinderTab:bool=true,LocateButton:bool=true,ManifestPins:bool=true,"
@@ -6008,7 +6009,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         .. "SellFromWindow:bool=true,QuickSell:bool=false,"
         .. "SellNeedsMerchant:bool=false,SellSuggest:bool=true,SellSuggestKeep:listString=Normal,"
         .. "BuyingEnabled:bool=false,BuyNeedsMerchant:bool=false,BuyDelivery:listString=Cargo,"
-        .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,"
+        .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,BuyOwnedColumn:bool=true,"
         .. "OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
         .. "OrganizeSort:listString=Name,OrganizePackSmall:bool=true,OrganizeOnClose:bool=false,"
         .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=,ManifestPinned:string=,DesiredAmounts:string=")
@@ -6054,7 +6055,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         "FinderTab", "LocateButton", "ManifestPins", "DesiredAmountsEnabled", "SellFromWindow", "QuickSell",
         "SellNeedsMerchant", "SellSuggest",
         "SellSuggestKeep",
-        "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery", "BuySuggest", "BuySuggestSpend",
+        "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery", "BuySuggest", "BuySuggestSpend", "BuyOwnedColumn",
         "OrganizeEnabled",
         "OrganizeKeepStacks", "OrganizeSort",
         "OrganizePackSmall", "OrganizeOnClose", "OrganizeFreeSlots", "OrganizeSortByCabinet", "ManifestPinned",
@@ -19214,7 +19215,8 @@ local function buy_tests()
 
     local function bw_get() return Quartermaster.buy_tab.get_buy() end
 
-    -- Frames until the Buy read in progress has ended and the Buy list is drawn (or the tab is not shown).
+    -- Frames until the Buy read in progress has ended and the Buy list is drawn (or the tab is not shown), and no count
+    -- the aboard column asked for is still counting (the tab reads nothing while one is, as while Suggest's is).
     local function bw_settle(env, view)
         local n = 0
         repeat
@@ -19222,7 +19224,8 @@ local function buy_tests()
             n = n + 1
             assert(n < 2000, "the Buy read never ended")
             local b = bw_get()
-        until not b.reading and (view == nil or view.tab ~= "buy" or (b.result ~= nil and not view.buy.dirty))
+        until not b.reading and not Quartermaster.tablet.count_busy()
+            and (view == nil or view.tab ~= "buy" or (b.result ~= nil and not view.buy.dirty))
         return n
     end
 
@@ -20159,7 +20162,7 @@ local function buy_tests()
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 57)
+        eq("BY13 every text read", n, 58)
     end)
 
     run_test("BY14 timing: 4 stores selling 400 item types each (vanilla merchants list up to about 370): the read spread "
@@ -21636,6 +21639,411 @@ local function buy_tests()
             eq("BS10e the cart", bs_cart(), "steel/merchantresearch=3")
             eq("BS10e said", bw_last_message(env), "Suggested up to 100 mk (50% of your money); some are still short.")
         end)
+
+        -- The aboard column (OW): each Buy row shows how many of its type are aboard (BuyOwnedColumn), from the
+        -- window's count, as the Manifest's total column shows them.
+        -- A row's aboard cell: what it shows and its tooltip ("" for none); nil without the column.
+        local function ow_cell(view, pid)
+            local head = bw_head(view, pid)
+            local block = head ~= nil and head.FindChild("qm_buy_owned", false) or nil
+            if block == nil then return nil end
+            return block.Text.SanitizedValue, block.ToolTip ~= nil and block.ToolTip.SanitizedValue or ""
+        end
+        local function ow_text(view, pid) return (ow_cell(view, pid)) end
+        local function ow_orange(view, pid)
+            local color = bw_head(view, pid).FindChild("qm_buy_owned", false).TextColor
+            return color ~= nil and color.R == 243
+        end
+        -- The passes the window starts and the counts the Buy tab asks for, from now on (stop() gives the functions back).
+        local function ow_watch()
+            local w = { passes = 0, asks = 0, }
+            local tablet = Quartermaster.tablet
+            local real_pass, real_ask = tablet.manifest.new_pass, tablet.request_count
+            tablet.manifest.new_pass = function(...)
+                w.passes = w.passes + 1
+                return real_pass(...)
+            end
+            tablet.request_count = function(...)
+                w.asks = w.asks + 1
+                return real_ask(...)
+            end
+            function w.stop() tablet.manifest.new_pass, tablet.request_count = real_pass, real_ask end
+            return w
+        end
+        -- The Buy list as wide as a 1920x1080 screen's (836 pixels): the stub's own list is narrower than a label needs, so
+        -- a cell would show its number alone (OW4 tries the widths and the fallback).
+        local function ow_wide(env, view)
+            view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 836, Height = 400, }
+            bw_settle(env, view)
+        end
+        -- A world with the types the player's numbers are tried on (the steel, plastic, rubber, flash powder and the
+        -- stores' caps and masks come with bs_setup): iron 28 aboard, fuel rods 7 full, 1 half and 5 empty, ammo boxes 9.
+        local function ow_world(env, world)
+            world.P.iron = world.prefab("iron", "Iron", QM_CAT.Material)
+            sg_prefab(env, world.P.iron, { "smallitem", })
+            for _ = 1, 28 do world.sellable(world.P.iron, 0) end
+            world.stock("merchantcity", world.P.iron, 60, 10)
+            world.P.fuelrod = world.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+            sg_prefab(env, world.P.fuelrod, { "smallitem", })
+            for _ = 1, 7 do world.sellable(world.P.fuelrod, 0) end
+            world.sellable(world.P.fuelrod, 0).ConditionPercentage = 50
+            for _ = 1, 5 do world.sellable(world.P.fuelrod, 0).ConditionPercentage = 0 end
+            world.stock("merchantcity", world.P.fuelrod, 20, 25)
+            world.P.ammobox = world.prefab("coilgunammobox", "Coilgun Ammo Box", QM_CAT.Weapon)
+            sg_prefab(env, world.P.ammobox, { "ammobox", })
+            for _ = 1, 9 do world.sellable(world.P.ammobox, 0) end
+            world.stock("merchantcity", world.P.ammobox, 10, 40)
+        end
+
+        run_test("OW1 the aboard column: after each row's name, how many of its type are aboard as the Manifest counts them "
+            .. "(its total column), labelled; 0 when none are; a store's line has an empty place under it", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            local want = { steel = "40 aboard", plastic = "30 aboard", rubber = "10 aboard", flashpowder = "2 aboard",
+                captainscap1 = "0 aboard", clownmask = "0 aboard", }
+            for pid, text in pairs(want) do
+                local shown, tip = ow_cell(view, pid)
+                eq("OW1 " .. pid, shown .. "|" .. tip, text .. "|")
+            end
+            local function at(row, ud)
+                for i, c in ipairs(row._children) do
+                    if c.UserData == ud then return i end
+                end
+            end
+            local head, line = bw_head(view, "steel"), bw_line(view, "steel", "merchantcity")
+            check("OW1 after the name, before the left column", at(head, "qm_buy_name") + 1 == at(head, "qm_buy_owned")
+                and at(head, "qm_buy_owned") + 1 == at(head, "qm_buy_avail"))
+            check("OW1 a line: an empty place there, its columns where the row's are",
+                line._children[at(head, "qm_buy_owned")].UserData == nil and at(line, "qm_buy_avail") == at(head, "qm_buy_avail"))
+            eq("OW1 right-aligned like the numbers", head.FindChild("qm_buy_owned", false).TextAlignment, "CenterRight")
+            -- The Manifest's total column says the same numbers.
+            view.tab_buttons.manifest.OnClicked()
+            qm_refresh(env)
+            for _, pid in ipairs({ "steel", "plastic", "rubber", "flashpowder", }) do
+                eq("OW1 the Manifest's total for " .. pid, qm_row_text(view, pid, "qm_total"), want[pid]:match("^%d+"))
+            end
+            eq("OW1 nothing logged", #qm_tablet_logs(env), 0)
+        end)
+
+        run_test("OW2 the player's own number: the Manifest's own text and orange (what counts of what is desired, empty "
+            .. "copies not counted), the same on both tabs for short, met, 0, none aboard and a plain type, and plain again "
+            .. "with the numbers switched off", function()
+            local env, _, view = bs_ready(nil, { money = 100000, edit = ow_world, })
+            ow_wide(env, view)
+            local prefs = Quartermaster.tablet.item_prefs
+            prefs.set_amount("iron", 63) -- 28 aboard: short
+            prefs.set_amount("fuelrod", 10) -- 13 aboard, 5 of them empty: 8 count, short
+            prefs.set_amount("coilgunammobox", 4) -- 9 aboard: met
+            prefs.set_amount("steel", 0) -- 40 aboard, none wanted: not short
+            prefs.set_amount("clownmask", 5) -- none aboard: short
+            bw_settle(env, view)
+            local want = { iron = "28/63", fuelrod = "8/10", coilgunammobox = "9/4", steel = "40/0", clownmask = "0/5",
+                plastic = "30 aboard", captainscap1 = "0 aboard", }
+            local short = { iron = true, fuelrod = true, clownmask = true, }
+            for pid, text in pairs(want) do
+                eq("OW2 Buy " .. pid, ow_text(view, pid), text)
+                eq("OW2 Buy " .. pid .. " orange", ow_orange(view, pid), short[pid] == true)
+            end
+            eq("OW2 the empty copies said", select(2, ow_cell(view, "fuelrod")), "8 aboard, 10 desired. 5 empty not counted.")
+            eq("OW2 none empty", select(2, ow_cell(view, "iron")), "28 aboard, 63 desired.")
+            eq("OW2 a plain type: no tooltip", select(2, ow_cell(view, "plastic")), "")
+            view.tab_buttons.manifest.OnClicked()
+            qm_refresh(env)
+            for pid, text in pairs(want) do
+                if pid ~= "captainscap1" then
+                    eq("OW2 Manifest " .. pid, qm_row_text(view, pid, "qm_total"), text:match("^%d+/%d+$") or text:match("^%d+"))
+                    local total = qm_find(view.list.Content, "qm_row:" .. pid).FindChild("qm_total", true)
+                    eq("OW2 Manifest " .. pid .. " orange", total.TextColor ~= nil and total.TextColor.R == 243, short[pid] == true)
+                end
+            end
+            -- The numbers switched off: plain totals on both tabs, the empty copies counted as the Manifest counts them.
+            env.settings.DesiredAmountsEnabled.Value = false
+            qm_refresh(env)
+            eq("OW2 off: Manifest", qm_row_text(view, "fuelrod", "qm_total") .. "|" .. qm_row_text(view, "iron", "qm_total"),
+                "13|28")
+            env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
+            bw_open(env, view)
+            for pid, text in pairs({ iron = "28 aboard", fuelrod = "13 aboard", coilgunammobox = "9 aboard", steel = "40 aboard",
+                clownmask = "0 aboard", }) do
+                eq("OW2 off: Buy " .. pid, ow_text(view, pid) .. "|" .. tostring(ow_orange(view, pid)), text .. "|false")
+            end
+            eq("OW2 nothing logged", #qm_tablet_logs(env), 0)
+        end)
+
+        run_test("OW3 BuyOwnedColumn read live: off, no aboard column and the other columns as before it, the name column "
+            .. "as wide either way; on again, the rows built with it", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            local function share(ud) return bw_head(view, "steel").FindChild(ud, false).RectTransform.RelativeSize.X end
+            local with = { name = share("qm_buy_name"), owned = share("qm_buy_owned"), avail = share("qm_buy_avail"),
+                price = share("qm_buy_price"), store = share("qm_buy_store"), total = share("qm_buy_row_total"), }
+            eq("OW3 on: the cell", ow_text(view, "steel"), "40 aboard")
+            local sum = with.owned + with.avail + with.price + with.store + with.total
+            check("OW3 on: the text columns add up to 0.42 as before", math.abs(sum - 0.42) < 1e-9, tostring(sum))
+            env.settings.BuyOwnedColumn.Value = false
+            bw_settle(env, view)
+            eq("OW3 off: no aboard column", bw_head(view, "steel").FindChild("qm_buy_owned", false), nil)
+            eq("OW3 off: a line as long as its row, no empty place", #bw_line(view, "steel", "merchantcity")._children,
+                #bw_head(view, "steel")._children)
+            check("OW3 off: the name as wide as on", math.abs(share("qm_buy_name") - with.name) < 1e-9,
+                share("qm_buy_name") .. " / " .. with.name)
+            check("OW3 off: the others as before the column (0.07, 0.1, 0.15, 0.1)",
+                math.abs(share("qm_buy_avail") - 0.07) + math.abs(share("qm_buy_price") - 0.1)
+                + math.abs(share("qm_buy_store") - 0.15) + math.abs(share("qm_buy_row_total") - 0.1) < 1e-9)
+            local watch = ow_watch()
+            env.now = env.now + 5
+            for _ = 1, 60 do qm_frame(env) end
+            eq("OW3 off: no count asked for", watch.asks, 0)
+            env.settings.BuyOwnedColumn.Value = true
+            env.now = env.now + 5
+            bw_settle(env, view)
+            watch.stop()
+            eq("OW3 on again: the cell", ow_text(view, "steel"), "40 aboard")
+            check("OW3 on again: the name as wide", math.abs(share("qm_buy_name") - with.name) < 1e-9)
+            eq("OW3 on again: a count asked for once", watch.asks, 1)
+            eq("OW3 nothing logged", #qm_tablet_logs(env), 0)
+        end)
+
+        run_test("OW4 the column fits the row of a 1920x1080 screen (836 pixels), a 1280x720 one (557, the font 12 for 14) "
+            .. "and a narrower one (400): not squeezed, the name column as wide as without it, a line's columns under the "
+            .. "row's, the label (\"40 aboard\") shown when it fits and the number alone, the whole text its tooltip, when "
+            .. "it does not", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local tab = Quartermaster.buy_tab
+            local real_measure = GUI.Style.Font.MeasureString
+            local function spans(row, px)
+                local total = 0
+                for _, c in ipairs(row._children) do total = total + c.RectTransform.RelativeSize.X end
+                local out, x = {}, 0
+                for i, c in ipairs(row._children) do
+                    local w = c.RectTransform.RelativeSize.X / math.max(total, 1) * px
+                    out[i] = { x = x, w = w, comp = c, }
+                    x = x + w
+                end
+                return out, total
+            end
+            local function width_of(row, ud, px)
+                for _, sp in ipairs((spans(row, px))) do
+                    if sp.comp.UserData == ud then return sp.w end
+                end
+            end
+            local shown_at = {}
+            for _, size in ipairs({ { 836, 1, }, { 557, 12 / 14, }, { 400, 12 / 14, }, }) do
+                local px, scale = size[1], size[2]
+                local at_px = " at " .. px .. ": "
+                GUI.Style.Font.MeasureString = function(loc)
+                    local str = type(loc) == "table" and loc.Value or tostring(loc or "")
+                    local caps = select(2, str:gsub("%u", ""))
+                    return { X = (caps * 11 + (#str - caps) * 7) * scale, Y = 16, }
+                end
+                view.buy.list.Content.Rect = { X = 0, Y = 0, Width = px, Height = 400, }
+                view.search.Text = "x"
+                bw_settle(env, view)
+                view.search.Text = ""
+                bw_settle(env, view)
+                local head, line = bw_head(view, "steel"), bw_line(view, "steel", "merchantcity")
+                for _, case in ipairs({ { "row", head, }, { "line", line, }, }) do
+                    local _, total = spans(case[2], px)
+                    check("OW4 " .. case[1] .. at_px .. "fits the row, not squeezed", total <= 1 + 1e-9, tostring(total))
+                end
+                check("OW4" .. at_px .. "the name column keeps its share (at least " .. tab.BUY_NAME_MIN .. ")",
+                    width_of(head, "qm_buy_name", px) + 1e-6 >= tab.BUY_NAME_MIN * px)
+                local owned_w = width_of(head, "qm_buy_owned", px)
+                local owned_i = nil
+                for i, c in ipairs(head._children) do
+                    if c.UserData == "qm_buy_owned" then owned_i = i end
+                end
+                local sp_head, sp_line = spans(head, px), spans(line, px)
+                eq("OW4" .. at_px .. "the line's place under it", string.format("%.3f+%.3f", sp_line[owned_i].x, sp_line[owned_i].w),
+                    string.format("%.3f+%.3f", sp_head[owned_i].x, sp_head[owned_i].w))
+                local shown, tip = ow_cell(view, "steel")
+                shown_at[px] = shown .. "|" .. tip
+                local need = GUI.Style.Font.MeasureString(RawLString("40 aboard")).X * 0.85
+                eq("OW4" .. at_px .. "the label when it fits, else the number", shown, need <= owned_w - 1e-6 and "40 aboard" or "40")
+                eq("OW4" .. at_px .. "the tooltip", tip, need <= owned_w - 1e-6 and "" or "40 aboard")
+            end
+            GUI.Style.Font.MeasureString = real_measure
+            eq("OW4 the label at 836 and 557, the number alone at 400", shown_at[836] .. ";" .. shown_at[557] .. ";" .. shown_at[400],
+                "40 aboard|;40 aboard|;40|40 aboard")
+        end)
+
+        run_test("OW5 a purchase that puts goods aboard at once counts again once the stores were read after it, and the "
+            .. "cell shows the new number (Cargo, Me); goods for the next round change nothing; in multiplayer one read more is "
+            .. "waited for", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            local watch = ow_watch()
+            eq("OW5 before", ow_text(view, "steel"), "40 aboard")
+            -- One steel bar bought at the first Buy click (the delivery setting is read live, a status interval later).
+            local function buy_one(mode)
+                if mode ~= nil then
+                    env.settings.BuyDelivery.Value = mode
+                    bw_after_status(env)
+                    bw_settle(env, view)
+                end
+                bw_row_click(view, "steel", "more")
+                bw_settle(env, view)
+                bw_confirm(env, view).Buttons[1].OnClicked()
+            end
+            buy_one()
+            eq("OW5 Cargo: a count is waited for, the cell as it was", ow_text(view, "steel") .. "|" .. tostring(bw_get().owned_ask),
+                "40 aboard|" .. (bw_get().reads + 1))
+            env.now = env.now + 5
+            bw_settle(env, view)
+            eq("OW5 Cargo: the cell", ow_text(view, "steel"), "41 aboard")
+            eq("OW5 Cargo: one count", watch.asks .. "|" .. watch.passes .. "|" .. tostring(bw_get().owned_ask), "1|1|nil")
+            -- Handed to the player: the stub makes no item for it, so the one the game would have put in a hand is added here.
+            buy_one("Me")
+            W.sellable(W.mats.steel, 0)
+            env.now = env.now + 5
+            bw_settle(env, view)
+            eq("OW5 Me: one count more, the cell", watch.asks .. "|" .. watch.passes .. "|" .. ow_text(view, "steel"),
+                "2|2|42 aboard")
+            buy_one("Departure")
+            env.now = env.now + 5
+            bw_settle(env, view)
+            eq("OW5 Departure: none, the cell as it was", watch.asks .. "|" .. watch.passes .. "|" .. ow_text(view, "steel")
+                .. "|" .. tostring(bw_get().owned_ask), "2|2|42 aboard|nil")
+            watch.stop()
+            eq("OW5 three purchases", #W.purchases, 3)
+            -- Multiplayer: Cargo comes with the next round (no count), Me at once (the count waits for a second read).
+            for _, case in ipairs({ { "Cargo", nil, }, { "Me", 2, }, }) do
+                local mode, extra = case[1], case[2]
+                local env2, _, view2 = bw_ready({ multiplayer = true, }, nil, function(env3)
+                    env3.settings.BuyDelivery.Value = mode
+                    env3.immediate_allowed = true
+                end)
+                bw_line_click(view2, "captainscap1", "merchantcity", "more")
+                bw_settle(env2, view2)
+                bw_confirm(env2, view2).Buttons[1].OnClicked()
+                local b = bw_get()
+                eq("OW5 multiplayer " .. mode, tostring(b.owned_ask), extra ~= nil and tostring(b.reads + extra) or "nil")
+            end
+            eq("OW5 nothing logged", #qm_tablet_logs(env), 0)
+        end)
+
+        run_test("OW6 the Buy tab shown again counts afresh once its first read has ended: goods sold on the Sell tab "
+            .. "meanwhile are gone from the cell; one count", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            eq("OW6 before", ow_text(view, "plastic"), "30 aboard")
+            view.tab_buttons.sell.OnClicked()
+            for _ = 1, 5 do qm_frame(env) end
+            local gone = 0
+            for _, it in ipairs(W.sub_items) do
+                if it.Prefab == W.mats.plastic and it.Removed ~= true and gone < 3 then
+                    it.Removed = true
+                    gone = gone + 1
+                end
+            end
+            local watch = ow_watch()
+            env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
+            bw_open(env, view)
+            watch.stop()
+            eq("OW6 after", ow_text(view, "plastic"), "27 aboard")
+            eq("OW6 one count", watch.asks .. "|" .. watch.passes, "1|1")
+            -- Shown again with nothing changed: one more count, the cell the same.
+            view.tab_buttons.sell.OnClicked()
+            for _ = 1, 5 do qm_frame(env) end
+            watch = ow_watch()
+            env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
+            bw_open(env, view)
+            watch.stop()
+            eq("OW6 again", ow_text(view, "plastic") .. "|" .. watch.asks, "27 aboard|1")
+            eq("OW6 nothing logged", #qm_tablet_logs(env), 0)
+        end)
+
+        run_test("OW7 a count the column asks for never replaces one waiting: not while a click of this panel waits for its "
+            .. "count (Suggest), not while another request is counting", function()
+            -- This window: a purchase leaves a count to ask for; Suggest is clicked before the read after it ends.
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            bw_row_click(view, "steel", "more")
+            bw_settle(env, view)
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            check("OW7 a count waits to be asked for", bw_get().owned_ask ~= nil)
+            local watch = ow_watch()
+            view.buy.suggest.OnClicked()
+            check("OW7 Suggest waits for its count", view.buy.pending ~= nil)
+            bs_wait(env, view)
+            watch.stop()
+            check("OW7 Suggest filled the cart: its click was not ended", bs_cart() ~= "", bs_cart())
+            eq("OW7 Suggest's count, then the column's once Suggest was done", watch.asks, 2)
+            eq("OW7 nothing waiting", tostring(bw_get().owned_ask), "nil")
+            -- Another window's request counting (its Suggest's): the window's one request would be replaced and that click
+            -- ended. A counting request pauses the Buy reads, so a count cannot fall due meanwhile in play; count_busy is
+            -- made to say so here, after the read that came after the purchase.
+            local env2, _, view2 = bs_ready(nil, { money = 10000, })
+            ow_wide(env2, view2)
+            bw_row_click(view2, "steel", "more")
+            bw_settle(env2, view2)
+            bw_confirm(env2, view2).Buttons[1].OnClicked()
+            local tablet = Quartermaster.tablet
+            local real_busy = tablet.count_busy
+            tablet.count_busy = function() return true end
+            local watch2 = ow_watch()
+            env2.now = env2.now + 5
+            for _ = 1, 80 do qm_frame(env2) end
+            local g = bw_get()
+            check("OW7 the stores were read after the purchase: the count is due", g.owned_ask ~= nil and g.reads >= g.owned_ask)
+            eq("OW7 none asked for while another counts", watch2.asks, 0)
+            tablet.count_busy = real_busy
+            bw_settle(env2, view2)
+            watch2.stop()
+            eq("OW7 asked for once, when none counted", watch2.asks, 1)
+            eq("OW7 the cell", ow_text(view2, "steel"), "41 aboard")
+            eq("OW7 nothing logged", #qm_tablet_logs(env) + #qm_tablet_logs(env2), 0)
+        end)
+
+        run_test("OW8 no count (the window's count fails): the cells stay empty, never a false 0, and the tab asks once, "
+            .. "not over and over; the count back, the cells filled", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            local manifest = Quartermaster.tablet.manifest
+            local real_step = manifest.step
+            manifest.step = function() error("simulated count failure", 0) end
+            W.put_away(W.captain)
+            qm_frame(env)
+            W.hold(W.captain, W.tablet)
+            qm_frame(env)
+            local watch = ow_watch()
+            view.tab_buttons.buy.OnClicked()
+            env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
+            for _ = 1, 120 do qm_frame(env) end
+            eq("OW8 the cells are empty", ow_text(view, "steel") .. "|" .. ow_text(view, "captainscap1") .. "|"
+                .. tostring(bw_head(view, "steel").FindChild("qm_buy_owned", false).CanBeFocused), "||false")
+            eq("OW8 asked once", watch.asks, 1)
+            manifest.step = real_step
+            watch.stop()
+            -- The window counts again (back on the Manifest and on Buy): the cells fill.
+            view.tab_buttons.manifest.OnClicked()
+            qm_refresh(env)
+            env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
+            bw_open(env, view)
+            eq("OW8 filled", ow_text(view, "steel"), "40 aboard")
+            check("OW8 the failures logged once at most", #qm_tablet_logs(env) <= 1, tostring(#qm_tablet_logs(env)))
+        end)
+
+        run_test("OW9 item_prefs.have_text is the Manifest's rule (the plain total, or what counts of the number, short "
+            .. "when fewer count) and window.count_busy tells a count still counting", function()
+            local env = new_env({ multiplayer = false, })
+            env.load_mod()
+            local have = Quartermaster.tablet.item_prefs.have_text
+            local function show(...)
+                local text, short, usable = have(...)
+                return text .. "|" .. tostring(short) .. "|" .. usable
+            end
+            eq("OW9 no number", show(12, 0, nil), "12|false|12")
+            eq("OW9 no number, some empty: the total counts them", show(12, 5, nil), "12|false|7")
+            eq("OW9 short", show(12, 5, 10), "7/10|true|7")
+            eq("OW9 met", show(12, 2, 10), "10/10|false|10")
+            eq("OW9 more than wanted", show(12, 0, 4), "12/4|false|12")
+            eq("OW9 none aboard", show(0, 0, 5), "0/5|true|0")
+            eq("OW9 0 wanted", show(0, 0, 0), "0/0|false|0")
+            eq("OW9 nothing known", show(nil, nil, nil), "0|false|0")
+            eq("OW9 more empty than copies", show(3, 9, 2), "0/2|true|0")
+            eq("OW9 no request: not busy", Quartermaster.tablet.count_busy(), false)
+        end)
     end
     -- The review panel's fixes (a function of its own: the main chunk holds at most 200 locals).
     local function buy_fix_tests()
@@ -21822,12 +22230,15 @@ local function buy_tests()
             buy_tab.buy.ENTRIES_PER_FRAME = 1
             local frame, log = 0, {}
             local real_sell_read, real_buy_read = sell_tab.read, buy_tab.read
+            -- Each call, with whether a read of the tab was in progress when it came (a call with shown false while one
+            -- was drops it; the Buy tab is also told it is not the reader while the aboard column's count runs, with
+            -- none in progress, as the window does for Suggest's).
             sell_tab.read = function(now, shown)
-                log[#log + 1] = { frame = frame, id = "sell", shown = shown, }
+                log[#log + 1] = { frame = frame, id = "sell", shown = shown, reading = sell_tab.get_sell().reading, }
                 return real_sell_read(now, shown)
             end
             buy_tab.read = function(now, shown)
-                log[#log + 1] = { frame = frame, id = "buy", shown = shown, }
+                log[#log + 1] = { frame = frame, id = "buy", shown = shown, reading = bw_get().reading, }
                 return real_buy_read(now, shown)
             end
             local sell_before, buy_before = sell_tab.get_sell().result, bw_get().result
@@ -21845,7 +22256,7 @@ local function buy_tests()
                 if c.shown then
                     per_frame[c.frame] = (per_frame[c.frame] or 0) + 1
                     reads[c.id] = reads[c.id] + 1
-                else
+                elseif c.reading then
                     drops = drops + 1
                 end
             end
