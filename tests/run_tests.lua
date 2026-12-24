@@ -22199,14 +22199,15 @@ local function buy_tests()
             -- text cut to its column (a store's name, the aboard label) needs its width and the text block's 10 pixels of
             -- padding each side (ui.fit_of); the row's total has the None button, BUY_GAP (6) away, to its left, and its
             -- right padding of 10 is not given back: its text needs the width less 4. Per screen: the list's width, then
-            -- the widest text each column holds, in pixels: "888" left ("8888" at the larger sizes); the price ("10,000
-            -- mk", at the larger sizes "100,000 mk"); the store ("5 stores", then "12 stores"); the row's total ("88,888
-            -- mk", then "888,888 mk"); the aboard cell ("9999/9999", the widest desired text, at 1280x720, where the label
-            -- never fits; "888 aboard", then "8888 aboard").
+            -- the widest text each column holds, in pixels, with the font's widest digit there (0 at 1280x720, 4 at
+            -- 1920x1080, 0, 4 or 8 at 2560x1440): three digits left, "000" ("444", then "8888" at 2560x1440); the price
+            -- ("10,000 mk", at the larger sizes "100,000 mk"); the store ("5 stores", then "12 stores"); the row's total
+            -- ("88,888 mk", then "444,444 mk", "888,888 mk"); the aboard cell ("0000/0000", the widest desired text, the
+            -- whole cell, at 1280x720, where the label never fits; "444 aboard", then "8888 aboard").
             local PAD, NONE_GAP = 20, 4
             for _, size in ipairs({
                 { 557, 18, 46, 36 + PAD, 48 + NONE_GAP, 53, },
-                { 836, 28, 62, 51 + PAD, 64 + NONE_GAP, 64 + PAD, },
+                { 836, 24, 62, 51 + PAD, 70 + NONE_GAP, 67 + PAD, },
                 { 1115, 36, 76, 59 + PAD, 79 + NONE_GAP, 85 + PAD, },
             }) do
                 local px = size[1]
@@ -22285,6 +22286,97 @@ local function buy_tests()
             for _ = 1, 120 do qm_frame(env) end
             eq("OW16 the next count is made", again.state, "done")
             eq("OW16 and fills the cells", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41 aboard|30 aboard")
+            watch.stop()
+        end)
+
+        run_test("OW17 the number alone has the whole cell, not the cell less the text block's padding: with the game's "
+            .. "10 pixels each side a desired text of 7 characters is whole in a 1280x720 list", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local text_block = GUI.TextBlock
+            GUI.TextBlock = function(...)
+                local tb = text_block(...)
+                tb.Padding = { X = 10, Y = 0, Z = 10, W = 0, }
+                return tb
+            end
+            -- Rows built again at 557 pixels (the list of a 1280x720 screen), with the padded blocks.
+            view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 557, Height = 400, }
+            view.search.Text = "x"
+            bw_settle(env, view)
+            view.search.Text = ""
+            bw_settle(env, view)
+            local head = bw_head(view, "steel")
+            local cell = head.FindChild("qm_buy_owned", false)
+            local room = cell.Rect.Width
+            -- The stub's characters are 8 pixels at the scale 0.85: 6.8 pixels each.
+            check("OW17 the cell holds 7 characters, but not once its padding is taken off (" .. room .. " pixels)",
+                room >= 7 * 6.8 and room - 20 < 7 * 6.8, tostring(room))
+            Quartermaster.tablet.item_prefs.set_amount("steel", 9999)
+            bw_settle(env, view)
+            eq("OW17 the whole text", ow_text(view, "steel"), "40/9999")
+            Quartermaster.tablet.item_prefs.set_amount("steel", nil)
+            bw_settle(env, view)
+            eq("OW17 the plain total: the label does not fit, the number does", ow_text(view, "steel"), "40")
+            GUI.TextBlock = text_block
+        end)
+
+        run_test("OW18 the window hidden for a moment and shown again (on_open) right after a multiplayer purchase that "
+            .. "puts goods aboard at once does not bring the count forward: it still waits for the second read", function()
+            local env, _, view = bw_ready({ multiplayer = true, }, nil, function(env3)
+                env3.settings.BuyDelivery.Value = "Me"
+                env3.immediate_allowed = true
+            end)
+            bw_line_click(view, "captainscap1", "merchantcity", "more")
+            bw_settle(env, view)
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            local reads = bw_get().reads
+            eq("OW18 after the purchase the count waits for the second read", tostring(bw_get().owned_ask), tostring(reads + 2))
+            Quartermaster.buy_tab.on_open()
+            eq("OW18 shown again: still the second read", tostring(bw_get().owned_ask), tostring(reads + 2))
+        end)
+
+        run_test("OW19 the column off while the count it asked for fails, a good count made meanwhile, then on again: "
+            .. "the cells show that count, not empty", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            eq("OW19 before", ow_text(view, "steel"), "40 aboard")
+            local tablet = Quartermaster.tablet
+            local manifest = tablet.manifest
+            local real_step = manifest.step
+            bw_row_click(view, "steel", "more")
+            bw_settle(env, view)
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            local watch = ow_watch()
+            env.now = env.now + 5
+            local n = 0
+            repeat
+                qm_frame(env)
+                n = n + 1
+            until watch.last ~= nil or n > 200
+            check("OW19 the column asked for a count", watch.last ~= nil)
+            local mine = watch.last
+            -- Off: nobody looks at the request while the count it asked for fails.
+            env.settings.BuyOwnedColumn.Value = false
+            manifest.step = function() error("simulated count failure", 0) end
+            n = 0
+            repeat
+                qm_frame(env)
+                n = n + 1
+            until mine.state ~= "counting" or n > 200
+            eq("OW19 the count failed", mine.state, "failed")
+            -- A good count is made meanwhile (its own request, the real step), with the new steel bar in it.
+            manifest.step = real_step
+            local good = tablet.request_count("buy", view)
+            for _ = 1, 120 do qm_frame(env) end
+            eq("OW19 the good count was made", good.state, "done")
+            -- On again, with no time passing (so no read, and no new count, comes before): the cells, as soon as they are
+            -- built, show that count, not the failure of the one the column asked for before it was off.
+            env.settings.BuyOwnedColumn.Value = true
+            n = 0
+            repeat
+                qm_frame(env)
+                n = n + 1
+            until (ow_text(view, "steel") or "") ~= "" or n > 50
+            eq("OW19 the cells show the good count", ow_text(view, "steel"), "41 aboard")
             watch.stop()
         end)
     end

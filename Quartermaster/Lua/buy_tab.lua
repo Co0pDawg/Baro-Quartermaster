@@ -118,9 +118,10 @@ local reads_done, reads_failed = 0, 0
 -- what it was last made for, and owned_data the count's rows, how many items it left out and the desired amounts, read
 -- once for the version (owned_cells). owned_ask_reads: a count is asked for (window.request_count) once reads_done has
 -- reached it and no read is in progress; nil: none is wanted. owned_request: the request made, until it ends, and
--- owned_failed the count_seq a count that failed left standing: the cells are empty (owned_stale) until a newer count.
+-- owned_asked_seq the count_seq it was made at; owned_failed the count_seq a count that failed left standing: the cells
+-- are empty (owned_stale) until a newer count.
 local owned_version, owned_rows, owned_amounts, owned_data, owned_ask_reads = 0, nil, nil, nil, nil
-local owned_request, owned_failed, owned_stale = nil, nil, false
+local owned_request, owned_asked_seq, owned_failed, owned_stale = nil, nil, nil, false
 -- Suggest's narrowed view (a panel's bv.narrow: { pids, info, missing, epoch, cart }): bumping narrow_epoch ends every
 -- panel's (Clear, a purchase that bought something, round end). frame_no counts the frames a window is open (M.state),
 -- so a panel tells a frame it was not shown (its tab or window left), which ends its view and its count request.
@@ -875,16 +876,18 @@ end
 -- 1920x1080 and 2560x1440, the list 557, 836 and about 1115 pixels wide: OW14's table) and its text blocks' padding (10
 -- pixels each side; a right-aligned text ends that far from its block's right edge, GUITextBlock.SetTextPos). A text cut
 -- to its column, the store and the aboard label, has the width less 20. A number, never cut, has the whole width, for
--- the padding cancels between right-aligned neighbours; but the row's total has the None button to its left, BUY_GAP
--- away, so its text has the width less 4. At 1280x720 the columns hold "888" left, "10,000 mk" for a price, "88,888 mk"
--- for a row's total, the store names "Store", "Armory" and "5 stores", and the desired text up to "9999/9999"; at the
--- larger sizes "8888" left, "100,000 mk", "888,888 mk" and "12 stores" too; the aboard label holds "888 aboard" at
--- 1920x1080 and "8888 aboard" at 2560x1440 and never fits at 1280x720, where the cell shows the number alone, its whole
--- text the tooltip. Each has a pixel or two to spare. What is too long for its column is cut so: "Medical Supplies" and
--- "Engineering Supplies" at every size (with the column off, "Medical Supplies" only at 1280x720, "Engineering Supplies"
--- at 1280x720 and 1920x1080).
+-- the padding cancels between right-aligned neighbours (the number alone in the aboard cell too: show_owned); but the
+-- row's total has the None button to its left, BUY_GAP away, so its text has the width less 4. The widest digit is 0 at
+-- 1280x720, 4 at 1920x1080 ("444 aboard" is 67 pixels, "888 aboard" 64) and 0, 4 and 8 at 2560x1440. At 1280x720 the
+-- columns hold three digits left, "10,000 mk" for a price, "88,888 mk" for a row's total, the store names "Store",
+-- "Armory" and "5 stores", and in the aboard cell the number alone up to "9999/9999"; at 1920x1080 three digits left,
+-- "100,000 mk", "888,888 mk" and "12 stores" too; at 2560x1440 four digits left. The aboard label holds three digits at
+-- 1920x1080 and four at 2560x1440 and never fits at 1280x720, where the cell shows the number alone, its whole text
+-- the tooltip. Each has about a pixel to spare where the smallest size sets the share. What is too long for its column is
+-- cut so: "Medical Supplies" and "Engineering Supplies" at every size (with the column off, "Medical Supplies" only at
+-- 1280x720, "Engineering Supplies" at 1280x720 and 1920x1080).
 local PLAIN_SHARES = { avail = 0.07, price = 0.1, note = 0.15, total = 0.1, owned = 0, }
-local OWNED_SHARES = { avail = 0.0346, price = 0.0849, note = 0.1028, total = 0.0957, owned = 0.102, }
+local OWNED_SHARES = { avail = 0.0338, price = 0.0841, note = 0.1021, total = 0.0949, owned = 0.1051, }
 M.BUY_OWNED_SHARES = OWNED_SHARES
 
 -- A label's width in pixels on a GUIButtonSmall (ui.button_px), BUY_BUTTON_PAD each side.
@@ -979,7 +982,12 @@ local function add_buy_head(bv, pid, icon, texts)
     layout.Recalculate()
     entry.name_fit = ui.fit_of(entry.name)
     entry.store_fit = ui.fit_of(entry.store)
-    if entry.owned ~= nil then entry.owned_fit = ui.fit_of(entry.owned) end
+    if entry.owned ~= nil then
+        entry.owned_fit = ui.fit_of(entry.owned)
+        -- The number alone has the whole cell, not the cell less its padding: right-aligned, it reaches only as far left as
+        -- the name's own padding, which the name's text (cut to its fit) never uses.
+        entry.owned_whole = { width = entry.owned.Rect.Width, font = entry.owned_fit.font, scale = entry.owned_fit.scale, }
+    end
     return entry
 end
 
@@ -1074,7 +1082,7 @@ local function show_owned(entry, full, compact, short, tip)
         local shown, cut = ui.cut_text(entry.owned_fit, full)
         local tooltip = tip
         if cut then
-            shown = ui.cut_text(entry.owned_fit, compact)
+            shown = ui.cut_text(entry.owned_whole, compact)
             tooltip = tip or full
         end
         ui.set_text(entry, "owned_text", entry.owned, shown)
@@ -1113,7 +1121,9 @@ local function owned_check()
     local request = owned_request
     if request ~= nil and request.state ~= "counting" then
         owned_request = nil
-        if request.state == "failed" then owned_failed = seq end
+        -- Only while no newer count has been made since it was asked for: the column off, this is not called, and a
+        -- count made meanwhile has replaced the rows the failure left out of date.
+        if request.state == "failed" and seq == owned_asked_seq then owned_failed = seq end
     end
     if owned_failed ~= nil and owned_failed ~= seq then owned_failed = nil end
     local amounts = materials.amounts_key()
@@ -1361,6 +1371,7 @@ local function buy_render(view, bv, suggest_on, owned_on)
             and bv.pending == nil and not win.count_busy() and win.place() == win.PLACE_SUB then
             owned_ask_reads = nil
             owned_request = win.request_count(M.id, view)
+            owned_asked_seq = select(3, win.counted())
         end
     end
     local narrow = bv.narrow
@@ -1723,7 +1734,8 @@ function M.on_open()
     -- The window counts afresh (its rows are dropped), so a count is asked for once the stores have been read again.
     -- Set here, not left to buy_render's "left": a window the game hid for a moment (its store or map, the HUD off, a
     -- stun) and shows again is still on this tab, and frame_no stood still meanwhile, so the panel never sees itself leave.
-    owned_ask_reads = reads_done + 1
+    -- Not before a later one waiting: a multiplayer purchase has the server's round trip to wait for (do_buy).
+    owned_ask_reads = math.max(owned_ask_reads or 0, reads_done + 1)
     owned_request, owned_failed = nil, nil
 end
 
