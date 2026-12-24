@@ -16218,6 +16218,8 @@ run_test("SL48 a periodic read that differs from what is shown only in one store
     local env, W, view = sl_two_stores()
     local sell = Quartermaster.sell_tab.sell
     local store = Quartermaster.store
+    -- The clock stopped: on a busy PC the list call counts as slow, and the next read then comes later (sell.wait).
+    sell.clock = function() return 0 end
     local function read_again()
         local before = Quartermaster.sell_tab.get_sell().result
         env.now = env.now + sell.READ_INTERVAL + 0.1

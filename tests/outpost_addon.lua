@@ -3500,6 +3500,21 @@ return function(h)
         eq("OA38 1 crowbar on a body aboard: 2 short", crowbars(), 2)
         for _, it in ipairs(on_bodies) do it.Removed = true end
         eq("OA38 bodies emptied: 3 short", crowbars(), 3)
+        -- The crew's list cannot be read: the read fails and is said, and Suggest goes on from the last one.
+        local crew = Game.GameSession.CrewManager
+        local real_get = crew.GetCharacters
+        W.give(W.captain, ox_add(W, crowbar_p, W.main))
+        crew.GetCharacters = function() error("simulated crew failure", 0) end
+        local messages = #W.env.messages
+        W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
+        for _ = 1, 30 do qm_frame(W.env) end
+        eq("OA38 crew unreadable: said", W.env.messages[messages + 1] ~= nil and W.env.messages[messages + 1].text or nil,
+            "Could not read the items. See the console (F3).")
+        eq("OA38 crew unreadable: the last read's counts", crowbars(false), 3)
+        crew.GetCharacters = real_get
+        eq("OA38 crew read again: the new one counted", crowbars(), 2)
+        local crew_logs = #logs_with(W.env, "simulated crew failure")
+        check("OA38 crew unreadable: logged", crew_logs >= 1, tostring(crew_logs))
         -- Switch DesiredAmountsEnabled off: reverts to Quartermaster 0.3.0 suggestions.
         W.env.settings.DesiredAmountsEnabled.Value = false
         W.env.settings.SellSuggestKeep.Value = "Normal"
@@ -3527,7 +3542,7 @@ return function(h)
         eq("OA38 QM 0.3.0 (no materials.target): titanium 4/6",
             ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "4/6")
         eq("OA38 QM 0.3.0 (no materials.target): crowbar not suggested", st.cart.take["crowbar|0"], nil)
-        eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), 0)
+        eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), crew_logs)
     end)
 
     -- =============================================================================================================

@@ -335,8 +335,8 @@ end
 --               hold nothing } }
 --   keep(pid)   the type's target, whether it is a player desired amount (optional), and whether it has a materials
 --               keep level (optional, defaults to true when a non-custom target is given); nil when none.
---   carried     { [pid] = copies the crew carries that are not empty } of the types with a desired amount, whose number
---               counts them as the Manifest does (nil: none). Every other type's keep leaves them out.
+--   carried     { [pid] = copies the crew and bodies aboard carry that are not empty }, of every type (nil: none). Only a
+--               desired amount counts them, as the Manifest does; every other type's keep leaves them out.
 -- Returns { take = { [pid] = { [q] = { for_you, to_sell } } }, send = { [pid] = { [q] = { n, reason } } }, rows =
 -- { [pid] = { row, target (per type, or the row's for food, fuel and military) } } }.
 function M.suggest(input)
