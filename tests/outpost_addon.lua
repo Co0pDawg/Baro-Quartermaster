@@ -45,17 +45,21 @@ return function(h)
         end)
     end
 
-    -- input: { p, s, crew, reactors, stations = { ids }, keep = { [pid] = level }, types = { [pid] = { tags = { },
-    -- outpost = side, sub = side } } }
+    -- input: { p, s, crew, reactors, stations = { ids }, keep = { [pid] = level }, custom = { [pid] = n },
+    -- types = { [pid] = { tags = { }, outpost = side, sub = side } } }
     local function suggest(input)
         local keep = input.keep or {}
+        local custom = input.custom or {}
         local types = {}
         for pid, t in pairs(input.types) do
             types[pid] = { tags = set_of(t.tags), outpost = t.outpost, sub = t.sub, }
         end
         return needs.suggest({ population = input.p or 15, scale = input.s or 1, crew = input.crew or 4,
             reactors = input.reactors or 0, stations = set_of(input.stations), types = types,
-            keep = function(pid) return keep[pid] end, })
+            keep = function(pid)
+                if custom[pid] ~= nil then return custom[pid], true, keep[pid] ~= nil end
+                return keep[pid], false, keep[pid] ~= nil
+            end, })
     end
 
     run_test("ON1 targets: every row at scales 0.5, 1 and 2 and populations 1, 15, 20 and 50, with its station there or "
@@ -406,6 +410,92 @@ return function(h)
         armory.harpoongun = { tags = { "weapon", "rangedweapon", }, outpost = side(1, 1), sub = side(0, 0), }
         eq("ON6 a harpoon gun counts as a gun", as_text(suggest({ crew = 4, types = armory, })),
             "take revolver q0 0/1 | send ")
+    end)
+
+    run_test("ON7 desired amounts: sub keep and short on per-type and whole rows; non-material types with no row taken "
+        .. "for you only; outpost targets, food/fuel/plant/ore and exclusions unchanged", function()
+        -- Per-type send row (fiberplant with doctor station, target 10): desired 10 raises sub keep from 4 to 10.
+        local plant = {
+            fiberplant = { tags = {}, outpost = side(0, 0), sub = side(12, 12), },
+        }
+        eq("ON7 fiberplant send keeps desired 10 (sends 2, not 8)",
+            as_text(suggest({ stations = { needs.DOCTOR, }, custom = { fiberplant = 10, }, types = plant, })),
+            "take  | send fiberplant q0 2 workstations")
+        -- Per-type take row (oxygentank, target 8 at P 15): 12 at outpost (4 spare), 7 aboard, desired 10 -> 3/1.
+        local oxy = {
+            oxygentank = { tags = {}, outpost = side(12, 12), sub = side(7, 7), },
+        }
+        eq("ON7 oxygentank take splits 3 for you / 1 to sell",
+            as_text(suggest({ crew = 4, custom = { oxygentank = 10, }, types = oxy, })),
+            "take oxygentank q0 3/1 | send ")
+
+        -- Material row: desired replaces keep_level for for-you split; desired 0 sends all to sell.
+        local mat = {
+            titanium = { tags = { "material", }, outpost = side(12, 12), sub = side(4, 4), },
+        }
+        eq("ON7 material desired 10: 6 for you, 6 to sell",
+            as_text(suggest({ keep = { titanium = 8, }, custom = { titanium = 10, }, types = mat, })),
+            "take titanium q0 6/6 | send ")
+        eq("ON7 material desired 0: all 12 to sell",
+            as_text(suggest({ keep = { titanium = 8, }, custom = { titanium = 0, }, types = mat, })),
+            "take titanium q0 0/12 | send ")
+
+        -- Whole rows (fuel, turret, gun): desired replaces sub's keep / short, outpost targets untouched.
+        local fuel = {
+            fuelrod = { tags = { "reactorfuel", }, outpost = side(0, 0, 0), sub = side(8, 8, 8), },
+        }
+        eq("ON7 fuel send keeps desired 6 (sends 2, not 4)",
+            as_text(suggest({ reactors = 2, custom = { fuelrod = 6, }, types = fuel, })),
+            "take  | send fuelrod q0 2 fuel")
+        fuel.fuelrod.outpost = side(20, 20, 20)
+        fuel.fuelrod.sub = side(2, 2, 2)
+        eq("ON7 fuel still never taken even when short of desired",
+            as_text(suggest({ reactors = 2, custom = { fuelrod = 10, }, types = fuel, })),
+            "take  | send ")
+
+        local turret = {
+            coilgunammobox = { tags = { "ammobox", }, outpost = side(10, 10), sub = side(6, 6), },
+        }
+        eq("ON7 turret desired 10: 4 spare taken for you",
+            as_text(suggest({ custom = { coilgunammobox = 10, }, types = turret, })),
+            "take coilgunammobox q0 4/0 | send ")
+
+        -- Type with no row of its own (e.g. crowbar): taken for you ONLY up to short, never to sell.
+        local misc = {
+            crowbar = { tags = { "tool", }, outpost = side(6, 6), sub = side(2, 2), },
+        }
+        eq("ON7 non-material no-row type taken for you only (3/0)",
+            as_text(suggest({ custom = { crowbar = 5, }, types = misc, })),
+            "take crowbar q0 3/0 | send ")
+        misc.crowbar.sub = side(5, 5)
+        eq("ON7 non-material no-row type at desired: nothing taken",
+            as_text(suggest({ custom = { crowbar = 5, }, types = misc, })),
+            "take  | send ")
+        eq("ON7 non-material no-row type desired 0: nothing taken",
+            as_text(suggest({ custom = { crowbar = 0, }, types = misc, })),
+            "take  | send ")
+
+        -- Excluded items, plants, ores, food stay never taken even with a desired amount.
+        local keep_out = {
+            wrench = { tags = { "wrenchitem", }, outpost = side(5, 5), sub = side(0, 0), },
+            divingsuit = { tags = { "deepdiving", }, outpost = side(4, 4), sub = side(0, 0), },
+            fiberplant = { tags = {}, outpost = side(20, 20), sub = side(0, 0), },
+            ironore = { tags = {}, outpost = side(20, 20), sub = side(0, 0), },
+            proteinbar = { tags = { "rawplantitem", }, outpost = side(30, 30), sub = side(0, 0), },
+        }
+        eq("ON7 excluded, plant, ore, food never taken despite desired amounts",
+            as_text(suggest({
+                stations = { needs.DOCTOR, needs.MINER, },
+                custom = { wrench = 5, divingsuit = 5, fiberplant = 10, ironore = 10, proteinbar = 10, },
+                types = keep_out,
+            })),
+            "take  | send ")
+        eq("ON7 plant and ore never taken even when their station is absent",
+            as_text(suggest({
+                custom = { fiberplant = 10, ironore = 10, },
+                types = { fiberplant = keep_out.fiberplant, ironore = keep_out.ironore, },
+            })),
+            "take  | send ")
     end)
 
     -- =============================================================================================================
@@ -849,7 +939,7 @@ return function(h)
         -- After Quartermaster: installed at once.
         local W = ox_world()
         eq("OA1 after: installed", QuartermasterOutpost.installed, true)
-        eq("OA1 after: the load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.0)."), 1)
+        eq("OA1 after: the load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.1)."), 1)
         eq("OA1 after: the place added", Quartermaster.tablet.place ~= nil, true)
         eq("OA1 after: the terminal a finder device", Quartermaster.tablet.manifest.FINDER_IDS.quartermasterterminal, true)
         W = ox_world({ order = "none", })
@@ -3287,6 +3377,69 @@ return function(h)
         eq("OA37 nothing logged", table.concat(h.qm_tablet_logs(W.env), " | "), "")
     end)
 
+    run_test("OA38 desired amounts in Transfer Suggest (Quartermaster 0.4.0) and Quartermaster 0.3.0 compatibility "
+        .. "(no materials.target)", function()
+        local W = ox_station()
+        local P = W.P
+        ox_material(W)
+        local crowbar_p = ox_type(W, "crowbar", "Crowbar", QM_CAT.Equipment, { tags = { "tool", }, })
+        -- Titanium (material, keep 8): 10 at outpost, 4 aboard. Crowbar (no row): 6 at outpost, 2 aboard.
+        for _ = 1, 10 do ox_add(W, P.titanium, W.outpost, { into = W.out_cab, }) end
+        for _ = 1, 4 do ox_add(W, P.titanium, W.main, { into = W.sub_cab, }) end
+        for _ = 1, 6 do ox_add(W, crowbar_p, W.outpost, { into = W.out_cab, }) end
+        for _ = 1, 2 do ox_add(W, crowbar_p, W.main, { into = W.sub_cab, }) end
+
+        local prefs = Quartermaster.tablet.item_prefs
+        prefs.set_amount("titanium", 10) -- short 6 -> 6 for you, 4 to sell (instead of 4/6)
+        prefs.set_amount("crowbar", 5)   -- short 3 -> 3 for you only (0 to sell)
+        W.env.settings.SellSuggestKeep.Value = "Less" -- must NOT scale desired amounts
+
+        local view, _ = ox_open(W)
+        eq("OA38 recipes read", ox_recipes(W), "done")
+        qm_frame(W.env)
+        local logs_before = #logs_with(W.env, ADDON_LOG)
+        local tab = QuartermasterOutpost.transfer_tab
+        qm_find(view.root, "qm_xfer_suggest").OnClicked()
+        qm_frame(W.env)
+        local st = tab.get_state()
+        local ts = st.split.take["titanium|0"]
+        eq("OA38 titanium split follows desired 10 under Less",
+            ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "6/4")
+        local cs = st.split.take["crowbar|0"]
+        eq("OA38 crowbar taken for you only (3/0)",
+            cs ~= nil and (cs.for_you .. "/" .. cs.to_sell) or nil, "3/0")
+        eq("OA38 crowbar cart quantity is 3", st.cart.take["crowbar|0"], 3)
+
+        -- Switch DesiredAmountsEnabled off: reverts to Quartermaster 0.3.0 suggestions.
+        W.env.settings.DesiredAmountsEnabled.Value = false
+        W.env.settings.SellSuggestKeep.Value = "Normal"
+        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Show all
+        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Suggest
+        qm_frame(W.env)
+        st = tab.get_state()
+        ts = st.split.take["titanium|0"]
+        eq("OA38 switch off: titanium back to 4/6",
+            ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "4/6")
+        eq("OA38 switch off: crowbar not suggested", st.cart.take["crowbar|0"], nil)
+
+        -- Quartermaster 0.3.0 compatibility: materials.target is nil, QO.NEEDS stays 0.3.0.
+        eq("OA38 QO.NEEDS stays 0.3.0", QuartermasterOutpost.NEEDS, "0.3.0")
+        W.env.settings.DesiredAmountsEnabled.Value = true
+        local mat = Quartermaster.sell_tab.materials
+        local saved_target = mat.target
+        mat.target = nil
+        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Show all
+        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Suggest
+        qm_frame(W.env)
+        mat.target = saved_target
+        st = tab.get_state()
+        ts = st.split.take["titanium|0"]
+        eq("OA38 QM 0.3.0 (no materials.target): titanium 4/6",
+            ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "4/6")
+        eq("OA38 QM 0.3.0 (no materials.target): crowbar not suggested", st.cart.take["crowbar|0"], nil)
+        eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), 0)
+    end)
+
     -- =============================================================================================================
     -- The Manager tab (manager.lua, manager_tab.lua)
     -- =============================================================================================================
@@ -3971,7 +4124,7 @@ return function(h)
             .. tostring(QuartermasterOutpost.trade_tab ~= nil) .. "/" .. tostring(QuartermasterOutpost.installed),
             "nil/true/true")
         Quartermaster.tablet.show_tab = real_show
-        eq("MG2 one load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.0)."), 1)
+        eq("MG2 one load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.1)."), 1)
     end)
 
     run_test("MG3 the look and the status: dark panel, green monospaced text, the status in three "
@@ -4793,8 +4946,8 @@ return function(h)
         local settings = read("Config/Settings.xml")
         check("MG13 the setting", settings:find('<Setting%s+Name="OutpostManager"%s+Type="bool"%s+Value="true"') ~= nil)
         eq("MG13 under Features", english:match("OutpostManager%.DisplayCategory>([^<]*)<"), "Features")
-        eq("MG13 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.3.0")
-        eq("MG13 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.3.0")
+        eq("MG13 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.3.1")
+        eq("MG13 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.3.1")
     end)
 
     run_test("MG16 the status lines worked out again only when the status changed; which resources are listed is read "

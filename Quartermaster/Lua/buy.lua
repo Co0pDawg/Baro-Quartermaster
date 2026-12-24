@@ -220,13 +220,19 @@ end
 function M.new_suggest_fill(wants, max_of, budget)
     local job = { states = {}, heap = {}, size = 0, left = budget, max_of = max_of,
         result = { alloc = {}, spent = 0, short = false, }, done = false, }
-    for i, w in ipairs(wants) do
-        job.states[i] = { w = w, filled = 0, li = 0, room = 0, }
+    local n_states = 0
+    for i = 1, #wants do
+        local w = wants[i]
+        if w.keep ~= nil and w.keep > 0 and w.aboard < w.keep then
+            n_states = n_states + 1
+            job.states[n_states] = { w = w, filled = 0, li = 0, room = 0, }
+        end
     end
     -- Everything up to the levels within the budget: no copy is ever passed over, so the order does not matter and
     -- the job is done at once.
-    local cost, takes = 0, {}
-    for _, w in ipairs(wants) do
+    local cost, takes, n_takes = 0, {}, 0
+    for i = 1, n_states do
+        local w = job.states[i].w
         local lines, need = w.group.lines, w.keep - w.aboard
         for li = 1, w.group.n_lines do
             if need <= 0 then break end
@@ -234,22 +240,24 @@ function M.new_suggest_fill(wants, max_of, budget)
             if k > 0 then
                 cost = cost + k * lines[li].price
                 need = need - k
-                takes[#takes + 1] = { key = lines[li].key, k = k, }
+                n_takes = n_takes + 1
+                takes[n_takes] = { key = lines[li].key, k = k, }
             end
         end
     end
     if cost <= budget then
         local alloc = job.result.alloc
-        for _, t in ipairs(takes) do alloc[t.key] = (alloc[t.key] or 0) + t.k end
+        for i = 1, n_takes do
+            local t = takes[i]
+            alloc[t.key] = (alloc[t.key] or 0) + t.k
+        end
         job.result.spent = cost
         job.done = true
         return job
     end
-    for _, st in ipairs(job.states) do
-        if st.w.aboard < st.w.keep then
-            job.size = job.size + 1
-            job.heap[job.size] = st
-        end
+    for i = 1, n_states do
+        job.size = job.size + 1
+        job.heap[job.size] = job.states[i]
     end
     job.sorted = false
     return job

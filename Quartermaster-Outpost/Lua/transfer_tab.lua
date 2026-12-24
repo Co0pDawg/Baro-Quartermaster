@@ -547,13 +547,19 @@ local function suggest_fill()
     if result == nil then return false end
     local counts = materials.state() == "done" and materials.counts() or nil
     local scale_name = materials.scale()
+    -- Quartermaster 0.4.0+ exposes materials.target (desired amounts + keep levels); 0.3.0 has only keep_level.
+    local has_target = type(materials.target) == "function"
     local out = needs.suggest({
         population = result.population, reactors = result.reactors, stations = result.stations, scale = keep_scale(),
         crew = result.crew, types = result.types,
         keep = function(pid)
             local n = counts ~= nil and counts[pid] or nil
-            if n == nil then return nil end
-            return materials.keep_level(n, scale_name)
+            local mat = n ~= nil and materials.keep_level(n, scale_name) or nil
+            if has_target then
+                local target, custom = materials.target(pid, scale_name)
+                return target, custom, mat ~= nil
+            end
+            return mat, false, mat ~= nil
         end,
     })
     cart, split = { take = {}, send = {}, }, { take = {}, send = {}, }

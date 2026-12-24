@@ -27,7 +27,7 @@ QO.Path = ...
 -- settings (Config/Settings.xml).
 local mod_info = select(2, ...)
 QO.Package = type(mod_info) == "table" and mod_info.Package or nil
-QO.VERSION = "0.3.0"
+QO.VERSION = "0.3.1"
 -- The Quartermaster version whose plug-in points the add-on needs.
 QO.NEEDS = "0.3.0"
 -- The terminal's identifier (Items/quartermasterterminal.xml).

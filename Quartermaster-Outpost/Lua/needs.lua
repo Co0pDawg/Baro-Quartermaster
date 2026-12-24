@@ -331,7 +331,8 @@ end
 --               { all = copies not carried with condition above 0, cond = the sum of those copies' condition (0 to 1;
 --               the fuel rows' units), full = { [quality] = full-condition copies in storage or loose in a room that
 --               hold nothing } }
---   keep(pid)   the type's materials keep level, or nil
+--   keep(pid)   the type's target, whether it is a player desired amount (optional), and whether it has a materials
+--               keep level (optional, defaults to true when a non-custom target is given); nil when none.
 -- Returns { take = { [pid] = { [q] = { for_you, to_sell } } }, send = { [pid] = { [q] = { n, reason } } }, rows =
 -- { [pid] = { row, target (per type, or the row's for food, fuel and military) } } }.
 function M.suggest(input)
@@ -342,13 +343,19 @@ function M.suggest(input)
     local keep = input.keep or function() return nil end
     local take, send, rows = {}, {}, {}
     local whole = {} -- row -> { pids }
-    local pids = {}
-    for pid in pairs(input.types) do pids[#pids + 1] = pid end
+    local custom_take, custom_take_n = {}, 0
+    local pids, pids_n = {}, 0
+    for pid in pairs(input.types) do
+        pids_n = pids_n + 1
+        pids[pids_n] = pid
+    end
     table.sort(pids)
     for _, pid in ipairs(pids) do
         local t = input.types[pid]
+        local k, custom, is_mat = keep(pid)
         local rule = M.classify(pid, t.tags)
-        if rule == nil and keep(pid) ~= nil and not is_excluded(pid, t.tags or {}) then rule = { row = "material", } end
+        local has_mat = is_mat == true or (not custom and k ~= nil)
+        if rule == nil and has_mat and not is_excluded(pid, t.tags or {}) then rule = { row = "material", } end
         local target = rule ~= nil and M.target(rule.row, rule.station, p, s, stations, input.reactors) or nil
         if rule ~= nil and target ~= nil then
             rows[pid] = { row = rule.row, target = target, rule = rule, }
@@ -357,6 +364,9 @@ function M.suggest(input)
                 local list = whole[rule.row]
                 list[#list + 1] = pid
             end
+        elseif rule == nil and custom == true and k ~= nil and k > 0 and not is_excluded(pid, t.tags or {}) then
+            custom_take_n = custom_take_n + 1
+            custom_take[custom_take_n] = { pid = pid, keep = k, }
         end
     end
 
@@ -377,14 +387,25 @@ function M.suggest(input)
                     if n > 0 then take_copies(take, pid, out.full, n, short, false) end
                 end
             elseif have < r.target then
-                local keeps = sub_keeps(r.row, crew, keep(pid))
+                local k, custom = keep(pid)
+                local keeps = sub_keeps(r.row, crew, k)
                 if keeps ~= nil then
-                    local spare = math.min(count_full(sub.full, false), (sub.all or 0) - keeps.each)
+                    local each = (custom == true and k ~= nil) and k or keeps.each
+                    local spare = math.min(count_full(sub.full, false), (sub.all or 0) - each)
                     local n = math.min(r.target - have, spare)
                     if n > 0 then send_copies(send, pid, sub.full, n, M.REASONS[r.row], false) end
                 end
             end
         end
+    end
+
+    -- Types with a desired amount and no row of their own: taken only up to what the sub is short of, never to sell.
+    for i = 1, custom_take_n do
+        local c = custom_take[i]
+        local out, sub = side(c.pid, "outpost"), side(c.pid, "sub")
+        local short = math.max(0, c.keep - (sub.all or 0))
+        local n = math.min(short, count_full(out.full, false))
+        if n > 0 then take_copies(take, c.pid, out.full, n, n, false) end
     end
 
     -- Whole rows: one target over every type in the row.
@@ -433,7 +454,9 @@ function M.suggest(input)
                 local sub = side(pid, "sub")
                 -- Fuel: the spare rods only. One in a reactor (or part burnt) is not one the sub has left in storage.
                 total = total + (row == "fuel" and count_full(sub.full, false) or sub.all or 0)
-                local spare = math.min(count_full(sub.full, only_normal), (sub.all or 0) - keeps.each)
+                local k, custom = keep(pid)
+                local each = (custom == true and k ~= nil) and k or keeps.each
+                local spare = math.min(count_full(sub.full, only_normal), (sub.all or 0) - each)
                 if spare > 0 then cands[#cands + 1] = { pid = pid, n = spare, units = rows[pid].rule.units or 1, } end
             end
             table.sort(cands, function(a, b)

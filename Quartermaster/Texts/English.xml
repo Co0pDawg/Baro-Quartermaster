@@ -27,6 +27,11 @@
   <quartermaster.pin>Pin to the top</quartermaster.pin>
   <quartermaster.unpin>Unpin</quartermaster.unpin>
   <quartermaster.pincap>At most [count] items can be pinned.</quartermaster.pincap>
+  <quartermaster.desiredlabel>Desired amount:</quartermaster.desiredlabel>
+  <quartermaster.desiredtooltip>Suggest on the Buy tab buys up to this, and Suggest on the Sell tab offers what is above it. Empty items do not count.</quartermaster.desiredtooltip>
+  <quartermaster.desiredclear>Clear</quartermaster.desiredclear>
+  <quartermaster.desiredcap>At most [count] desired amounts can be set.</quartermaster.desiredcap>
+  <quartermaster.desiredempty>[count] empty not counted.</quartermaster.desiredempty>
   <quartermaster.placesub>Submarine</quartermaster.placesub>
   <quartermaster.tabmanifest>Manifest</quartermaster.tabmanifest>
   <quartermaster.tabfinder>Item Finder</quartermaster.tabfinder>
@@ -80,6 +85,8 @@
   <quartermaster.sellsuggesttip>Used in [count] recipes; suggested keep [keep].</quartermaster.sellsuggesttip>
   <quartermaster.sellsuggesttipone>Used in 1 recipe; suggested keep [keep].</quartermaster.sellsuggesttipone>
   <quartermaster.sellsuggesttipaboard>[count] aboard.</quartermaster.sellsuggesttipaboard>
+  <quartermaster.sellsuggesttipdesired>Desired amount [keep], [count] aboard.</quartermaster.sellsuggesttipdesired>
+  <quartermaster.sellsuggesttipdesiredonly>Desired amount [keep].</quartermaster.sellsuggesttipdesiredonly>
   <quartermaster.sellmarkedtip>[count] marked for sale.</quartermaster.sellmarkedtip>
   <quartermaster.tabbuy>Buy</quartermaster.tabbuy>
   <quartermaster.buytab>Buy from this outpost's stores; the goods go where the settings say.</quartermaster.buytab>
@@ -135,6 +142,7 @@
   <quartermaster.buysuggestshort>Suggested up to [money] ([percent]% of your money); some are still short.</quartermaster.buysuggestshort>
   <quartermaster.buysuggestshortcart>Suggested up to [money], what the rest of the cart leaves; some are still short.</quartermaster.buysuggestshortcart>
   <quartermaster.buysuggestinfo>[count] aboard, [keep] recommended.</quartermaster.buysuggestinfo>
+  <quartermaster.buysuggestdesired>[count] aboard, [keep] desired.</quartermaster.buysuggestdesired>
   <quartermaster.buynotsold>None to buy here now.</quartermaster.buynotsold>
   <Quartermaster.BuyingEnabled.DisplayName>Buy tab in the window</Quartermaster.BuyingEnabled.DisplayName>
   <Quartermaster.BuyingEnabled.Description>Adds a Buy tab that buys from every store at the docked outpost without opening the store.</Quartermaster.BuyingEnabled.Description>
@@ -180,6 +188,10 @@
   <Quartermaster.ManifestPins.Description>Adds a pin star to each row of the Manifest so pinned items stay at the top.</Quartermaster.ManifestPins.Description>
   <Quartermaster.ManifestPins.Tooltip>When on, each row of the Manifest ends with a star button that pins that item type to the top, and pinned types with none left still show at 0. When off, the star column and 0 rows are gone, rows show in plain name order and the split gets the column's width; saved pins are kept for when it is turned on again.</Quartermaster.ManifestPins.Tooltip>
   <Quartermaster.ManifestPins.DisplayCategory>Features</Quartermaster.ManifestPins.DisplayCategory>
+  <Quartermaster.DesiredAmountsEnabled.DisplayName>Desired amounts on the list</Quartermaster.DesiredAmountsEnabled.DisplayName>
+  <Quartermaster.DesiredAmountsEnabled.Description>Lets you type a desired amount on each Manifest row so Suggest buys up to it and sells above it.</Quartermaster.DesiredAmountsEnabled.Description>
+  <Quartermaster.DesiredAmountsEnabled.Tooltip>When on, each expanded Manifest row starts with a Desired amount line (0 to 9999), the row's total shows usable/desired (in orange while short), items with a number above 0 keep a 0 row when none are aboard, and Suggest on the Buy and Sell tabs (and the Outpost add-on's Transfer tab) follow the numbers instead of the recipe keep levels. When off, the line and 0 rows from numbers are gone, totals are plain and Suggest works as before; saved numbers are kept for when it is turned on again.</Quartermaster.DesiredAmountsEnabled.Tooltip>
+  <Quartermaster.DesiredAmountsEnabled.DisplayCategory>Features</Quartermaster.DesiredAmountsEnabled.DisplayCategory>
   <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
   <Quartermaster.SellFromWindow.Description>Adds a Sell tab that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
   <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
@@ -248,4 +260,8 @@
   <Quartermaster.ManifestPinned.Description>The item types pinned on the Manifest, kept between rounds and restarts.</Quartermaster.ManifestPinned.Description>
   <Quartermaster.ManifestPinned.Tooltip>Set by the star buttons on the Manifest, not by hand. Up to 200 item types are kept.</Quartermaster.ManifestPinned.Tooltip>
   <Quartermaster.ManifestPinned.DisplayCategory>Quartermaster</Quartermaster.ManifestPinned.DisplayCategory>
+  <Quartermaster.DesiredAmounts.DisplayName>Desired amounts on the Manifest</Quartermaster.DesiredAmounts.DisplayName>
+  <Quartermaster.DesiredAmounts.Description>The desired amounts typed on the Manifest, kept between rounds and restarts.</Quartermaster.DesiredAmounts.Description>
+  <Quartermaster.DesiredAmounts.Tooltip>Set on each expanded row of the Manifest, not by hand. Up to 300 item types are kept.</Quartermaster.DesiredAmounts.Tooltip>
+  <Quartermaster.DesiredAmounts.DisplayCategory>Quartermaster</Quartermaster.DesiredAmounts.DisplayCategory>
 </infotexts>

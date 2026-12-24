@@ -150,7 +150,8 @@ M.NEEDS_TABLET_SETTING = "HotkeyNeedsTablet"
 M.FINDER_SETTING = "FinderTab"
 M.LOCATE_SETTING = "LocateButton"
 M.PINS_SETTING = "ManifestPins"
-M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, M.PINS_SETTING, }
+M.AMOUNTS_SETTING = "DesiredAmountsEnabled"
+M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, M.PINS_SETTING, M.AMOUNTS_SETTING, }
 -- A switch's value when its setting is not found or cannot be read: on, except these (none of the window's own).
 M.SWITCH_DEFAULTS = {}
 -- The window's own tabs; the tab modules' follow (M.add_tab).
@@ -160,6 +161,8 @@ M.TAB_FINDER = "finder"
 M.TABLET_CHECK_INTERVAL = 1.0
 -- The no-tablet message's colour: GUIStyle.Red (GUIStyle.cs:273), passed as a Color (GUI.AddMessage, GUI.cs:2647).
 M.MESSAGE_COLOR = { 245, 105, 105, 255, }
+-- Desired-amount shortage colour: GUIStyle.Orange (GUIStyle.cs:272).
+M.SHORT_COLOR = { 243, 162, 50, 255, }
 -- The finder's row (the title, the tab buttons and the close button, built as the Manifest's header is: build_tab_row):
 -- its share of the finder's frame, top right, and its inset from the corner, so that it lies where the Manifest's header
 -- does and nothing moves on a change of tab: as wide as the Manifest's root, inset by its margins ((1 - 0.92) / 2 and
@@ -210,7 +213,8 @@ local ROW_ICON_SIZE = M.ROW_ICON_SIZE
 -- view.tab_buttons[id] its button).
 local RESERVED_IDS = {}
 for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame", "query", "expanded", "category", "closed",
-    "is_hotkey", "tab", "finder_state", "locate_on", "pins_on", "entries", "placeholders", "note", "layout", "layout_full", "width",
+    "is_hotkey", "tab", "finder_state", "locate_on", "pins_on", "amounts_on", "entries", "placeholders", "note", "layout",
+    "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate",
     "rendered_pins", "root",
     "tab_buttons", "tab_seen", "close_button", "row", "group", "laid_px", "search", "body", "category_column",
@@ -258,6 +262,7 @@ local display_categories = nil
 local display_rows_ver = nil
 local display_pins_ver = nil
 local display_pins_on = nil
+local display_amounts_on = nil
 local count_failed = false -- the last pass failed and there is no manifest yet
 local last_scan = nil -- when the last pass ended
 local pass = nil -- the pass in progress (manifest.new_pass; pass.finish once its lists are read)
@@ -379,6 +384,14 @@ local function get_texts()
             pin = text("quartermaster.pin", "Pin to the top"),
             unpin = text("quartermaster.unpin", "Unpin"),
             pin_cap = text("quartermaster.pincap", "At most [count] items can be pinned."),
+            -- Desired amounts on each expanded Manifest row (DesiredAmountsEnabled).
+            desired_label = text("quartermaster.desiredlabel", "Desired amount:"),
+            desired_tooltip = text("quartermaster.desiredtooltip",
+                "Suggest on the Buy tab buys up to this, and Suggest on the Sell tab offers what is above it. "
+                .. "Empty items do not count."),
+            desired_clear = text("quartermaster.desiredclear", "Clear"),
+            desired_cap = text("quartermaster.desiredcap", "At most [count] desired amounts can be set."),
+            desired_empty = text("quartermaster.desiredempty", "[count] empty not counted."),
             -- The place switch's own button (M.add_place).
             place_sub = text("quartermaster.placesub", "Submarine"),
             -- The tab buttons, and the Item Finder tab's tooltips by its state (finder_state).
@@ -717,7 +730,7 @@ local function list_state()
     return "scanning"
 end
 
--- Display list & pins ---------------------------------------------------------------------------------
+-- Display list, pins & desired amounts ----------------------------------------------------------------
 
 local function clear_display()
     display_rows = nil
@@ -725,6 +738,7 @@ local function clear_display()
     display_rows_ver = nil
     display_pins_ver = nil
     display_pins_on = nil
+    display_amounts_on = nil
 end
 
 local function prefs_version()
@@ -734,6 +748,22 @@ end
 
 local function is_pinned(pid)
     return try("pins.is_pinned", function() return item_prefs.is_pinned(pid) end) == true
+end
+
+local amounts = {} -- desired-amount UI helpers (kept in one table for Lua's 200-local limit)
+
+function amounts.get(pid)
+    local v = try("amounts.get", function() return item_prefs.amount(pid) end)
+    return type(v) == "number" and v or nil
+end
+
+function amounts.empty_copies(row)
+    if row == nil or row.by_condition == nil then return 0 end
+    local empty = 0
+    for _, states in pairs(row.by_condition) do
+        empty = empty + (states.empty or 0)
+    end
+    return empty
 end
 
 local function row_before(a, b)
@@ -771,30 +801,34 @@ local function zero_row_of(info)
 end
 
 -- Partitions the finished rows (pinned first, by name, then the others, by name) and adds 0 rows for kept types
--- absent from rows (item_prefs.kept_rows). Rebuilt only when rows, pins or ManifestPins change, never per frame and
+-- absent from rows (item_prefs.kept_rows). Rebuilt only when rows, prefs or switches change, never per frame and
 -- never touching rows, rows_by_pid or counted(). Any error is logged once and falls back to plain rows.
-local function ensure_display(pins_on)
+local function ensure_display(pins_on, amounts_on)
     if rows == nil then
         clear_display()
         return
     end
-    local pver = pins_on and prefs_version() or 0
+    local pver = (pins_on or amounts_on) and prefs_version() or 0
     if display_rows ~= nil and display_rows_ver == rows_version and display_pins_ver == pver
-        and display_pins_on == pins_on then
+        and display_pins_on == pins_on and display_amounts_on == amounts_on then
         return
     end
-    if not pins_on then
+    if not pins_on and not amounts_on then
         display_rows = rows
         display_categories = row_categories
-        display_rows_ver, display_pins_ver, display_pins_on = rows_version, pver, pins_on
+        display_rows_ver, display_pins_ver, display_pins_on, display_amounts_on = rows_version, pver, pins_on, amounts_on
         return
     end
     local ok, built_rows, built_cats = pcall(function()
+        local pinned = pins_on and item_prefs.pinned_set() or {}
+        local kept = item_prefs.kept_rows(pins_on, amounts_on)
+        if next(pinned) == nil and (kept == nil or kept[1] == nil) then
+            return rows, row_categories
+        end
         -- Counted by hand, not by #: MoonSharp counts a list again after each append, and 300 of them cost 2 ms.
         local pinned_rows, pinned_n = {}, 0
         local other_rows, other_n = {}, 0
         local seen_lower = {}
-        local pinned = item_prefs.pinned_set()
         for _, row in ipairs(rows) do
             local key = string.lower(tostring(row.pid))
             seen_lower[key] = true
@@ -806,7 +840,6 @@ local function ensure_display(pins_on)
                 other_rows[other_n] = row
             end
         end
-        local kept = item_prefs.kept_rows()
         local zero_pinned, zero_other = false, false
         local zero_rows, zero_n = nil, 0
         for _, kept_pid in ipairs(kept or {}) do
@@ -833,14 +866,19 @@ local function ensure_display(pins_on)
         end
         if zero_pinned then table.sort(pinned_rows, row_before) end
         if zero_other then table.sort(other_rows, row_before) end
-        local out = pinned_rows
-        for i = 1, other_n do out[pinned_n + i] = other_rows[i] end
+        local out
+        if pinned_n == 0 then
+            out = other_rows
+        else
+            out = pinned_rows
+            for i = 1, other_n do out[pinned_n + i] = other_rows[i] end
+        end
         local cats = row_categories
         if zero_rows ~= nil then
             cats = {}
             for flag, count in pairs(row_categories or {}) do cats[flag] = count end
-            for _, zrow in ipairs(zero_rows) do
-                for flag in pairs(zrow.categories) do
+            for i = 1, zero_n do
+                for flag in pairs(zero_rows[i].categories) do
                     cats[flag] = (cats[flag] or 0) + 1
                 end
             end
@@ -855,7 +893,7 @@ local function ensure_display(pins_on)
         display_rows = rows
         display_categories = row_categories
     end
-    display_rows_ver, display_pins_ver, display_pins_on = rows_version, pver, pins_on
+    display_rows_ver, display_pins_ver, display_pins_on, display_amounts_on = rows_version, pver, pins_on, amounts_on
 end
 
 -- Window ----------------------------------------------------------------------------------------------
@@ -1013,6 +1051,9 @@ local function show_tab(view, tab)
     end
     if module == nil and tab ~= M.TAB_FINDER then tab = M.TAB_MANIFEST end
     local was = view.tab
+    if was == M.TAB_MANIFEST and tab ~= M.TAB_MANIFEST then
+        amounts.commit_view(view, true)
+    end
     view.tab = tab
     -- A tab module only ever sees the submarine's count (the places, at the top of this file).
     if module ~= nil then set_place(M.PLACE_SUB) end
@@ -1199,6 +1240,7 @@ local function update_finder(view, finder_on, ctl)
 end
 
 close_view = function(view)
+    amounts.commit_view(view, true)
     pcall(function() view.search.Deselect() end)
     leave_tab(view)
     if view.is_hotkey then
@@ -1231,6 +1273,7 @@ end
 
 local function toggle_row(view, pid)
     if view.expanded[pid] then
+        amounts.commit_row(view, pid, true)
         view.expanded[pid] = nil
     else
         view.expanded[pid] = true
@@ -1369,6 +1412,7 @@ local function build_view(item, frame)
         tab_seen = {},
         locate_on = true,
         pins_on = true,
+        amounts_on = true,
         entries = {},
         placeholders = {},
         note = nil,
@@ -1448,6 +1492,196 @@ end
 
 -- The split's share of a row, with and without the Locate and Pin columns (whose widths it gives up).
 local SPLIT_WIDTH, LOCATE_WIDTH, PIN_WIDTH = 0.34, 0.10, 0.05
+
+-- Desired amounts (the number line on each expanded row, and the row's total column) ----------------------
+
+amounts.NAME_WIDTH, amounts.TOTAL_WIDTH, amounts.TOTAL_EXTRA = 0.37, 0.08, 0.03
+
+function amounts.sanitize(raw)
+    if type(raw) ~= "string" then return "" end
+    return raw:gsub("%D", ""):sub(1, 4)
+end
+
+-- Parses a text box string as a desired amount: "" -> (nil, true); 1 to 4 digits in 0..9999 -> (n, true);
+-- anything else -> (nil, false).
+function amounts.parse(value)
+    if type(value) ~= "string" then return nil, false end
+    if value == "" then return nil, true end
+    if not value:match("^%d+$") or #value > 4 then return nil, false end
+    local n = tonumber(value)
+    if n == nil or n < item_prefs.MIN_AMOUNT or n > item_prefs.MAX_AMOUNT then return nil, false end
+    return n, true
+end
+
+function amounts.text_for(value)
+    return value ~= nil and tostring(value) or ""
+end
+
+-- Setting GUITextBox.Text moves the caret to the end (GUITextBox.cs:315): write only when it differs.
+function amounts.set_box_text(box, value)
+    if box.Text ~= value then box.Text = value end
+end
+
+function amounts.commit_value(al, pid, value)
+    local ok, saved, capped = pcall(item_prefs.set_amount, pid, value)
+    if not ok then
+        log_error_once("amounts.set", saved)
+        amounts.set_box_text(al.box, amounts.text_for(amounts.get(pid)))
+        al.was_selected = false
+        return
+    end
+    if capped then
+        ui.say(ui.fill(get_texts().desired_cap, item_prefs.MAX_AMOUNTS), M.MESSAGE_COLOR)
+        amounts.set_box_text(al.box, amounts.text_for(amounts.get(pid)))
+    else
+        amounts.set_box_text(al.box, amounts.text_for(saved))
+    end
+    al.was_selected = false
+end
+
+function amounts.commit_box(al, pid, text_override)
+    local raw = text_override ~= nil and text_override or al.box.Text
+    local value, valid = amounts.parse(raw)
+    if not valid then
+        amounts.set_box_text(al.box, amounts.text_for(amounts.get(pid)))
+        al.was_selected = false
+        return
+    end
+    amounts.commit_value(al, pid, value)
+end
+
+-- Starts from what the box currently shows (so clicking -/+ while typing uses the typed digits and focus loss
+-- before or after does not undo it or save twice). + on none gives 1; - stops at 0 (on none stays none).
+function amounts.step(al, pid, delta)
+    local base, valid = amounts.parse(al.box.Text)
+    if not valid then base = amounts.get(pid) end
+    local next_val
+    if delta > 0 then
+        next_val = base == nil and 1 or math.min(item_prefs.MAX_AMOUNT, base + delta)
+    else
+        if base == nil then
+            amounts.set_box_text(al.box, "")
+            al.was_selected = false
+            if al.box.Selected == true then pcall(function() al.box.Deselect() end) end
+            return
+        end
+        next_val = math.max(item_prefs.MIN_AMOUNT, base + delta)
+    end
+    amounts.commit_value(al, pid, next_val)
+    if al.box.Selected == true then pcall(function() al.box.Deselect() end) end
+    al.was_selected = false
+end
+
+function amounts.clear(al, pid)
+    amounts.commit_value(al, pid, nil)
+    if al.box.Selected == true then pcall(function() al.box.Deselect() end) end
+    al.was_selected = false
+end
+
+function amounts.sync_box(entry, pid)
+    local al = entry.amount_line
+    if type(al) ~= "table" then return end
+    if al.was_selected or al.box.Selected == true then return end
+    amounts.set_box_text(al.box, amounts.text_for(amounts.get(pid)))
+end
+
+function amounts.commit_row(view, pid, commit_valid)
+    if view == nil or view.entries == nil then return end
+    local entry = view.entries[pid]
+    local al = entry ~= nil and entry.amount_line or nil
+    if type(al) ~= "table" then return end
+    if al.was_selected or al.box.Selected == true then
+        if commit_valid then
+            try("amounts.commit", function() amounts.commit_box(al, pid) end)
+        end
+        al.was_selected = false
+        pcall(function() al.box.Deselect() end)
+    end
+end
+
+function amounts.commit_view(view, commit_valid)
+    if view == nil or view.expanded == nil then return end
+    for pid in pairs(view.expanded) do
+        amounts.commit_row(view, pid, commit_valid)
+    end
+end
+
+-- Polls only expanded rows' boxes in an open Manifest window: strips non-digits / >4 chars while typing and commits
+-- when it loses the keyboard: GUITextBox.Selected (GUITextBox.cs:128) drops, or the box is no longer drawn (scrolled
+-- away, or its row left the list), when the game takes the keyboard from it (GUI.cs:781) but it stays Selected.
+function amounts.poll(view)
+    for pid in pairs(view.expanded) do
+        local entry = view.entries[pid]
+        local al = entry ~= nil and entry.amount_line or nil
+        if type(al) == "table" then
+            local sel = al.box.Selected == true
+            if sel and al.was_selected and GUI.KeyboardDispatcher.Subscriber == nil then
+                amounts.commit_row(view, pid, true)
+            elseif sel then
+                local raw = al.box.Text
+                if type(raw) ~= "string" then raw = "" end
+                local clean = amounts.sanitize(raw)
+                if clean ~= raw then al.box.Text = clean end
+                al.was_selected = true
+            elseif al.was_selected then
+                al.was_selected = false
+                amounts.commit_box(al, pid)
+            end
+        end
+    end
+end
+
+function amounts.apply_total_color(entry, short)
+    local block = entry.total_block
+    if short then
+        pcall(function()
+            -- GUIStyle.Orange (GUIStyle.cs:272); OverrideTextColor + pressed/hover-selected so button hover keeps it
+            -- (GUITextBlock.cs:277-345, 538-544).
+            local c = Color(M.SHORT_COLOR[1], M.SHORT_COLOR[2], M.SHORT_COLOR[3], M.SHORT_COLOR[4])
+            block.OverrideTextColor(c)
+            block.PressedTextColor = c
+            block.HoverSelectedTextColor = c
+        end)
+    else
+        local def = entry.total_default_colors
+        if def ~= nil then
+            pcall(function()
+                block.TextColor = def.text
+                block.HoverTextColor = def.hover
+                block.PressedTextColor = def.pressed
+                block.SelectedTextColor = def.selected
+                block.HoverSelectedTextColor = def.hover_selected
+                block.DisabledTextColor = def.disabled
+            end)
+        end
+    end
+end
+
+-- Brings a row's total column to plain total or usable/desired (orange while short, tooltip when empty copies exist).
+function amounts.show_total(view, entry, pid, texts)
+    local desired = view.amounts_on and amounts.get(pid) or nil
+    local total = entry.row_total or 0
+    local empty = entry.row_empty or 0
+    local usable = math.max(0, total - empty)
+    local value = desired ~= nil and (tostring(usable) .. "/" .. tostring(desired)) or tostring(total)
+    local short = desired ~= nil and usable < desired
+    local tip = (desired ~= nil and empty > 0) and ui.fill(texts.desired_empty, empty) or nil
+    set_text(entry, "total_text", entry.total_block, value)
+    if entry.total_short ~= short then
+        amounts.apply_total_color(entry, short)
+        entry.total_short = short
+    end
+    if entry.total_tip ~= tip then
+        if tip ~= nil then
+            entry.total_block.ToolTip = make_rich_string(tip, false)
+            entry.total_block.CanBeFocused = true
+        else
+            entry.total_block.ToolTip = make_rich_string("", false)
+            entry.total_block.CanBeFocused = false
+        end
+        entry.total_tip = tip
+    end
+end
 
 -- Every holder of the row is a crew member: the game's search skips character inventories (MiniMap.cs:991).
 local function is_crew_only(row)
@@ -1538,17 +1772,34 @@ local function add_row(view, row, names, width, texts)
     end
 
     -- The name and the split are written once the layout has sized them, cut to fit (set_fit).
-    local name_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.37, 1.0), layout.RectTransform),
+    local name_width = amounts.NAME_WIDTH - (view.amounts_on and amounts.TOTAL_EXTRA or 0)
+    local name_block = GUI.TextBlock(GUI.RectTransform(Vector2(name_width, 1.0), layout.RectTransform),
         make_rich_string("", false), nil, GUI.Style.Font, GUI.Alignment.CenterLeft)
     name_block.CanBeFocused = false
     name_block.UserData = "qm_name"
 
-    entry.total_text = tostring(row.total)
-    local total_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.08, 1.0), layout.RectTransform),
-        make_rich_string(entry.total_text, false), nil, GUI.Style.Font, GUI.Alignment.CenterRight)
+    local total_width = amounts.TOTAL_WIDTH + (view.amounts_on and amounts.TOTAL_EXTRA or 0)
+    local total_block = GUI.TextBlock(GUI.RectTransform(Vector2(total_width, 1.0), layout.RectTransform),
+        make_rich_string("", false), nil, GUI.Style.Font, GUI.Alignment.CenterRight)
     total_block.CanBeFocused = false
     total_block.UserData = "qm_total"
+    pcall(function() total_block.AutoScaleHorizontal = true end)
+    pcall(function()
+        entry.total_default_colors = {
+            text = total_block.TextColor,
+            hover = total_block.HoverTextColor,
+            pressed = total_block.PressedTextColor,
+            selected = total_block.SelectedTextColor,
+            hover_selected = total_block.HoverSelectedTextColor,
+            disabled = total_block.DisabledTextColor,
+        }
+    end)
     entry.total_block = total_block
+    entry.row_total = row.total
+    entry.row_empty = amounts.empty_copies(row)
+    entry.total_short = false
+    entry.total_tip = nil
+    amounts.show_total(view, entry, pid, texts)
 
     local split_width = SPLIT_WIDTH + (view.locate_on and 0 or LOCATE_WIDTH) - (view.pins_on and PIN_WIDTH or 0)
     local split_block = GUI.TextBlock(GUI.RectTransform(Vector2(split_width, 1.0), layout.RectTransform),
@@ -1607,19 +1858,77 @@ local function add_row(view, row, names, width, texts)
 end
 
 -- Brings a built row's header up to date, writing only the texts that changed; a row whose signature
--- (manifest.finish_step) is unchanged only has its marker, Locate button and pin star checked.
+-- (manifest.finish_step) is unchanged only has its marker, total, amount box, Locate button and pin star checked.
 local function update_row(view, entry, row, names, texts)
     set_text(entry, "marker_text", entry.marker, view.expanded[row.pid] and "-" or "+")
     if row.sig == nil or entry.row_sig ~= row.sig then
-        set_text(entry, "total_text", entry.total_block, tostring(row.total))
+        entry.row_total = row.total
+        entry.row_empty = amounts.empty_copies(row)
         set_fit(entry, "split_text", entry.split_block, entry.split_fit, row_split(row, names, texts.conditions))
         entry.empty_row = row.total == 0
         entry.crew_only = not entry.empty_row and is_crew_only(row)
         entry.row_sig = row.sig
     end
+    amounts.show_total(view, entry, row.pid, texts)
+    amounts.sync_box(entry, row.pid)
     entry.prefab = row.prefab
     show_locate(entry, row.pid, texts)
     show_pin(entry, row.pid, texts)
+end
+
+-- An expanded row's first line (above its holders): Desired amount label with tooltip, text box (0..9999), -, +,
+-- Clear. Kept on entry.amount_line apart from entry.holder_lines so counts/holder updates never rebuild it.
+function amounts.add_line(view, pid, texts, width)
+    return try("amounts.line", function()
+        local content = view.list.Content
+        local layout = GUI.LayoutGroup(GUI.RectTransform(Point(width, line_height()), content.RectTransform), true,
+            GUI.Anchor.CenterLeft)
+        layout.RectTransform.Parent = nil
+        layout.Stretch = true
+        layout.RelativeSpacing = 0.01
+        layout.CanBeFocused = false
+        layout.UserData = "qm_amount_line:" .. pid
+
+        local indent = GUI.TextBlock(GUI.RectTransform(Vector2(0.08, 1.0), layout.RectTransform),
+            make_rich_string("", false))
+        indent.CanBeFocused = false
+
+        local label = GUI.TextBlock(GUI.RectTransform(Vector2(0.28, 1.0), layout.RectTransform),
+            make_rich_string(texts.desired_label, false), nil, GUI.Style.SmallFont or GUI.Style.Font,
+            GUI.Alignment.CenterLeft)
+        label.CanBeFocused = true -- required for tooltip on hover (GUI.MouseOn)
+        label.ToolTip = make_rich_string(texts.desired_tooltip, false)
+        label.UserData = "qm_amount_label"
+        pcall(function() label.AutoScaleHorizontal = true end)
+
+        local initial = amounts.text_for(amounts.get(pid))
+        local box = GUI.TextBox(GUI.RectTransform(Vector2(0.14, 0.9), layout.RectTransform), initial)
+        box.UserData = "qm_amount_box"
+        -- GUITextBox.MaxTextLength (GUITextBox.cs:163-178); per-frame polling also enforces 4 digits.
+        pcall(function() box.MaxTextLength = 4 end)
+
+        local al = { comp = layout, label = label, box = box, was_selected = false, }
+        -- GUITextBox.OnEnterPressed (GUITextBox.cs:56, 589; LuaConverters.cs:192-197): commits and deselects.
+        box.OnEnterPressed = function(_, text_val)
+            try("amounts.enter", function()
+                amounts.commit_box(al, pid, text_val)
+                pcall(function() box.Deselect() end)
+            end)
+            return true
+        end
+
+        al.less = ui.button(layout, 0.07, "-", "qm_amount_less", function() amounts.step(al, pid, -1) end, try)
+        al.more = ui.button(layout, 0.07, "+", "qm_amount_more", function() amounts.step(al, pid, 1) end, try)
+        al.clear = ui.button(layout, 0.14, texts.desired_clear, "qm_amount_clear", function() amounts.clear(al, pid) end,
+            try)
+
+        local spacer = GUI.TextBlock(GUI.RectTransform(Vector2(0.22, 1.0), layout.RectTransform),
+            make_rich_string("", false))
+        spacer.CanBeFocused = false
+
+        layout.Recalculate()
+        return al
+    end)
 end
 
 local function add_holder_line(view, row, line, names, texts, width)
@@ -1682,6 +1991,11 @@ local function walk_row(view, walk, row, names, texts)
         walk.keys[#walk.keys + 1] = row.pid
         return true
     end
+    if view.amounts_on and entry.amount_line == nil then
+        if walk.built >= M.ROWS_PER_FRAME then return false end
+        entry.amount_line = amounts.add_line(view, row.pid, texts, width) or false
+        walk.built = walk.built + 1
+    end
     local sig = row.holders_sig or manifest.holders_signature(row)
     if entry.holders_sig ~= sig then
         if entry.next_sig ~= sig then
@@ -1700,10 +2014,13 @@ local function walk_row(view, walk, row, names, texts)
         entry.next_sig = nil
     end
     walk.placed[#walk.placed + 1] = entry.button
+    if type(entry.amount_line) == "table" then
+        walk.placed[#walk.placed + 1] = entry.amount_line.comp
+    end
     for _, line_block in ipairs(entry.holder_lines) do
         walk.placed[#walk.placed + 1] = line_block
     end
-    walk.keys[#walk.keys + 1] = row.pid .. "\1" .. sig
+    walk.keys[#walk.keys + 1] = row.pid .. "\1" .. (type(entry.amount_line) == "table" and "1" or "0") .. "\1" .. sig
     return true
 end
 
@@ -1723,6 +2040,7 @@ render = function(view)
     end
     if view.width ~= width then
         -- Rows are sized (and their texts cut) in pixels: a new width builds them again.
+        amounts.commit_view(view, true)
         view.width = width
         view.entries = {}
         view.placeholders = {}
@@ -1733,7 +2051,7 @@ render = function(view)
     end
     local walk = view.walk
     if walk == nil then
-        ensure_display(view.pins_on)
+        ensure_display(view.pins_on, view.amounts_on)
         walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), cat = view.category, }
         view.walk = walk
         -- Dirty until the walk is done, so a walk that throws part way goes on next frame.
@@ -1743,7 +2061,7 @@ render = function(view)
         view.rendered_state = list_state()
         view.rendered_category = view.category
         view.rendered_locate = view.locate_on and locate.version() or 0
-        view.rendered_pins = view.pins_on and prefs_version() or 0
+        view.rendered_pins = (view.pins_on or view.amounts_on) and prefs_version() or 0
         update_category_buttons(view)
     end
     walk.built = 0
@@ -2289,6 +2607,7 @@ local function tick(dt)
 
     for id, view in pairs(views) do
         if shown_items[id] == nil then
+            amounts.commit_view(view, true)
             if view.item == nil or view.item.Removed == true then
                 views[id] = nil
             else
@@ -2329,6 +2648,8 @@ local function tick(dt)
         end
         if view ~= nil and not view.closed and (view.is_device or not held_hidden) then
             open[#open + 1] = view
+        elseif view ~= nil and not view.closed and held_hidden then
+            amounts.commit_view(view, true)
         end
     end
 
@@ -2362,6 +2683,7 @@ local function tick(dt)
     end
     hotkey_shown = false
     if is_campaign_ui_open() then
+        for _, view in ipairs(open) do amounts.commit_view(view, true) end
         open = {}
     end
     -- What Escape closes (on_escape).
@@ -2490,6 +2812,7 @@ local function tick(dt)
     local locate_on = switch_on(M.LOCATE_SETTING)
     local finder_on = switch_on(M.FINDER_SETTING)
     local pins_on = switch_on(M.PINS_SETTING)
+    local amounts_on = switch_on(M.AMOUNTS_SETTING)
     -- The Item Finder tab off hides every tablet's finder: a row located on one is dropped, its search cleared, and
     -- Locate no longer searches on one (at once, from the last pass's devices).
     if finder_on ~= devices_finder_on then hand_devices(finder_on) end
@@ -2499,8 +2822,15 @@ local function tick(dt)
         locate.check()
         locate_version = locate.version()
     end
-    ensure_display(pins_on)
-    local pins_version = pins_on and prefs_version() or 0
+    if amounts_on then
+        for _, view in ipairs(open) do
+            if view.tab == M.TAB_MANIFEST and view.amounts_on then
+                try("amounts.poll", function() amounts.poll(view) end)
+            end
+        end
+    end
+    ensure_display(pins_on, amounts_on)
+    local pins_version = (pins_on or amounts_on) and prefs_version() or 0
     local state = list_state()
     local drawing = false
     for _, view in ipairs(open) do
@@ -2523,10 +2853,12 @@ local function tick(dt)
                 end
             end
         end
-        if view.locate_on ~= locate_on or view.pins_on ~= pins_on then
-            -- The Locate or Pin column shown or hidden: the rows are built again (as for a new width).
+        if view.locate_on ~= locate_on or view.pins_on ~= pins_on or view.amounts_on ~= amounts_on then
+            -- Column visibility or widths changed: the rows are built again (as for a new width).
+            if view.amounts_on and not amounts_on then amounts.commit_view(view, false) end
             view.locate_on = locate_on
             view.pins_on = pins_on
+            view.amounts_on = amounts_on
             view.width = nil
             if not locate_on then locate.drop() end
         end
@@ -2609,6 +2941,7 @@ end
 -- this round's counts (a campaign keeps its GameSession between rounds). A pass in progress is dropped, and so are
 -- the located row and the finder devices (locate.reset).
 function M.round_end()
+    for _, view in ipairs(all_views()) do amounts.commit_view(view, true) end
     locate.reset()
     if hotkey_open then close_view(hotkey_view) end
     hotkey_tablet = nil
@@ -2713,6 +3046,11 @@ M.quality_names = get_quality_names
 M.update_category_buttons = function(view) update_category_buttons(view) end
 M.find_switches = find_switches
 M.read_switch = read_switch
+
+-- Whether DesiredAmountsEnabled is on, read live (shared with materials.lua).
+function M.is_amounts_enabled()
+    return switch_on(M.AMOUNTS_SETTING)
+end
 
 -- The last complete Manifest count of the submarine: its rows (nil before the first, and while another place is listed
 -- or counted), { [pid] = row } and its sequence number (bumped at each complete pass of the submarine).

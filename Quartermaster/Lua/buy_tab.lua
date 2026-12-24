@@ -221,6 +221,7 @@ local function get_texts()
             buy_suggest_short_cart = text("quartermaster.buysuggestshortcart",
                 "Suggested up to [money], what the rest of the cart leaves; some are still short."),
             buy_suggest_info = text("quartermaster.buysuggestinfo", "[count] aboard, [keep] recommended."),
+            buy_suggest_desired = text("quartermaster.buysuggestdesired", "[count] aboard, [keep] desired."),
             buy_not_sold = text("quartermaster.buynotsold", "None to buy here now."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
@@ -541,11 +542,12 @@ local function say_suggest(pending, message)
     if message ~= nil then say(message) end
 end
 
--- The fill for the click waiting in bv (pending), from the count and the read now shown: each common material (used by
--- materials.COMMON_RECIPES recipes or more) below its level that a store here sells with the reputation met gets copies
--- up to its level within the budget (min(BuySuggestSpend percent of the money, rounded down, the money less the rest of
--- the cart)), worked out over the next frames (buy.new_suggest_fill; suggest_apply once done). Nothing below its level:
--- says so, the click ends and nothing changes.
+-- The fill for the click waiting in bv (pending), from the count and the read now shown: each type with a desired
+-- amount (above 0, material or not) and each common material (used by materials.COMMON_RECIPES recipes or more) below
+-- its target that a store here sells with the reputation met gets copies up to its target within the budget
+-- (min(BuySuggestSpend percent of the money, rounded down, the money less the rest of the cart)), worked out over the
+-- next frames (buy.new_suggest_fill; suggest_apply once done). Nothing below its target: says so, the click ends and
+-- nothing changes.
 local function suggest_plan(bv, pending)
     local texts = get_texts()
     local counts, prefabs = materials.counts()
@@ -563,31 +565,62 @@ local function suggest_plan(bv, pending)
     local scale = materials.scale()
     local by_lower = {}
     for _, group in ipairs(buy_result.groups) do by_lower[string.lower(group.pid)] = group end
-    local wants, info, missing, filled = {}, {}, {}, {}
+    local rows_by_lower = {}
+    for _, row in ipairs(rows) do rows_by_lower[string.lower(row.pid)] = row end
+    local wants, wants_n = {}, 0
+    local info = {}
+    local missing, missing_n = {}, 0
+    local filled = {}
     local any = false
-    for lpid, n in pairs(counts) do
-        local keep = materials.keep_level(n, scale)
+    local function consider(lpid)
+        local n = counts[lpid] or 0
+        local keep, custom = materials.target(lpid, scale)
+        if keep == nil or keep <= 0 then return end
         local group = by_lower[lpid]
-        local prefab = prefabs[lpid]
-        local pid = group ~= nil and group.pid or (prefab ~= nil and tostring(prefab.Identifier) or lpid)
-        local row = rows_by_pid[pid]
-        local aboard = (row ~= nil and row.total or 0) + (departure[lpid] or 0)
-        local common = n >= materials.COMMON_RECIPES
-        if keep ~= nil and aboard < keep then
+        local prefab = prefabs[lpid] or (group ~= nil and group.prefab or nil)
+        local row = (group ~= nil and rows_by_pid[group.pid]) or rows_by_lower[lpid]
+        if prefab == nil and row ~= nil then prefab = row.prefab end
+        local pid = group ~= nil and group.pid or (row ~= nil and row.pid)
+            or (prefab ~= nil and tostring(prefab.Identifier) or lpid)
+        local raw_aboard = row ~= nil and row.total or 0
+        local usable_aboard = custom and math.max(0, raw_aboard - materials.empty_count(row)) or raw_aboard
+        local aboard = usable_aboard + (departure[lpid] or 0)
+        local fill_it = custom or n >= materials.COMMON_RECIPES
+        if aboard < keep then
             if group ~= nil and group.best ~= nil then
                 any = true
-                info[pid] = { aboard = aboard, keep = keep, }
-                if common then
-                    wants[#wants + 1] = { pid = pid, keep = keep, aboard = aboard, n = n, group = group, }
+                info[pid] = { aboard = aboard, keep = keep, custom = custom, }
+                if fill_it then
+                    wants_n = wants_n + 1
+                    wants[wants_n] = { pid = pid, keep = keep, aboard = aboard, n = n, group = group, }
                     filled[pid] = true
                 end
-            elseif common and prefab ~= nil then
-                any = true
-                local shown = buy_describe(prefab, pid)
-                missing[#missing + 1] = { pid = pid, name = shown.name, lower_name = shown.name:lower(), icon = shown.icon,
-                    categories = shown.categories, aboard = aboard, keep = keep, }
+            elseif fill_it then
+                if prefab ~= nil then
+                    any = true
+                    local shown = buy_describe(prefab, pid)
+                    missing_n = missing_n + 1
+                    missing[missing_n] = { pid = pid, name = shown.name, lower_name = shown.name:lower(),
+                        icon = shown.icon, categories = shown.categories, aboard = aboard, keep = keep,
+                        custom = custom, }
+                elseif custom and win.item_prefs ~= nil then
+                    local desc = win.try("Buy.suggest.describe", function()
+                        return win.item_prefs.describe_pid(lpid, win.manifest.category_set)
+                    end)
+                    if desc ~= nil then
+                        any = true
+                        missing_n = missing_n + 1
+                        missing[missing_n] = { pid = desc.pid, name = desc.name, lower_name = desc.name:lower(),
+                            icon = desc.icon, categories = desc.categories, aboard = aboard, keep = keep,
+                            custom = custom, }
+                    end
+                end
             end
         end
+    end
+    for lpid in pairs(counts) do consider(lpid) end
+    for lpid in pairs(materials.desired_amounts()) do
+        if counts[lpid] == nil then consider(lpid) end
     end
     if not any then
         bv.pending = nil
@@ -983,7 +1016,8 @@ local function add_buy_missing(bv, m, texts)
 end
 
 local function info_text(texts, info)
-    return fill_tag(fill(texts.buy_suggest_info, info.aboard), "keep", info.keep)
+    local template = info.custom and texts.buy_suggest_desired or texts.buy_suggest_info
+    return fill_tag(fill(template, info.aboard), "keep", info.keep)
 end
 
 local function may_build(walk, deadline)

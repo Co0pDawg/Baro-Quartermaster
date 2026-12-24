@@ -14,6 +14,7 @@
     <Setting Name="FinderTab" Type="bool" Value="true" />
     <Setting Name="LocateButton" Type="bool" Value="true" />
     <Setting Name="ManifestPins" Type="bool" Value="true" />
+    <Setting Name="DesiredAmountsEnabled" Type="bool" Value="true" />
     <Setting Name="SellFromWindow" Type="bool" Value="true" />
     <Setting Name="QuickSell" Type="bool" Value="false" />
     <Setting Name="SellNeedsMerchant" Type="bool" Value="false" />
@@ -54,5 +55,7 @@
     <Setting Name="OrganizeSortByCabinet" Type="string" Value="" ShowInMenus="false" />
     <!-- Item types pinned on the Manifest, set by each row's star button; Lua keeps it here, so it is not in the menu. -->
     <Setting Name="ManifestPinned" Type="string" Value="" ShowInMenus="false" />
+    <!-- Desired amounts per item type on the Manifest, set on each expanded row; Lua keeps it here, so it is not in the menu. -->
+    <Setting Name="DesiredAmounts" Type="string" Value="" ShowInMenus="false" />
   </Settings>
 </Configuration>

@@ -69,6 +69,68 @@ function M.keep_level(n, scale)
     return math.ceil(keep * (M.SUGGEST_SCALES[scale] or 1))
 end
 
+-- Empty copies in a Manifest row (row.by_condition[variant].empty), 0 when absent.
+function M.empty_count(row)
+    if row == nil or row.by_condition == nil then return 0 end
+    local empty = 0
+    for _, states in pairs(row.by_condition) do
+        empty = empty + (states.empty or 0)
+    end
+    return empty
+end
+
+-- Whether DesiredAmountsEnabled is on and item_prefs is available (isolated: an error logs once and turns it off).
+function M.amounts_enabled()
+    if win == nil or win.item_prefs == nil or win.is_amounts_enabled == nil then return false end
+    local ok, on = pcall(win.is_amounts_enabled)
+    if not ok then
+        win.log_error_once("DesiredAmounts.switch", on)
+        return false
+    end
+    return on == true
+end
+
+-- A key that changes whenever DesiredAmountsEnabled toggles or any desired amount changes (false while off or failing),
+-- so tabs refresh tooltips only on a change and never per frame.
+function M.amounts_key()
+    if not M.amounts_enabled() then return false end
+    local ok, v = pcall(win.item_prefs.version)
+    if not ok then
+        win.log_error_once("DesiredAmounts.version", v)
+        return false
+    end
+    return type(v) == "number" and v or 0
+end
+
+-- Read-only { [lower-case pid] = desired amount } while DesiredAmountsEnabled is on, else {}.
+function M.desired_amounts()
+    if not M.amounts_enabled() then return {} end
+    local ok, map = pcall(win.item_prefs.amounts)
+    if not ok then
+        win.log_error_once("DesiredAmounts.amounts", map)
+        return {}
+    end
+    return type(map) == "table" and map or {}
+end
+
+-- Target of an item type and whether it is the player's own desired amount: the player's number as typed (never scaled
+-- by SellSuggestKeep) when DesiredAmountsEnabled is on and one is set, else keep_level(counts[lpid], scale), else nil.
+-- Shared by Sell, Buy and the Outpost add-on.
+function M.target(pid, scale)
+    if pid == nil then return nil, false end
+    local lpid = string.lower(tostring(pid))
+    if M.amounts_enabled() then
+        local ok, num = pcall(win.item_prefs.amount, lpid)
+        if not ok then
+            win.log_error_once("DesiredAmounts.target", num)
+        elseif type(num) == "number" then
+            return num, true
+        end
+    end
+    if counts == nil then return nil, false end
+    return M.keep_level(counts[lpid], scale or M.scale()), false
+end
+
 -- The recipe scan --------------------------------------------------------------------------------------------------
 
 local function lower_id(id)

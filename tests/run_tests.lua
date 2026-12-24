@@ -1101,8 +1101,17 @@ local function new_env(opts)
     GUI.TextBox = function(rt, text)
         local tb = new_gui_component("Barotrauma.GUITextBox", rt)
         tb.Text = text or ""
+        tb.Selected = false
         tb.deselects = 0
-        function tb.Deselect() tb.deselects = tb.deselects + 1 end
+        function tb.Select()
+            tb.Selected = true
+            GUI.KeyboardDispatcher.Subscriber = tb
+        end
+        function tb.Deselect()
+            tb.deselects = tb.deselects + 1
+            tb.Selected = false
+            if GUI.KeyboardDispatcher.Subscriber == tb then GUI.KeyboardDispatcher.Subscriber = nil end
+        end
         return tb
     end
     GUI.Image = function(rt, sprite, _scale_to_fit)
@@ -1486,6 +1495,7 @@ local function new_env(opts)
         FinderTab = { _kind = "bool", Value = true, },
         LocateButton = { _kind = "bool", Value = true, },
         ManifestPins = { _kind = "bool", Value = true, },
+        DesiredAmountsEnabled = { _kind = "bool", Value = true, },
         SellFromWindow = { _kind = "bool", Value = true, },
         QuickSell = { _kind = "bool", Value = false, },
         SellNeedsMerchant = { _kind = "bool", Value = false, },
@@ -1505,6 +1515,7 @@ local function new_env(opts)
             _options = { Name = true, Category = true, Quantity = true, Quality = true, Condition = true, }, },
         OrganizeSortByCabinet = { _kind = "string", Value = "", },
         ManifestPinned = { _kind = "string", Value = "", },
+        DesiredAmounts = { _kind = "string", Value = "", },
     }
     -- A string setting's TrySetValue: false for a value equal to the current one (SettingEntry.TrySetValue).
     function env.settings.OrganizeSortByCabinet.TrySetValue(v)
@@ -1515,6 +1526,11 @@ local function new_env(opts)
     function env.settings.ManifestPinned.TrySetValue(v)
         if v == env.settings.ManifestPinned.Value then return false end
         env.settings.ManifestPinned.Value = v
+        return true
+    end
+    function env.settings.DesiredAmounts.TrySetValue(v)
+        if v == env.settings.DesiredAmounts.Value then return false end
+        env.settings.DesiredAmounts.Value = v
         return true
     end
     function env.settings.Hotkey.IsHit() return env.settings.Hotkey.hit end
@@ -5767,7 +5783,7 @@ run_test("QM16 changes inside collapsed rows redraw nothing; a count change rewr
     -- Expanding or collapsing a row rebuilds no other row.
     created = env.gui_created
     qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
-    eq("QM16 expanding builds only the holder line (a layout group and three text blocks)", env.gui_created, created + 4)
+    eq("QM16 expanding builds only the desired-amount line and holder line", env.gui_created, created + 12)
     created = env.gui_created
     qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
     qm_find(view.list.Content, "qm_row:divingknife").OnClicked()
@@ -5988,17 +6004,20 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         table.concat(declared, ","),
         "SellingEnabled:bool=true,StoreQualityLines:bool=true,HotkeyEnabled:bool=true,Hotkey:control=F5,"
         .. "HotkeyNeedsTablet:bool=true,FinderTab:bool=true,LocateButton:bool=true,ManifestPins:bool=true,"
+        .. "DesiredAmountsEnabled:bool=true,"
         .. "SellFromWindow:bool=true,QuickSell:bool=false,"
         .. "SellNeedsMerchant:bool=false,SellSuggest:bool=true,SellSuggestKeep:listString=Normal,"
         .. "BuyingEnabled:bool=false,BuyNeedsMerchant:bool=false,BuyDelivery:listString=Cargo,"
         .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,"
         .. "OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
         .. "OrganizeSort:listString=Name,OrganizePackSmall:bool=true,OrganizeOnClose:bool=false,"
-        .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=,ManifestPinned:string=")
-    -- The cabinets' own sort orders and Manifest pins are hidden settings: kept between runs, never shown in the menu.
+        .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=,ManifestPinned:string=,DesiredAmounts:string=")
+    -- The cabinets' own sort orders, Manifest pins and desired amounts are hidden settings: never shown in the menu.
     check("QM20 the cabinets' sort orders are hidden", settings:find('<Setting Name="OrganizeSortByCabinet" Type="string" '
         .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
     check("QM20 the Manifest pins are hidden", settings:find('<Setting Name="ManifestPinned" Type="string" '
+        .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
+    check("QM20 the desired amounts are hidden", settings:find('<Setting Name="DesiredAmounts" Type="string" '
         .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
     -- The test settings (env.settings) mirror the file's.
     local stub_settings = new_env({}).settings
@@ -6032,12 +6051,14 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         .. 'Max="100" Steps="10"', 1, true) ~= nil)
     local english = read(mod_dir .. "/Texts/English.xml")
     for _, name in ipairs({ "SellingEnabled", "StoreQualityLines", "HotkeyEnabled", "Hotkey", "HotkeyNeedsTablet",
-        "FinderTab", "LocateButton", "ManifestPins", "SellFromWindow", "QuickSell", "SellNeedsMerchant", "SellSuggest",
+        "FinderTab", "LocateButton", "ManifestPins", "DesiredAmountsEnabled", "SellFromWindow", "QuickSell",
+        "SellNeedsMerchant", "SellSuggest",
         "SellSuggestKeep",
         "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery", "BuySuggest", "BuySuggestSpend",
         "OrganizeEnabled",
         "OrganizeKeepStacks", "OrganizeSort",
-        "OrganizePackSmall", "OrganizeOnClose", "OrganizeFreeSlots", "OrganizeSortByCabinet", "ManifestPinned", }) do
+        "OrganizePackSmall", "OrganizeOnClose", "OrganizeFreeSlots", "OrganizeSortByCabinet", "ManifestPinned",
+        "DesiredAmounts", }) do
         for _, field in ipairs({ "DisplayName", "Description", "Tooltip", "DisplayCategory", }) do
             local tag = ("Quartermaster." .. name .. "." .. field):gsub("%.", "%%.")
             check("QM20 text " .. name .. "." .. field, english:find("<" .. tag .. ">[^<]+</" .. tag .. ">") ~= nil)
@@ -7383,8 +7404,8 @@ run_test("QM51 a text too long for its column is cut to the column's width with 
     local view = Quartermaster.tablet.get_views()[W.tablet.ID]
     local row = qm_find(view.list.Content, "qm_row:swarmtorpedoammobox_explosive")
     local name_block = row.FindChild("qm_name", true)
-    eq("QM51 the name, cut at 191 px (28 characters of 6.8 px)", name_block.Text.SanitizedValue,
-        "High-Explosive Swarm Torp...")
+    eq("QM51 the name, cut at 176 px (25 characters of 6.8 px)", name_block.Text.SanitizedValue,
+        "High-Explosive Swarm T...")
     qm_check_cut("QM51 name", name_block, QM_BOX_NAME)
     local split = "2 Masterwork · 1 Masterwork (empty) · 1 Excellent · 1 Good (low) · 1 Normal (partial)"
     qm_check_cut("QM51 split", row.FindChild("qm_split", true), split)
@@ -7476,8 +7497,8 @@ run_test("QM52 the cut uses the column's real width: padding is left out and the
     qm_think(env)
     local view = Quartermaster.tablet.get_views()[W.tablet.ID]
     local name_block = qm_find(view.list.Content, "qm_row:swarmtorpedoammobox_explosive").FindChild("qm_name", true)
-    eq("QM52 191 px less 20 of padding, 8 px a character: 21 characters", name_block.Text.SanitizedValue,
-        "High-Explosive Swa...")
+    eq("QM52 176 px less 20 of padding, 8 px a character: 19 characters", name_block.Text.SanitizedValue,
+        "High-Explosive S...")
     qm_check_cut("QM52 name", name_block, QM_BOX_NAME)
 end)
 
@@ -7509,7 +7530,7 @@ run_test("QM53 the cut is the longest start that fits whatever the characters' w
         local block = qm_find(view.list.Content, "qm_row:" .. id).FindChild("qm_name", true)
         qm_check_cut("QM53 " .. id, block, names[id])
     end
-    eq("QM53 191 px holds 10 capitals and the ...", qm_row_text(view, "allwide", "qm_name"), string.rep("W", 10) .. "...")
+    eq("QM53 176 px holds 9 capitals and the ...", qm_row_text(view, "allwide", "qm_name"), string.rep("W", 9) .. "...")
 end)
 
 -- Locate (locate.lua) ------------------------------------------------------------------------------
@@ -20101,7 +20122,7 @@ local function buy_tests()
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 55)
+        eq("BY13 every text read", n, 56)
     end)
 
     run_test("BY14 timing: 4 stores selling 400 item types each (vanilla merchants list up to about 370): the read spread "
@@ -20972,6 +20993,169 @@ local function buy_tests()
             check("BS1b buy_tab.lua failing: Sell suggests", sg_cart() ~= "", sg_cart())
         end)
 
+        run_test("DA5 Buy Suggest with desired amounts: Iron 63 (28 aboard -> 35), fuel rods (8 full + 5 empty -> 2), "
+            .. "non-material ammo box, material at 0 never bought, missing greyed row, unknown mod item, budget/share "
+            .. "order, Less/More ignored, round-trip Buy<->Sell, switch off equals 0.3.0", function()
+            local env, W, view = bs_ready(nil, {
+                money = 100000,
+                aboard = { steel = 28, plastic = 32, rubber = 16, aluminium = 64, flashpowder = 8, },
+                stock = {
+                    steel = { { "merchantcity", 60, 10, }, },
+                    plastic = { { "merchantcity", 40, 10, }, },
+                    rubber = { { "merchantcity", 40, 10, }, },
+                    aluminium = {},
+                    flashpowder = { { "merchantcity", 20, 10, }, },
+                },
+                edit = function(e, world)
+                    world.P.iron = world.prefab("iron", "Iron", QM_CAT.Material)
+                    sg_prefab(e, world.P.iron, { "smallitem", })
+                    for _ = 1, 28 do world.sellable(world.P.iron, 0) end
+                    world.stock("merchantcity", world.P.iron, 60, 10)
+
+                    world.P.fuelrod = world.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+                    sg_prefab(e, world.P.fuelrod, { "smallitem", })
+                    for _ = 1, 7 do world.sellable(world.P.fuelrod, 0) end
+                    -- 1 partial (50% -> usable) + 5 empty (0% -> NOT usable): 8 usable, 5 empty.
+                    local part = world.sellable(world.P.fuelrod, 0)
+                    part.ConditionPercentage = 50
+                    for _ = 1, 5 do
+                        local emp = world.sellable(world.P.fuelrod, 0)
+                        emp.ConditionPercentage = 0
+                    end
+                    world.stock("merchantcity", world.P.fuelrod, 20, 25)
+
+                    world.P.ammobox = world.prefab("coilgunammobox", "Coilgun Ammo Box", QM_CAT.Weapon)
+                    sg_prefab(e, world.P.ammobox, { "ammobox", })
+                    world.sellable(world.P.ammobox, 0)
+                    world.stock("merchantcity", world.P.ammobox, 10, 40)
+
+                    world.P.nosell = world.prefab("raremask", "Rare Mask", QM_CAT.Diving)
+                    sg_prefab(e, world.P.nosell, {})
+                end,
+            })
+            env.settings.BuySuggestSpend.Value = 100
+            local prefs = Quartermaster.tablet.item_prefs
+            -- Iron: desired 63 (28 aboard -> buy 35). Fuel rod: desired 10 (8 usable + 5 empty -> buy 2).
+            -- Ammo box (neither material nor common): desired 4 (1 aboard -> buy 3).
+            -- Steel (common material, 28 aboard < 64): desired 0 -> MUST NOT be bought!
+            -- Rare Mask: desired 5, 0 aboard, no store sells -> greyed missing row.
+            -- Unknown mod item: desired 7 -> silently ignored, no row, no error.
+            prefs.set_amount("iron", 63)
+            prefs.set_amount("fuelrod", 10)
+            prefs.set_amount("coilgunammobox", 4)
+            prefs.set_amount("steel", 0)
+            prefs.set_amount("raremask", 5)
+            prefs.set_amount("unknown_mod_buy_item", 7)
+
+            -- Suggest keeps on Less and More must NOT change types with a desired amount.
+            env.settings.SellSuggestKeep.Value = "Less"
+            bs_suggest(env, view)
+            eq("DA5 Buy Suggest cart (Less)", bw_cart(),
+                "coilgunammobox/merchantcity=3,fuelrod/merchantcity=2,iron/merchantcity=35")
+            eq("DA5 Iron info line", bs_info(view, "iron"), "28 aboard, 63 desired.")
+            eq("DA5 Fuel Rod info line counts usable only", bs_info(view, "fuelrod"), "8 aboard, 10 desired.")
+            eq("DA5 Ammo Box info line", bs_info(view, "coilgunammobox"), "1 aboard, 4 desired.")
+            eq("DA5 Steel at 0 not listed or bought", bs_info(view, "steel"), nil)
+            eq("DA5 Rare Mask greyed missing row", bs_missing(view, "raremask"),
+                "Rare Mask(grey)|0 aboard, 5 desired.(grey)|None to buy here now.(grey)")
+            eq("DA5 unknown mod item not listed", bs_missing(view, "unknown_mod_buy_item"), nil)
+
+            env.settings.SellSuggestKeep.Value = "More"
+            view.buy.clear.OnClicked()
+            bw_settle(env, view)
+            bs_suggest(env, view)
+            eq("DA5 Iron unchanged under More", bw_get().cart["iron\1merchantcity"], 35)
+            eq("DA5 Fuel Rod unchanged under More", bw_get().cart["fuelrod\1merchantcity"], 2)
+            eq("DA5 Ammo Box unchanged under More", bw_get().cart["coilgunammobox\1merchantcity"], 3)
+            eq("DA5 Steel at 0 still not bought under More", bw_get().cart["steel\1merchantcity"], nil)
+
+            -- Round-trip: buy up to the desired amounts, then Sell Suggest offers none of them!
+            env.settings.SellSuggestKeep.Value = "Normal"
+            view.buy.clear.OnClicked()
+            bw_settle(env, view)
+            bs_suggest(env, view)
+            local box = bw_confirm(env, view)
+            box.Buttons[1].OnClicked()
+            bw_settle(env, view)
+            view.tab_buttons.manifest.OnClicked()
+            qm_refresh(env)
+            sl_open(env, view)
+            sg_scan(env, view)
+            for _ = 1, 5 do qm_frame(env) end
+            view.sell.suggest.OnClicked()
+            sl_settle(env, view)
+            eq("DA5 round-trip: Iron not offered on Sell", Quartermaster.sell_tab.get_sell().cart[sl_key("iron", 0)], nil)
+            eq("DA5 round-trip: Fuel Rod not offered on Sell", Quartermaster.sell_tab.get_sell().cart[sl_key("fuelrod", 0)], nil)
+            eq("DA5 round-trip: Ammo Box not offered on Sell",
+                Quartermaster.sell_tab.get_sell().cart[sl_key("coilgunammobox", 0)], nil)
+            eq("DA5 round-trip: Steel at 0 offers all 28", Quartermaster.sell_tab.get_sell().cart[sl_key("steel", 0)], 28)
+
+            -- Reverse round-trip: add 5 extra Ammo Boxes (now 9 aboard, desired 4), sell 5 via Sell Suggest, then Buy
+            -- Suggest buys 0 Ammo Boxes!
+            for _ = 1, 5 do W.sellable(W.P.ammobox, 0) end
+            view.sell.clear.OnClicked()
+            sl_settle(env, view)
+            view.tab_buttons.manifest.OnClicked()
+            qm_refresh(env)
+            sl_open(env, view)
+            env.advance(env.now + Quartermaster.sell_tab.sell.READ_INTERVAL + 1)
+            sl_settle(env, view)
+            view.sell.suggest.OnClicked()
+            sl_settle(env, view)
+            eq("DA5 reverse round-trip: Sell Suggest offers 5 Ammo Boxes",
+                Quartermaster.sell_tab.get_sell().cart[sl_key("coilgunammobox", 0)], 5)
+            local removed = 0
+            for _, it in ipairs(W.sub_items) do
+                if it.Prefab == W.P.ammobox and it.Removed ~= true and removed < 5 then
+                    it.Removed = true
+                    removed = removed + 1
+                end
+            end
+            bw_open(env, view)
+            view.buy.clear.OnClicked()
+            bw_settle(env, view)
+            bs_suggest(env, view)
+            eq("DA5 reverse round-trip: Buy Suggest buys 0 Ammo Boxes", bw_get().cart["coilgunammobox\1merchantcity"], nil)
+
+            -- Budget share order with desired amounts: tight budget goes to lowest share of target first.
+            local env2, _, view2 = bs_ready(nil, {
+                money = 100,
+                aboard = { steel = 64, plastic = 64, rubber = 32, aluminium = 64, flashpowder = 16, },
+                stock = {
+                    steel = { { "merchantcity", 20, 10, }, },
+                    plastic = { { "merchantcity", 20, 10, }, },
+                    rubber = { { "merchantcity", 20, 10, }, },
+                    aluminium = { { "merchantcity", 20, 10, }, },
+                    flashpowder = { { "merchantcity", 20, 10, }, },
+                },
+                edit = function(e, world)
+                    world.P.boxa = world.prefab("boxa", "Box A", QM_CAT.Weapon)
+                    world.P.boxb = world.prefab("boxb", "Box B", QM_CAT.Weapon)
+                    sg_prefab(e, world.P.boxa, {})
+                    sg_prefab(e, world.P.boxb, {})
+                    for _ = 1, 5 do world.sellable(world.P.boxa, 0) end -- 5/10 = 50%
+                    world.sellable(world.P.boxb, 0) -- 1/10 = 10%
+                    world.stock("merchantcity", world.P.boxa, 10, 10)
+                    world.stock("merchantcity", world.P.boxb, 10, 10)
+                end,
+            })
+            env2.settings.BuySuggestSpend.Value = 40 -- budget = 40 mk = 4 copies at 10 mk
+            Quartermaster.tablet.item_prefs.set_amount("boxa", 10)
+            Quartermaster.tablet.item_prefs.set_amount("boxb", 10)
+            bs_suggest(env2, view2)
+            eq("DA5 budget order: lowest share first", bw_cart(), "boxb/merchantcity=4")
+
+            -- Switch DesiredAmountsEnabled off: Buy Suggest ignores desired amounts and matches 0.3.0.
+            env2.settings.DesiredAmountsEnabled.Value = false
+            view2.buy.clear.OnClicked()
+            bw_settle(env2, view2)
+            bs_suggest(env2, view2)
+            eq("DA5 switch off: no custom items bought", bw_cart(), "")
+            eq("DA5 switch off: says nothing below recommended", bw_last_message(env2),
+                "Nothing is below its recommended level.")
+            eq("DA5 nothing logged", #qm_tablet_logs(env) + #qm_tablet_logs(env2), 0)
+        end)
+
         run_test("BS5e buy.suggest_fill alone: lowest share first, ties to more recipes then identifier; a copy that does "
             .. "not fit passes that material over and the others go on; the multiplayer cap through max_of", function()
             local buy = Quartermaster.buy_tab and Quartermaster.buy_tab.buy or nil
@@ -21706,7 +21890,7 @@ local function panel_fix_tests()
         end
         table.sort(features)
         eq("QM20b the Features category", table.concat(features, ","),
-            "BuyingEnabled,FinderTab,LocateButton,ManifestPins,OrganizeEnabled,SellingEnabled")
+            "BuyingEnabled,DesiredAmountsEnabled,FinderTab,LocateButton,ManifestPins,OrganizeEnabled,SellingEnabled")
     end)
 
     run_test("QM79 the module list could not be read: one line says so, nothing is loaded, no hook or patch is added",
@@ -23036,10 +23220,10 @@ local function pin_tests()
         local width = layout.RectTransform.NonScaledSize.X
         eq("PN1 split width: 0.29", row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
             math.floor(width * 0.29))
-        eq("PN1 name keeps 0.37", row.FindChild("qm_name", true).RectTransform.NonScaledSize.X,
-            math.floor(width * 0.37))
-        eq("PN1 total keeps 0.08", row.FindChild("qm_total", true).RectTransform.NonScaledSize.X,
-            math.floor(width * 0.08))
+        eq("PN1 name takes 0.34 with DesiredAmountsEnabled on", row.FindChild("qm_name", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.34))
+        eq("PN1 total takes 0.11 with DesiredAmountsEnabled on", row.FindChild("qm_total", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.11))
         eq("PN1 locate keeps 0.10", qm_locate_button(view, "revolver").RectTransform.NonScaledSize.X,
             math.floor(width * 0.10))
         eq("PN1 pin takes 0.05", pn_button(view, "revolver").RectTransform.NonScaledSize.X,
@@ -23089,7 +23273,7 @@ local function pin_tests()
     run_test("PN2 order, unpin without rescan, reload persistence, and add-on places", function()
         local env = new_env({ multiplayer = false, })
         env.load_mod()
-        local W = qm_world(env)
+        local W = qm_tf_world(env)
         qm_think(env)
         local view = qm_tablet_view(W)
         local scans = W.sub_scans
@@ -23601,6 +23785,682 @@ local function pin_tests()
     end)
 end
 pin_tests()
+
+-- Desired amounts per item (Quartermaster 0.4.0, part 2) --------------------------------------------
+local function desired_amount_tests()
+    local function da_logs(env, needle)
+        local n = 0
+        for _, line in ipairs(env.logs) do
+            if line:find("desired amounts", 1, true) and (needle == nil or line:find(needle, 1, true)) then
+                n = n + 1
+            end
+        end
+        return n
+    end
+
+    local function da_expand(env, view, pid)
+        local row = qm_find(view.list.Content, "qm_row:" .. pid)
+        assert(row ~= nil, "row not found: " .. pid)
+        GUI.MouseOn = row.FindChild("qm_name", true)
+        row.OnClicked()
+        GUI.MouseOn = nil
+        qm_frame(env)
+    end
+
+    local function da_line(view, pid)
+        return qm_find(view.list.Content, "qm_amount_line:" .. pid)
+    end
+
+    local function da_parts(view, pid)
+        local line = da_line(view, pid)
+        assert(line ~= nil, "amount line not found: " .. pid)
+        return {
+            line = line,
+            label = line.FindChild("qm_amount_label", true),
+            box = line.FindChild("qm_amount_box", true),
+            less = line.FindChild("qm_amount_less", true),
+            more = line.FindChild("qm_amount_more", true),
+            clear = line.FindChild("qm_amount_clear", true),
+        }
+    end
+
+    run_test("DA1 number line: label/tooltip/controls, digits<=4, Enter/blur, -/+/Clear, both click-vs-blur orders, "
+        .. "typing blocks hotkey, close/collapse/tab-leave commit, redraw keeps box while typing, 0 row, English.xml",
+        function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_tf_world(env)
+        qm_think(env)
+        local view = qm_tablet_view(W)
+
+        -- Expand revolver: Desired amount line is the first line right after row button, above holders.
+        da_expand(env, view, "revolver")
+        local children = view.list.Content._children
+        local row_idx = nil
+        for i, c in ipairs(children) do
+            if c.UserData == "qm_row:revolver" then row_idx = i break end
+        end
+        assert(row_idx ~= nil, "revolver row missing")
+        eq("DA1 number line is first line after row", children[row_idx + 1].UserData, "qm_amount_line:revolver")
+        check("DA1 holder follows number line",
+            tostring(children[row_idx + 2].UserData):find("qm_holder:revolver:", 1, true) == 1)
+        local p = da_parts(view, "revolver")
+        eq("DA1 label text", p.label.Text.SanitizedValue, "Desired amount:")
+        eq("DA1 label tooltip", p.label.ToolTip.SanitizedValue,
+            "Suggest on the Buy tab buys up to this, and Suggest on the Sell tab offers what is above it. "
+            .. "Empty items do not count.")
+        eq("DA1 label focusable for tooltip", p.label.CanBeFocused, true)
+        eq("DA1 box starts empty", p.box.Text, "")
+        eq("DA1 MaxTextLength is 4", p.box.MaxTextLength, 4)
+
+        -- - on none stays none; + on none gives 1; - on 1 gives 0; - on 0 stops at 0; Clear removes it.
+        local prefs = Quartermaster.tablet.item_prefs
+        local saves = #env.saved_settings
+        p.less.OnClicked()
+        eq("DA1 - on none stays none", prefs.amount("revolver"), nil)
+        eq("DA1 - on none writes nothing", #env.saved_settings, saves)
+        p.more.OnClicked()
+        eq("DA1 + on none gives 1", prefs.amount("revolver"), 1)
+        eq("DA1 box shows 1", p.box.Text, "1")
+        p.less.OnClicked()
+        eq("DA1 - on 1 gives 0", prefs.amount("revolver"), 0)
+        eq("DA1 box shows 0", p.box.Text, "0")
+        p.less.OnClicked()
+        eq("DA1 - on 0 stops at 0", prefs.amount("revolver"), 0)
+        p.clear.OnClicked()
+        eq("DA1 Clear removes it", prefs.amount("revolver"), nil)
+        eq("DA1 Clear empties box", p.box.Text, "")
+
+        -- Digits only, at most 4 while typing; Enter commits and deselects.
+        p.box.Select()
+        p.box.Text = "12a3456"
+        qm_frame(env)
+        eq("DA1 live sanitize strips non-digits and >4", p.box.Text, "1234")
+        local des_before = p.box.deselects
+        eq("DA1 OnEnterPressed returns true", p.box.OnEnterPressed(p.box, p.box.Text), true)
+        eq("DA1 Enter commits 1234", prefs.amount("revolver"), 1234)
+        eq("DA1 Enter deselects box", p.box.deselects, des_before + 1)
+        eq("DA1 box no longer selected", p.box.Selected, false)
+
+        -- + clamps at 9999.
+        prefs.set_amount("revolver", 9999)
+        qm_frame(env)
+        eq("DA1 box synced to 9999", p.box.Text, "9999")
+        p.more.OnClicked()
+        eq("DA1 + stops at 9999", prefs.amount("revolver"), 9999)
+
+        -- Focus loss (Selected true -> false) commits once.
+        p.box.Select()
+        qm_frame(env)
+        p.box.Text = "42"
+        qm_frame(env)
+        eq("DA1 typing does not commit before blur", prefs.amount("revolver"), 9999)
+        saves = #env.saved_settings
+        p.box.Selected = false
+        qm_frame(env)
+        eq("DA1 blur commits 42", prefs.amount("revolver"), 42)
+        eq("DA1 blur saves once", #env.saved_settings, saves + 1)
+        qm_frame(env)
+        eq("DA1 no second save on next frame", #env.saved_settings, saves + 1)
+
+        -- Both click-vs-blur orders while typing (saved is 42, user types "50"):
+        -- Order A: + fires BEFORE box loses focus.
+        p.box.Select()
+        qm_frame(env)
+        p.box.Text = "50"
+        saves = #env.saved_settings
+        p.more.OnClicked()
+        p.box.Selected = false
+        qm_frame(env)
+        eq("DA1 Order A (+ before blur): 51", prefs.amount("revolver"), 51)
+        eq("DA1 Order A (+ before blur): box 51", p.box.Text, "51")
+        eq("DA1 Order A (+ before blur): saved once", #env.saved_settings, saves + 1)
+
+        -- Order B: box loses focus BEFORE + fires in the same frame.
+        p.box.Select()
+        qm_frame(env)
+        p.box.Text = "60"
+        saves = #env.saved_settings
+        p.box.Selected = false
+        p.more.OnClicked()
+        qm_frame(env)
+        eq("DA1 Order B (blur before +): 61", prefs.amount("revolver"), 61)
+        eq("DA1 Order B (blur before +): box 61", p.box.Text, "61")
+        eq("DA1 Order B (blur before +): saved once", #env.saved_settings, saves + 1)
+
+        -- Same both orders for - and Clear.
+        p.box.Select()
+        qm_frame(env)
+        p.box.Text = "20"
+        saves = #env.saved_settings
+        p.less.OnClicked()
+        p.box.Selected = false
+        qm_frame(env)
+        eq("DA1 Order A (- before blur): 19", prefs.amount("revolver"), 19)
+        eq("DA1 Order A (- before blur): saved once", #env.saved_settings, saves + 1)
+
+        p.box.Select()
+        qm_frame(env)
+        p.box.Text = "30"
+        saves = #env.saved_settings
+        p.box.Selected = false
+        p.less.OnClicked()
+        qm_frame(env)
+        eq("DA1 Order B (blur before -): 29", prefs.amount("revolver"), 29)
+        eq("DA1 Order B (blur before -): saved once", #env.saved_settings, saves + 1)
+
+        p.box.Select()
+        qm_frame(env)
+        p.box.Text = "77"
+        saves = #env.saved_settings
+        p.clear.OnClicked()
+        p.box.Selected = false
+        qm_frame(env)
+        eq("DA1 Order A (Clear before blur): nil", prefs.amount("revolver"), nil)
+        eq("DA1 Order A (Clear before blur): saved once", #env.saved_settings, saves + 1)
+
+        prefs.set_amount("revolver", 15)
+        qm_frame(env)
+        p.box.Select()
+        qm_frame(env)
+        p.box.Text = "88"
+        saves = #env.saved_settings
+        p.box.Selected = false
+        p.clear.OnClicked()
+        qm_frame(env)
+        eq("DA1 Order B (blur before Clear): nil", prefs.amount("revolver"), nil)
+        eq("DA1 Order B (blur before Clear): saved once", #env.saved_settings, saves + 1)
+
+        -- Typing in the box blocks the mod's hotkey (KeyboardDispatcher.Subscriber).
+        p.box.Select()
+        qm_frame(env)
+        env.settings.Hotkey.hit = true
+        qm_frame(env)
+        env.settings.Hotkey.hit = false
+        eq("DA1 hotkey ignored while typing in amount box", view.closed, false)
+
+        -- Acceptance #5: Type '6', let a new count arrive that changes holders, type '3', press Enter -> 63 saved!
+        local box_ref = p.box
+        local line_ref = p.line
+        p.box.Text = "6"
+        qm_frame(env)
+        W.item(W.P.revolver, { { _clr_type = QM_COMP .. "Pickable", }, { _clr_type = QM_COMP .. "Quality", }, },
+            { hull = W.hulls.bridge, quality = 0, })
+        qm_refresh(env)
+        local p_after = da_parts(view, "revolver")
+        eq("DA1 redraw never rebuilds amount line", p_after.line, line_ref)
+        eq("DA1 redraw never rebuilds text box", p_after.box, box_ref)
+        eq("DA1 redraw keeps what is being typed", p_after.box.Text, "6")
+        eq("DA1 box stays selected across holder rebuild", p_after.box.Selected, true)
+        p_after.box.Text = p_after.box.Text .. "3"
+        p_after.box.OnEnterPressed(p_after.box, p_after.box.Text)
+        qm_frame(env)
+        eq("DA1 Enter saves 63 after holder change", prefs.amount("revolver"), 63)
+
+        -- Collapsing the row while typing commits a valid number (and ignores invalid text).
+        p_after.box.Select()
+        qm_frame(env)
+        p_after.box.Text = "71"
+        da_expand(env, view, "revolver")
+        eq("DA1 collapse commits valid 71", prefs.amount("revolver"), 71)
+        eq("DA1 collapse deselects box", p_after.box.Selected, false)
+
+        da_expand(env, view, "revolver")
+        p_after = da_parts(view, "revolver")
+        p_after.box.Select()
+        p_after.box.Text = "bad!"
+        da_expand(env, view, "revolver")
+        eq("DA1 collapse does not commit invalid text", prefs.amount("revolver"), 71)
+
+        -- Leaving the tab while typing commits a valid number.
+        da_expand(env, view, "revolver")
+        p_after = da_parts(view, "revolver")
+        p_after.box.Select()
+        qm_frame(env)
+        p_after.box.Text = "82"
+        view.tab_buttons.finder.OnClicked()
+        qm_frame(env)
+        eq("DA1 leaving tab commits 82", prefs.amount("revolver"), 82)
+        view.finder.buttons.manifest.OnClicked()
+        qm_frame(env)
+
+        -- Closing the window while typing commits a valid number.
+        p_after = da_parts(view, "revolver")
+        p_after.box.Select()
+        qm_frame(env)
+        p_after.box.Text = "93"
+        view.close_button.OnClicked()
+        qm_frame(env)
+        eq("DA1 closing window commits 93", prefs.amount("revolver"), 93)
+
+        -- Turning the switch off while typing deselects the box without committing the unfinished text.
+        W.put_away(W.captain)
+        qm_frame(env)
+        W.captain._held = { W.tablet, }
+        qm_think(env)
+        view = qm_tablet_view(W)
+        if not view.expanded.revolver then da_expand(env, view, "revolver") end
+        p_after = da_parts(view, "revolver")
+        p_after.box.Select()
+        qm_frame(env)
+        p_after.box.Text = "777"
+        env.settings.DesiredAmountsEnabled.Value = false
+        qm_frame(env)
+        eq("DA1 switch off while typing deselects box", p_after.box.Selected, false)
+        eq("DA1 switch off while typing does not commit 777", prefs.amount("revolver"), 93)
+        eq("DA1 switch off removes number line", da_line(view, "revolver"), nil)
+        env.settings.DesiredAmountsEnabled.Value = true
+        for _ = 1, 5 do qm_frame(env) end
+        eq("DA1 switch on restores number line with 93", da_parts(view, "revolver").box.Text, "93")
+
+        -- A 0 row also has the Desired amount line!
+        local fuel_p = W.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+        check("DA1 fuel prefab", fuel_p ~= nil)
+        prefs.set_amount("fuelrod", 10)
+        W.put_away(W.captain)
+        qm_frame(env)
+        W.captain._held = { W.tablet, }
+        qm_think(env)
+        view = qm_tablet_view(W)
+        da_expand(env, view, "fuelrod")
+        local zp = da_parts(view, "fuelrod")
+        eq("DA1 0 row has number line with 10", zp.box.Text, "10")
+        eq("DA1 0 row has no holder lines", #qm_holder_texts(view, "fuelrod"), 0)
+
+        -- The box is no longer drawn (scrolled away): the game takes the keyboard back (GUI.cs:781) and leaves the box
+        -- Selected. What was typed is saved then, once, not when the row is next on screen.
+        da_expand(env, view, "wire")
+        p = da_parts(view, "wire")
+        p.box.Select()
+        p.box.Text = "41"
+        qm_frame(env)
+        eq("DA1 off screen: not saved while typing", prefs.amount("wire"), nil)
+        saves = #env.saved_settings
+        GUI.KeyboardDispatcher.Subscriber = nil
+        qm_frame(env)
+        eq("DA1 off screen: saved", prefs.amount("wire"), 41)
+        eq("DA1 off screen: no longer selected", p.box.Selected, false)
+        qm_frame(env)
+        eq("DA1 off screen: saved once", #env.saved_settings, saves + 1)
+
+        -- Texts exist in English.xml and match fallbacks.
+        local tf = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
+        local english = tf:read("*a")
+        tf:close()
+        eq("DA1 desiredlabel text", english:match("<quartermaster%.desiredlabel>([^<]+)</"), "Desired amount:")
+        eq("DA1 desiredtooltip text", english:match("<quartermaster%.desiredtooltip>([^<]+)</"),
+            "Suggest on the Buy tab buys up to this, and Suggest on the Sell tab offers what is above it. "
+            .. "Empty items do not count.")
+        eq("DA1 desiredclear text", english:match("<quartermaster%.desiredclear>([^<]+)</"), "Clear")
+        eq("DA1 desiredcap text", english:match("<quartermaster%.desiredcap>([^<]+)</"),
+            "At most [count] desired amounts can be set.")
+        eq("DA1 desiredempty text", english:match("<quartermaster%.desiredempty>([^<]+)</"), "[count] empty not counted.")
+        eq("DA1 nothing logged", #qm_tablet_logs(env) + da_logs(env), 0)
+    end)
+
+    run_test("DA2 total column (usable/desired, GUIStyle.Orange when short, empty tooltip, 0.11/0.34 widths) and "
+        .. "0 rows from numbers (>0 sorted among unpinned, 0 gets no 0 row, counted()/rows_by_pid untouched)", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        local fuel_p = W.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+        local empty_p = W.prefab("emptyrod", "Empty Rod", QM_CAT.Fuel)
+        check("DA2 prefabs", fuel_p ~= nil and empty_p ~= nil)
+        for _ = 1, 8 do
+            local it = W.item(fuel_p, { { _clr_type = QM_COMP .. "Pickable", }, }, { hull = W.hulls.armory, })
+            it.Condition, it.ConditionPercentage = 100, 100
+        end
+        for _ = 1, 5 do
+            local it = W.item(fuel_p, { { _clr_type = QM_COMP .. "Pickable", }, }, { hull = W.hulls.armory, })
+            it.Condition, it.ConditionPercentage = 0, 0
+        end
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        local prefs = Quartermaster.tablet.item_prefs
+
+        eq("DA2 plain total before number", qm_row_text(view, "fuelrod", "qm_total"), "13")
+        local frow = qm_find(view.list.Content, "qm_row:fuelrod")
+        local ftot = frow.FindChild("qm_total", true)
+        eq("DA2 plain total not focusable", ftot.CanBeFocused, false)
+
+        prefs.set_amount("fuelrod", 10)
+        qm_frame(env)
+        eq("DA2 short total shows usable/desired", qm_row_text(view, "fuelrod", "qm_total"), "8/10")
+        eq("DA2 short total is GUIStyle.Orange R", ftot.TextColor and ftot.TextColor.R, 243)
+        eq("DA2 short total is GUIStyle.Orange G", ftot.TextColor and ftot.TextColor.G, 162)
+        eq("DA2 short total is GUIStyle.Orange B", ftot.TextColor and ftot.TextColor.B, 50)
+        eq("DA2 short total empty tooltip", ftot.ToolTip and ftot.ToolTip.SanitizedValue, "5 empty not counted.")
+        eq("DA2 short total focusable for tooltip", ftot.CanBeFocused, true)
+
+        prefs.set_amount("fuelrod", 8)
+        qm_frame(env)
+        eq("DA2 met total shows 8/8", qm_row_text(view, "fuelrod", "qm_total"), "8/8")
+        eq("DA2 met total restored from orange", ftot.TextColor, nil)
+        eq("DA2 met total keeps empty tooltip", ftot.ToolTip and ftot.ToolTip.SanitizedValue, "5 empty not counted.")
+
+        prefs.set_amount("fuelrod", nil)
+        qm_frame(env)
+        eq("DA2 cleared total back to 13", qm_row_text(view, "fuelrod", "qm_total"), "13")
+        eq("DA2 cleared tooltip empty", ftot.ToolTip and ftot.ToolTip.SanitizedValue, "")
+        eq("DA2 cleared not focusable", ftot.CanBeFocused, false)
+
+        prefs.toggle_pin("weldingtool")
+        prefs.set_amount("emptyrod", 5)
+        local zero_p = W.prefab("zeroitem", "Zero Item", QM_CAT.Diving)
+        check("DA2 zeroitem prefab", zero_p ~= nil)
+        prefs.set_amount("zeroitem", 0)
+        qm_frame(env)
+        eq("DA2 unpinned 0 row sorted among unpinned; desired 0 has no 0 row", qm_row_pids(view),
+            "weldingtool,andcomponent,circuitbox,divingknife,emptyrod,fuelrod,quartermastertablet,revolver,"
+            .. "revolverround,smgmagazine,toolbox,wire")
+        eq("DA2 0 row total 0/5", qm_row_text(view, "emptyrod", "qm_total"), "0/5")
+        local erow = qm_find(view.list.Content, "qm_row:emptyrod")
+        eq("DA2 0 row is orange", erow.FindChild("qm_total", true).TextColor.R, 243)
+        local c_rows, c_by_pid = Quartermaster.tablet.counted()
+        eq("DA2 rows_by_pid excludes 0 row", c_by_pid["emptyrod"], nil)
+        local seen_empty = false
+        for _, r in ipairs(c_rows) do if r.pid == "emptyrod" then seen_empty = true end end
+        eq("DA2 counted() excludes 0 row", seen_empty, false)
+
+        local rrow = qm_find(view.list.Content, "qm_row:revolver")
+        local width = rrow._children[1].RectTransform.NonScaledSize.X
+        eq("DA2 switch on: name 0.34", rrow.FindChild("qm_name", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.34))
+        eq("DA2 switch on: total 0.11", rrow.FindChild("qm_total", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.11))
+        env.settings.DesiredAmountsEnabled.Value = false
+        qm_frame(env)
+        rrow = qm_find(view.list.Content, "qm_row:revolver")
+        width = rrow._children[1].RectTransform.NonScaledSize.X
+        eq("DA2 switch off: name 0.37", rrow.FindChild("qm_name", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.37))
+        eq("DA2 switch off: total 0.08", rrow.FindChild("qm_total", true).RectTransform.NonScaledSize.X,
+            math.floor(width * 0.08))
+        eq("DA2 switch off: emptyrod 0 row gone", qm_find(view.list.Content, "qm_row:emptyrod"), nil)
+        eq("DA2 switch off: pinned weldingtool still first", qm_row_pids(view):match("^[^,]+"), "weldingtool")
+        env.settings.DesiredAmountsEnabled.Value = true
+        qm_frame(env)
+        check("DA2 switch on again: emptyrod 0 row back", qm_find(view.list.Content, "qm_row:emptyrod") ~= nil)
+        eq("DA2 nothing logged", #qm_tablet_logs(env) + da_logs(env), 0)
+    end)
+
+    run_test("DA3 store (escaping, case, reload, SaveConfigValue CLR, throwing load never overwritten, unknown format, "
+        .. "bad entries, missing setting, cap 300 with message), live switch, failure isolation", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local prefs = Quartermaster.tablet.item_prefs
+        eq("DA3 nothing saved on load", #env.saved_settings, 0)
+        local special = "Mod:Fuel;Rod=1,100%"
+        local saved, capped = prefs.set_amount(special, 63)
+        eq("DA3 set special", saved, 63)
+        eq("DA3 not capped", capped, false)
+        eq("DA3 case-insensitive get", prefs.amount("MOD:FUEL;ROD=1,100%"), 63)
+        eq("DA3 escaped in setting", env.settings.DesiredAmounts.Value, "1;mod%3Afuel%3Brod%3D1%2C100%25=63")
+        eq("DA3 saved once", #env.saved_settings, 1)
+        local ver = prefs.version()
+        prefs.set_amount(special, 63)
+        eq("DA3 same value: no write", #env.saved_settings, 1)
+        eq("DA3 same value: version unchanged", prefs.version(), ver)
+
+        local raw = env.settings.DesiredAmounts.Value
+        env = new_env({ multiplayer = false, })
+        env.settings.DesiredAmounts.Value = raw
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("DA3 round-trip", prefs.amount(special), 63)
+        eq("DA3 nothing written on reload", #env.saved_settings, 0)
+
+        ConfigService.SaveConfigValue = function() error("cannot convert clr type FluentResults.Result", 0) end
+        prefs.set_amount("revolver", 2)
+        eq("DA3 clr convert not logged", da_logs(env), 0)
+
+        ConfigService.SaveConfigValue = function() error("disk full", 0) end
+        prefs.set_amount("wire", 5)
+        prefs.set_amount("toolbox", 3)
+        eq("DA3 save error logged once", da_logs(env, "disk full"), 1)
+        eq("DA3 works in memory", prefs.amount("toolbox"), 3)
+
+        env = new_env({ multiplayer = false, })
+        local broken, held = true, "1;iron=63;wire=10"
+        env.settings.DesiredAmounts = setmetatable({
+            _kind = "string",
+            TrySetValue = function(v) held = v return true end,
+        }, { __index = function(_, key)
+            if key ~= "Value" then return nil end
+            if broken then error("simulated amount read failure", 0) end
+            return held
+        end, })
+        env.load_mod()
+        broken = false
+        prefs = Quartermaster.tablet.item_prefs
+        eq("DA3 throwing load logged once", da_logs(env, "simulated amount read failure"), 1)
+        prefs.set_amount("revolver", 4)
+        eq("DA3 throwing load: new amount in memory", prefs.amount("revolver"), 4)
+        eq("DA3 throwing load: saved text untouched", held, "1;iron=63;wire=10")
+
+        env = new_env({ multiplayer = false, })
+        env.settings.DesiredAmounts.Value = "2;iron=63"
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("DA3 unknown format logged once", da_logs(env, "another version"), 1)
+        eq("DA3 unknown format loads empty", prefs.amount("iron"), nil)
+        prefs.set_amount("wire", 8)
+        eq("DA3 unknown format not overwritten", env.settings.DesiredAmounts.Value, "2;iron=63")
+        eq("DA3 unknown format: new amount in memory", prefs.amount("wire"), 8)
+
+        env = new_env({ multiplayer = false, })
+        env.settings.DesiredAmounts.Value = "1;iron=63;;bad=abc;steel=10000;copper=-1;bad%ZZ=5;wire=0"
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("DA3 bad entries logged once", da_logs(env, "5 saved desired amounts could not be read"), 1)
+        eq("DA3 good iron kept", prefs.amount("iron"), 63)
+        eq("DA3 good wire=0 kept", prefs.amount("wire"), 0)
+
+        env = new_env({ multiplayer = false, })
+        env.settings.DesiredAmounts = nil
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("DA3 missing setting logged once", da_logs(env, "setting not found: DesiredAmounts"), 1)
+        prefs.set_amount("iron", 12)
+        eq("DA3 missing setting works in memory", prefs.amount("iron"), 12)
+
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        qm_think(env)
+        local view = qm_tablet_view(W)
+        prefs = Quartermaster.tablet.item_prefs
+        for i = 1, prefs.MAX_AMOUNTS do
+            local v, c = prefs.set_amount("capamt_" .. i, i)
+            if v ~= i or c then error("unexpected cap at " .. i) end
+        end
+        da_expand(env, view, "revolver")
+        local p = da_parts(view, "revolver")
+        local ver_before = prefs.version()
+        local msgs_before = #env.messages
+        p.more.OnClicked()
+        eq("DA3 cap: 301st not set", prefs.amount("revolver"), nil)
+        eq("DA3 cap: box reverted to empty", p.box.Text, "")
+        eq("DA3 cap: version unchanged", prefs.version(), ver_before)
+        eq("DA3 cap: ui.say shown", #env.messages, msgs_before + 1)
+        eq("DA3 cap: message text", env.messages[#env.messages].text, "At most 300 desired amounts can be set.")
+        local upd, upd_cap = prefs.set_amount("capamt_1", 99)
+        eq("DA3 cap: update existing works", tostring(upd) .. "/" .. tostring(upd_cap), "99/false")
+        prefs.set_amount("capamt_1", nil)
+        p.more.OnClicked()
+        eq("DA3 cap: set after freeing slot", prefs.amount("revolver"), 1)
+        local full = env.settings.DesiredAmounts.Value
+        env = new_env({ multiplayer = false, })
+        env.settings.DesiredAmounts.Value = full
+        env.load_mod()
+        prefs = Quartermaster.tablet.item_prefs
+        eq("DA3 cap after reload: count 300", prefs.amount_count(), 300)
+        local _, at_cap = prefs.set_amount("one_more_amt", 5)
+        eq("DA3 cap after reload: refused", at_cap, true)
+
+        env = new_env({ multiplayer = false, })
+        env.load_mod()
+        W = qm_world(env)
+        qm_think(env)
+        view = qm_tablet_view(W)
+        local real_tb = GUI.TextBox
+        GUI.TextBox = function() error("simulated amount box failure", 0) end
+        da_expand(env, view, "revolver")
+        GUI.TextBox = real_tb
+        eq("DA3 box failure: holders still shown", #qm_holder_texts(view, "revolver"), 3)
+        eq("DA3 box failure: no amount line", da_line(view, "revolver"), nil)
+        eq("DA3 box failure: logged once", qm_count_logs(env, "simulated amount box failure"), 1)
+        qm_frame(env)
+        eq("DA3 box failure: still logged once", qm_count_logs(env, "simulated amount box failure"), 1)
+    end)
+
+    run_test("DA4 Sell tab Suggest with desired amounts: Iron 63 with 80 aboard -> 17 + tooltip, fuel rods 10 with 8 "
+        .. "full + 5 empty -> 0, non-material ammo box, carried copies counted, desired 0 offers all sellable (empty "
+        .. "included), Less/More ignored, switch off equals 0.3.0", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = sg_world(env)
+        local P = W.P
+        P.iron = W.prefab("iron", "Iron", QM_CAT.Material)
+        P.fuelrod = W.prefab("fuelrod", "Fuel Rod", QM_CAT.Fuel)
+        P.fuelrod.AllowSellingWhenBroken = true
+        P.ammobox = W.prefab("coilgunammobox", "Coilgun Ammo Box", QM_CAT.Weapon)
+        P.carried_item = W.prefab("flashlight", "Flashlight", QM_CAT.Equipment)
+        sg_prefab(env, P.iron, { "smallitem", })
+        sg_prefab(env, P.fuelrod, { "smallitem", })
+        sg_prefab(env, P.ammobox, { "ammobox", })
+        sg_prefab(env, P.carried_item, {})
+        for _ = 1, 10 do W.sellable(P.iron, 0) end
+        for _ = 1, 10 do W.sellable(P.iron, 1) end
+        for _ = 1, 60 do W.sellable(P.iron, 3) end
+        for _ = 1, 8 do
+            local r = W.sellable(P.fuelrod, 0)
+            r.ConditionPercentage = 100
+        end
+        for _ = 1, 5 do
+            local r = W.sellable(P.fuelrod, 0)
+            r.ConditionPercentage = 0
+        end
+        for _ = 1, 7 do W.sellable(P.ammobox, 0) end
+        for _ = 1, 4 do W.sellable(P.carried_item, 0) end
+        for _ = 1, 4 do
+            W.give(W.captain, W.item(P.carried_item, { { _clr_type = QM_COMP .. "Pickable", }, }))
+        end
+        local prefs = Quartermaster.tablet.item_prefs
+        prefs.set_amount("iron", 63)
+        prefs.set_amount("fuelrod", 10)
+        prefs.set_amount("coilgunammobox", 4)
+        prefs.set_amount("flashlight", 5)
+        prefs.set_amount("plastic", 0)
+
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        sg_scan(env, view)
+
+        eq("DA4 Iron tooltip", sg_name_tip(view, "iron"), "Desired amount 63, 80 aboard.")
+        eq("DA4 Fuel Rod tooltip shows usable 8", sg_name_tip(view, "fuelrod"), "Desired amount 10, 8 aboard.")
+        eq("DA4 Ammo Box tooltip", sg_name_tip(view, "coilgunammobox"), "Desired amount 4, 7 aboard.")
+
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        local c = Quartermaster.sell_tab.get_sell().cart
+        eq("DA4 Iron Q0=10", c[sl_key("iron", 0)], 10)
+        eq("DA4 Iron Q1=7", c[sl_key("iron", 1)], 7)
+        eq("DA4 Iron Q3=nil", c[sl_key("iron", 3)], nil)
+        eq("DA4 Fuel Rod none offered", c[sl_key("fuelrod", 0)], nil)
+        eq("DA4 Ammo Box offers 3", c[sl_key("coilgunammobox", 0)], 3)
+        eq("DA4 Flashlight counts crew copies (8 - 5 = 3)", c[sl_key("flashlight", 0)], 3)
+        eq("DA4 Plastic at 0 offers all 70", c[sl_key("plastic", 0)], 70)
+        eq("DA4 Copper without number still follows 0.3.0 (4)", c[sl_key("copper", 0)], 4)
+
+        -- Desired amount 0 on fuelrod (with 5 empty sellable copies): offers EVERY sellable copy (all 13)!
+        sg_show_all(view)
+        prefs.set_amount("fuelrod", 0)
+        qm_frame(env)
+        sl_settle(env, view)
+        eq("DA4 tooltip updated on version change", sg_name_tip(view, "fuelrod"), "Desired amount 0, 8 aboard.")
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        eq("DA4 desired 0 offers every sellable copy including empty (13)",
+            Quartermaster.sell_tab.get_sell().cart[sl_key("fuelrod", 0)], 13)
+
+        -- Suggest keeps on Less or More does NOT change types with a desired amount.
+        sg_show_all(view)
+        env.settings.SellSuggestKeep.Value = "Less"
+        qm_frame(env)
+        sl_settle(env, view)
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        eq("DA4 Less: Iron still offers 10 Q0 + 7 Q1",
+            tostring(Quartermaster.sell_tab.get_sell().cart[sl_key("iron", 0)]) .. "/"
+            .. tostring(Quartermaster.sell_tab.get_sell().cart[sl_key("iron", 1)]), "10/7")
+        eq("DA4 Less: Copper without number scales to 12", Quartermaster.sell_tab.get_sell().cart[sl_key("copper", 0)], 12)
+
+        -- Switch DesiredAmountsEnabled off: every Sell Suggest result & tooltip equals 0.3.0!
+        sg_show_all(view)
+        env.settings.SellSuggestKeep.Value = "Normal"
+        env.settings.DesiredAmountsEnabled.Value = false
+        view.sell.clear.OnClicked()
+        qm_frame(env)
+        sl_settle(env, view)
+        eq("DA4 switch off: Ammo Box tooltip gone", sg_name_tip(view, "coilgunammobox"), "")
+        eq("DA4 switch off: Plastic back to recipe tooltip",
+            sg_name_tip(view, "plastic"), "Used in 40 recipes; suggested keep 64. 70 aboard.")
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        eq("DA4 switch off: Ammo Box not offered", Quartermaster.sell_tab.get_sell().cart[sl_key("coilgunammobox", 0)], nil)
+        eq("DA4 switch off: Fuel Rod not offered", Quartermaster.sell_tab.get_sell().cart[sl_key("fuelrod", 0)], nil)
+        eq("DA4 switch off: Plastic back to 6 (70 - 64)", Quartermaster.sell_tab.get_sell().cart[sl_key("plastic", 0)], 6)
+        eq("DA4 nothing logged", #qm_tablet_logs(env) + da_logs(env), 0)
+    end)
+
+    run_test("DA6 scale precondition: 300 item types with desired amounts spread across, empty copies, 0-copy item "
+        .. "and unknown mod item; display list fast, counted() intact, idle frames do nothing", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        local cats = { QM_CAT.Weapon, QM_CAT.Medical, QM_CAT.Equipment, QM_CAT.Electrical, QM_CAT.Material, QM_CAT.Misc, }
+        local pick = function() return { _clr_type = QM_COMP .. "Pickable", } end
+        for i = 1, 290 do
+            local tag = string.format("daitem_%03d", i)
+            local name = string.format("DA Item %03d", i)
+            local p = W.prefab(tag, name, cats[(i % #cats) + 1])
+            local it = W.item(p, { pick(), }, { hull = W.hulls.armory, })
+            if i % 10 == 0 then it.Condition, it.ConditionPercentage = 0, 0 end
+        end
+        local zero_p = W.prefab("da_zero", "DA Zero Fuel", QM_CAT.Fuel)
+        check("DA6 zero prefab", zero_p ~= nil)
+        local prefs = Quartermaster.tablet.item_prefs
+        for i = 1, 290, 5 do
+            prefs.set_amount(string.format("daitem_%03d", i), 10)
+        end
+        prefs.set_amount("daitem_010", 10) -- empty copy with desired 10 -> 0/10
+        prefs.set_amount("da_zero", 6)
+        prefs.set_amount("da_unknown_mod_item", 4)
+        for _ = 1, 100 do qm_frame(env) end
+        local view = qm_tablet_view(W)
+        eq("DA6 walk finished", view.dirty, false)
+        local pids = {}
+        for pid in qm_row_pids(view):gmatch("[^,]+") do pids[#pids + 1] = pid end
+        eq("DA6 total displayed rows", #pids, 301)
+        eq("DA6 0 row total", qm_row_text(view, "da_zero", "qm_total"), "0/6")
+        eq("DA6 empty item usable 0/10", qm_row_text(view, "daitem_010", "qm_total"), "0/10")
+        eq("DA6 set item usable 1/10", qm_row_text(view, "daitem_001", "qm_total"), "1/10")
+        eq("DA6 unknown mod item absent", qm_find(view.list.Content, "qm_row:da_unknown_mod_item"), nil)
+        eq("DA6 unknown mod item still saved", prefs.amount("da_unknown_mod_item"), 4)
+        local c_rows, c_by_pid = Quartermaster.tablet.counted()
+        eq("DA6 counted() has 300 rows", #c_rows, 300)
+        eq("DA6 rows_by_pid excludes 0 row", c_by_pid["da_zero"], nil)
+        local t0 = os.clock()
+        prefs.set_amount("daitem_001", 11)
+        qm_frame(env)
+        local ms = (os.clock() - t0) * 1000
+        check("DA6 display rebuild with 300 types fast", ms < 20, string.format("%.2f ms", ms))
+        eq("DA6 nothing logged", #qm_tablet_logs(env) + da_logs(env), 0)
+    end)
+end
+desired_amount_tests()
 
 -- The add-on Quartermaster H&H - Outpost (tests/outpost_addon.lua), given this harness.
 dofile(script_dir .. "/outpost_addon.lua")({

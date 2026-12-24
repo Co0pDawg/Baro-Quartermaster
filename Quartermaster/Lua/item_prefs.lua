@@ -1,8 +1,9 @@
 -- Quartermaster item preferences: what the player saves per item type on the Manifest, kept per game install in
 -- Quartermaster's hidden mod settings (Config/Settings.xml, saved by LuaCs's ConfigService to
--- Data/Mods/Quartermaster/SettingsData.xml, outside the mod's folder). Part 1 holds the pinned item types (shown at
--- the top of the Manifest, with a 0 row when none are left); part 2 will keep desired amounts per item type in this
--- same file and add them to kept_rows(). Loaded by tablet.lua via dofile. Client-side only.
+-- Data/Mods/Quartermaster/SettingsData.xml, outside the mod's folder). Holds pinned item types (ManifestPinned: shown at
+-- the top of the Manifest, with a 0 row when none are left) and desired amounts per item type (DesiredAmounts: 0 to
+-- 9999, kept as a 0 row when above 0 and followed by Suggest on Sell, Buy and the Outpost add-on). Loaded by
+-- tablet.lua via dofile. Client-side only.
 -- luacheck: read globals Quartermaster ConfigService SettingBase ItemPrefab
 
 local SBQ = Quartermaster
@@ -16,21 +17,30 @@ local M = {}
 M.STORE_SETTING = "ManifestPinned"
 M.STORE_FORMAT = "1"
 M.MAX_PINS = 200
+-- Saved desired amounts: second hidden string setting, same escaping rules. Format: "1", then ";<escaped id>=<n>".
+M.AMOUNTS_SETTING = "DesiredAmounts"
+M.AMOUNTS_FORMAT = "1"
+M.MAX_AMOUNTS = 300
+M.MIN_AMOUNT = 0
+M.MAX_AMOUNT = 9999
 
 -- Module state (reset on install / cl_reloadlua) ------------------------------------------------------------------
 
-local store_setting = nil -- ISettingBase<string> when found and writable for this load
+local store_setting = nil -- ISettingBase<string> for ManifestPinned when found and writable for this load
+local amounts_setting = nil -- ISettingBase<string> for DesiredAmounts when found and writable for this load
 local pins = {} -- { [lower-case pid] = true }
 local pin_count = 0
-local version = 0 -- bumped whenever the saved preferences change
+local amounts = {} -- { [lower-case pid] = integer 0..9999 }
+local amount_count = 0
+local version = 0 -- bumped whenever any saved preference changes
 local logged_errors = {}
 local prefab_cache = {} -- lower-case pid -> described prefab table, or false when no enabled mod defines it
 
-local function log_error_once(context, err)
-    local msg = context .. ": " .. (tostring(err):match("^[^\r\n]*") or "")
+local function log_error_once(label, context, err)
+    local msg = label .. "|" .. context .. ": " .. (tostring(err):match("^[^\r\n]*") or "")
     if logged_errors[msg] then return end
     logged_errors[msg] = true
-    SBQ.log("manifest pins error (logged once) in " .. msg)
+    SBQ.log(label .. " error (logged once) in " .. context .. ": " .. (tostring(err):match("^[^\r\n]*") or ""))
 end
 
 local function norm_pid(pid)
@@ -65,42 +75,42 @@ local function value_of(setting)
 end
 
 -- The setting's value, or nil and false when reading it throws (logged once).
-local function setting_value(setting, context)
+local function setting_value(setting, label, context)
     if setting == nil then return nil end
     local ok, value = pcall(value_of, setting)
     if ok then return value end
-    log_error_once(context, value)
+    log_error_once(label, context, value)
     return nil, false
 end
 
--- Looks up ManifestPinned once at load (ConfigService.TryGetConfig, ConfigService.cs:643-668; SettingBase.String,
--- LuaScriptManagementService.cs:274-316). Without the setting, or when lookup throws, logs once and returns nil so
--- pins work until the Lua reloads.
-local function find_store_setting()
+-- Looks up a hidden string setting once at load (ConfigService.TryGetConfig, ConfigService.cs:643-668;
+-- SettingBase.String, LuaScriptManagementService.cs:274-316). Without the setting, or when lookup throws, logs once
+-- and returns nil so changes work until the Lua reloads.
+local function find_store_setting(setting_name, label, what)
     if ConfigService == nil or SettingBase == nil or SettingBase.String == nil or SBQ.Package == nil then
-        SBQ.log("manifest pins: setting " .. M.STORE_SETTING .. " not available; pins last until the Lua reloads.")
+        SBQ.log(label .. ": setting " .. setting_name .. " not available; " .. what .. " last until the Lua reloads.")
         return nil
     end
     local ok, found, setting = pcall(function()
-        return ConfigService.TryGetConfig(SettingBase.String, SBQ.Package, M.STORE_SETTING)
+        return ConfigService.TryGetConfig(SettingBase.String, SBQ.Package, setting_name)
     end)
     if not ok then
-        SBQ.log("manifest pins: reading " .. M.STORE_SETTING .. " failed ("
-            .. (tostring(found):match("^[^\r\n]*") or "") .. "); pins last until the Lua reloads.")
+        SBQ.log(label .. ": reading " .. setting_name .. " failed ("
+            .. (tostring(found):match("^[^\r\n]*") or "") .. "); " .. what .. " last until the Lua reloads.")
         return nil
     end
     if found == true and setting ~= nil then return setting end
-    SBQ.log("manifest pins: setting not found: " .. M.STORE_SETTING .. "; pins last until the Lua reloads.")
+    SBQ.log(label .. ": setting not found: " .. setting_name .. "; " .. what .. " last until the Lua reloads.")
     return nil
 end
 
--- Reads the store's text into pins. An entry that is not one this file writes is dropped and the others kept (said
+-- Reads the pins store's text into pins. An entry that is not one this file writes is dropped and the others kept (said
 -- once in the console). A text that could not be read, or does not start with this file's format, is left as it is:
 -- store_setting is cleared for this load so nothing overwrites it and pins made now last until the Lua reloads (said
 -- once).
 local function read_store()
     pins, pin_count = {}, 0
-    local text_value, readable = setting_value(store_setting, "reading " .. M.STORE_SETTING)
+    local text_value, readable = setting_value(store_setting, "manifest pins", "reading " .. M.STORE_SETTING)
     if readable == false then store_setting = nil end
     if type(text_value) ~= "string" or text_value == "" then return end
     local format, rest = text_value:match("^(%d+)(.*)$")
@@ -129,36 +139,101 @@ local function read_store()
     pins, pin_count = found, count
 end
 
+-- Reads the desired amounts store's text into amounts, under the same rules as read_store: a text that throws when
+-- read, or does not start with this file's format, clears amounts_setting so nothing overwrites it in this load.
+local function read_amounts_store()
+    amounts, amount_count = {}, 0
+    local text_value, readable = setting_value(amounts_setting, "desired amounts", "reading " .. M.AMOUNTS_SETTING)
+    if readable == false then amounts_setting = nil end
+    if type(text_value) ~= "string" or text_value == "" then return end
+    local format, rest = text_value:match("^(%d+)(.*)$")
+    if format ~= M.AMOUNTS_FORMAT then
+        SBQ.log("desired amounts: the saved desired amounts "
+            .. (format ~= nil and "are from another version of the mod" or "could not be read")
+            .. "; they are left as they are, none are set, and the desired amounts set now last until the Lua reloads.")
+        amounts_setting = nil
+        return
+    end
+    local found, count, bad = {}, 0, 0
+    if rest:match("^[^;]") then bad = bad + 1 end
+    for entry in rest:gmatch(";([^;]*)") do
+        local raw_id, raw_n = entry:match("^([^=]+)=(%d+)$")
+        local pid = raw_id ~= nil and unescape_id(raw_id) or nil
+        local n = raw_n ~= nil and tonumber(raw_n) or nil
+        if pid == nil or n == nil or n < M.MIN_AMOUNT or n > M.MAX_AMOUNT or n ~= math.floor(n) then
+            bad = bad + 1
+        elseif found[pid] == nil then
+            found[pid] = n
+            count = count + 1
+        end
+    end
+    if bad > 0 then
+        SBQ.log("desired amounts: " .. bad
+            .. " saved desired amounts could not be read and were dropped; the others are kept.")
+    end
+    amounts, amount_count = found, count
+end
+
 local function store_text()
-    local list = {}
-    for pid in pairs(pins) do list[#list + 1] = escape_id(pid) end
+    local list, n = {}, 0
+    for pid in pairs(pins) do
+        n = n + 1
+        list[n] = escape_id(pid)
+    end
     table.sort(list)
     local parts = { M.STORE_FORMAT, }
-    for _, escaped in ipairs(list) do parts[#parts + 1] = escaped end
+    for i = 1, n do parts[i + 1] = list[i] end
     return table.concat(parts, ";")
 end
 
--- Writes the store and saves it (ISettingBase<T>.TrySetValue, ISettingBase.cs:48; ILuaConfigService.SaveConfigValue,
--- ILuaConfigService.cs:13); without the setting, or when it cannot be written, the pins last until the Lua reloads.
-local function write_store()
-    local setting = store_setting
-    if setting == nil then return end
-    local value = store_text()
+local function amounts_text()
+    local list, n = {}, 0
+    for pid in pairs(amounts) do
+        n = n + 1
+        list[n] = pid
+    end
+    table.sort(list)
+    local parts = { M.AMOUNTS_FORMAT, }
+    for i = 1, n do
+        local pid = list[i]
+        parts[i + 1] = escape_id(pid) .. "=" .. tostring(amounts[pid])
+    end
+    return table.concat(parts, ";")
+end
+
+-- Writes a string setting and saves it (ISettingBase<T>.TrySetValue, ISettingBase.cs:48;
+-- ILuaConfigService.SaveConfigValue, ILuaConfigService.cs:13). Returns false when TrySetValue refuses or throws so the
+-- caller clears its setting reference for this load.
+local function write_setting(setting, setting_name, label, what, value)
+    if setting == nil then return true end
     -- TrySetValue refuses a value equal to the current one (SettingEntry.TrySetValue): nothing to write then.
-    if setting_value(setting, "reading " .. M.STORE_SETTING) == value then return end
+    if setting_value(setting, label, "reading " .. setting_name) == value then return true end
     local ok, set = pcall(function() return setting.TrySetValue(value) end)
     if not ok or set ~= true then
-        log_error_once("writing " .. M.STORE_SETTING .. " (the pins last until the Lua reloads)",
+        log_error_once(label, "writing " .. setting_name .. " (" .. what .. " last until the Lua reloads)",
             ok and "the setting refused the value" or set)
-        store_setting = nil
-        return
+        return false
     end
     -- SaveConfigValue saves, then returns a FluentResults Result (ConfigService.cs:555), a type LuaCs does not
     -- register, so handing it back to Lua may fail after the save with MoonSharp's "cannot convert clr type"
     -- (ClrToScriptConversions.cs:95-144): that one is not a failure.
     local saved, err = pcall(function() ConfigService.SaveConfigValue(setting) end)
     if not saved and not tostring(err):find("cannot convert clr type", 1, true) then
-        log_error_once("saving " .. M.STORE_SETTING .. " (the pins last until the Lua reloads)", err)
+        log_error_once(label, "saving " .. setting_name .. " (" .. what .. " last until the Lua reloads)", err)
+    end
+    return true
+end
+
+local function write_store()
+    if not write_setting(store_setting, M.STORE_SETTING, "manifest pins", "the pins", store_text()) then
+        store_setting = nil
+    end
+end
+
+local function write_amounts_store()
+    if not write_setting(amounts_setting, M.AMOUNTS_SETTING, "desired amounts", "the desired amounts",
+        amounts_text()) then
+        amounts_setting = nil
     end
 end
 
@@ -175,16 +250,21 @@ end
 
 -- Public ----------------------------------------------------------------------------------------------------------
 
--- Resets state and reads the saved pins once per load.
+-- Resets state and reads the saved pins and desired amounts once per load.
 function M.install()
     store_setting = nil
+    amounts_setting = nil
     pins = {}
     pin_count = 0
+    amounts = {}
+    amount_count = 0
     version = 0
     logged_errors = {}
     prefab_cache = {}
-    store_setting = find_store_setting()
+    store_setting = find_store_setting(M.STORE_SETTING, "manifest pins", "pins")
     if store_setting ~= nil then read_store() end
+    amounts_setting = find_store_setting(M.AMOUNTS_SETTING, "desired amounts", "desired amounts")
+    if amounts_setting ~= nil then read_amounts_store() end
 end
 
 function M.is_pinned(pid)
@@ -230,13 +310,81 @@ function M.pinned_set()
     return pins
 end
 
--- Item types that keep a 0 row on the Manifest when none are aboard (now the pinned types; part 2 will include types
--- with a desired amount here without changing tablet.lua).
-function M.kept_rows()
-    return M.pinned()
+-- The desired amount for pid (0 to 9999), or nil when none is set.
+function M.amount(pid)
+    local key = norm_pid(pid)
+    if key == nil then return nil end
+    return amounts[key]
 end
 
--- Changes on every pin or unpin.
+-- Sets or clears (value == nil) the desired amount for pid (integer 0 to 9999). Returns (saved_value, capped): at
+-- MAX_AMOUNTS a new entry changes nothing and returns (nil, true); updating or clearing an existing entry always works.
+function M.set_amount(pid, value)
+    local key = norm_pid(pid)
+    if key == nil then return nil, false end
+    if value == nil then
+        if amounts[key] ~= nil then
+            amounts[key] = nil
+            amount_count = amount_count - 1
+            version = version + 1
+            write_amounts_store()
+        end
+        return nil, false
+    end
+    if type(value) ~= "number" or value < M.MIN_AMOUNT or value > M.MAX_AMOUNT or value ~= math.floor(value) then
+        return amounts[key], false
+    end
+    if amounts[key] == value then
+        return value, false
+    end
+    if amounts[key] == nil and amount_count >= M.MAX_AMOUNTS then
+        return nil, true
+    end
+    if amounts[key] == nil then
+        amount_count = amount_count + 1
+    end
+    amounts[key] = value
+    version = version + 1
+    write_amounts_store()
+    return value, false
+end
+
+-- Desired amounts as { [lower-case pid] = integer }, read only and only until the next change.
+function M.amounts()
+    return amounts
+end
+
+function M.amount_count()
+    return amount_count
+end
+
+-- Item types that keep a 0 row on the Manifest when none are aboard: pinned types (when include_pins ~= false) and
+-- types with a desired amount above 0 (when include_amounts ~= false).
+function M.kept_rows(include_pins, include_amounts)
+    if include_pins == nil then include_pins = true end
+    if include_amounts == nil then include_amounts = true end
+    local list, seen, n = {}, {}, 0 -- counted by hand: # is slow after an append on MoonSharp
+    if include_pins then
+        for pid in pairs(pins) do
+            n = n + 1
+            list[n] = pid
+            seen[pid] = true
+        end
+    end
+    if include_amounts then
+        for pid, amt in pairs(amounts) do
+            if amt > 0 and not seen[pid] then
+                n = n + 1
+                list[n] = pid
+                seen[pid] = true
+            end
+        end
+    end
+    table.sort(list)
+    return list
+end
+
+-- Changes on every pin, unpin or desired amount change.
 function M.version()
     return version
 end
@@ -257,7 +405,7 @@ function M.describe_pid(pid, category_set)
     end
     local ok, prefab = pcall(lookup_prefab, key)
     if not ok then
-        log_error_once("looking up pinned item prefab", prefab)
+        log_error_once("manifest pins", "looking up pinned item prefab", prefab)
         return nil
     end
     if prefab == nil then
@@ -279,7 +427,7 @@ function M.describe_pid(pid, category_set)
         }
     end)
     if not ok_desc then
-        log_error_once("describing pinned item prefab", info)
+        log_error_once("manifest pins", "describing pinned item prefab", info)
         return nil
     end
     prefab_cache[key] = info
