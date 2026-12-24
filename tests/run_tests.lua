@@ -22201,12 +22201,13 @@ local function buy_tests()
             -- right padding of 10 is not given back: its text needs the width less 4. Per screen: the list's width, then
             -- the widest text each column holds, in pixels, with the font's widest digit there (0 at 1280x720, 4 at
             -- 1920x1080, 0, 4 or 8 at 2560x1440): three digits left, "000" ("444", then "8888" at 2560x1440); the price
-            -- ("10,000 mk", at the larger sizes "100,000 mk"); the store ("5 stores", then "12 stores"); the row's total
+            -- ("10,000 mk", at the larger sizes "100,000 mk"); the store ("9 stores", the widest count of one digit, then
+            -- "12 stores"); the row's total
             -- ("88,888 mk", then "444,444 mk", "888,888 mk"); the aboard cell ("0000/0000", the widest desired text, the
             -- whole cell, at 1280x720, where the label never fits; "444 aboard", then "8888 aboard").
             local PAD, NONE_GAP = 20, 4
             for _, size in ipairs({
-                { 557, 18, 46, 36 + PAD, 48 + NONE_GAP, 53, },
+                { 557, 18, 46, 37 + PAD, 48 + NONE_GAP, 53, },
                 { 836, 24, 62, 51 + PAD, 70 + NONE_GAP, 67 + PAD, },
                 { 1115, 36, 76, 59 + PAD, 79 + NONE_GAP, 85 + PAD, },
             }) do
@@ -22316,22 +22317,65 @@ local function buy_tests()
             Quartermaster.tablet.item_prefs.set_amount("steel", nil)
             bw_settle(env, view)
             eq("OW17 the plain total: the label does not fit, the number does", ow_text(view, "steel"), "40")
+            -- A list so narrow that the cell cannot hold the whole text: it is cut at the cell's whole width, not at the
+            -- width less the padding nor at a wider one (the three cuts tell apart at this width).
+            view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 400, Height = 400, }
+            view.search.Text = "x"
+            bw_settle(env, view)
+            view.search.Text = ""
+            bw_settle(env, view)
+            Quartermaster.tablet.item_prefs.set_amount("steel", 9999)
+            bw_settle(env, view)
+            local narrow = bw_head(view, "steel").FindChild("qm_buy_owned", false)
+            local function cut_to(width)
+                return (Quartermaster.tablet.ui.cut_text({ width = width, font = narrow.Font, scale = narrow.TextScale, },
+                    "40/9999"))
+            end
+            local whole = narrow.Rect.Width
+            check("OW17 the cuts at the cell, less its padding and 20 more tell apart (" .. whole .. " pixels)",
+                cut_to(whole) ~= cut_to(whole - 20) and cut_to(whole) ~= cut_to(whole + 20), cut_to(whole))
+            eq("OW17 cut at the cell's whole width", ow_text(view, "steel"), cut_to(whole))
             GUI.TextBlock = text_block
         end)
 
-        run_test("OW18 the window hidden for a moment and shown again (on_open) right after a multiplayer purchase that "
-            .. "puts goods aboard at once does not bring the count forward: it still waits for the second read", function()
-            local env, _, view = bw_ready({ multiplayer = true, }, nil, function(env3)
-                env3.settings.BuyDelivery.Value = "Me"
-                env3.immediate_allowed = true
-            end)
-            bw_line_click(view, "captainscap1", "merchantcity", "more")
-            bw_settle(env, view)
-            bw_confirm(env, view).Buttons[1].OnClicked()
-            local reads = bw_get().reads
-            eq("OW18 after the purchase the count waits for the second read", tostring(bw_get().owned_ask), tostring(reads + 2))
-            Quartermaster.buy_tab.on_open()
-            eq("OW18 shown again: still the second read", tostring(bw_get().owned_ask), tostring(reads + 2))
+        run_test("OW18 a wait for the second read after a multiplayer purchase that puts goods aboard at once is kept, not "
+            .. "brought forward, when the window is shown again (on_open), the tab left and shown again, or the column "
+            .. "switched off and on", function()
+            -- Each case: what is done before the purchase (if anything), and what is done right after it, in at most one
+            -- frame, so that no read of the stores has ended since (a read takes two frames at least).
+            for _, case in ipairs({
+                { "the window shown again (on_open)", nil, function() Quartermaster.buy_tab.on_open() end, },
+                { "the tab left and shown again", nil, function(env, view)
+                    view.tab_buttons.manifest.OnClicked()
+                    qm_frame(env)
+                    view.tab_buttons.buy.OnClicked()
+                    qm_frame(env)
+                end, },
+                { "the column switched off and on", function(env)
+                    env.settings.BuyOwnedColumn.Value = false
+                    qm_frame(env)
+                end, function(env)
+                    env.settings.BuyOwnedColumn.Value = true
+                    qm_frame(env)
+                end, },
+            }) do
+                local env, _, view = bw_ready({ multiplayer = true, }, nil, function(env3)
+                    env3.settings.BuyDelivery.Value = "Me"
+                    env3.immediate_allowed = true
+                end)
+                if case[2] ~= nil then case[2](env, view) end
+                bw_line_click(view, "captainscap1", "merchantcity", "more")
+                bw_settle(env, view)
+                bw_confirm(env, view).Buttons[1].OnClicked()
+                local reads = bw_get().reads
+                local want = tostring(reads + 2)
+                eq("OW18 " .. case[1] .. ": after the purchase the count waits for the second read",
+                    tostring(bw_get().owned_ask), want)
+                case[3](env, view)
+                eq("OW18 " .. case[1] .. ": still the second read", tostring(bw_get().owned_ask), want)
+                check("OW18 " .. case[1] .. ": no read ended meanwhile, or this tells nothing", bw_get().reads == reads,
+                    tostring(bw_get().reads) .. " reads, " .. reads .. " before")
+            end
         end)
 
         run_test("OW19 the column off while the count it asked for fails, a good count made meanwhile, then on again: "

@@ -880,14 +880,16 @@ end
 -- row's total has the None button to its left, BUY_GAP away, so its text has the width less 4. The widest digit is 0 at
 -- 1280x720, 4 at 1920x1080 ("444 aboard" is 67 pixels, "888 aboard" 64) and 0, 4 and 8 at 2560x1440. At 1280x720 the
 -- columns hold three digits left, "10,000 mk" for a price, "88,888 mk" for a row's total, the store names "Store",
--- "Armory" and "5 stores", and in the aboard cell the number alone up to "9999/9999"; at 1920x1080 three digits left,
--- "100,000 mk", "888,888 mk" and "12 stores" too; at 2560x1440 four digits left. The aboard label holds three digits at
--- 1920x1080 and four at 2560x1440 and never fits at 1280x720, where the cell shows the number alone, its whole text
--- the tooltip. Each has about a pixel to spare where the smallest size sets the share. What is too long for its column is
--- cut so: "Medical Supplies" and "Engineering Supplies" at every size (with the column off, "Medical Supplies" only at
--- 1280x720, "Engineering Supplies" at 1280x720 and 1920x1080).
+-- "Armory" and "9 stores" (the widest count of one digit), and in the aboard cell the number alone up to "9999/9999"; at
+-- 1920x1080 three digits left, "100,000 mk", "888,888 mk" and "12 stores" too; at 2560x1440 four digits left. The aboard
+-- label holds three digits at 1920x1080 and four at 2560x1440 and never fits at 1280x720, where the cell shows the number
+-- alone, its whole text the tooltip. Each has about a pixel to spare where the smallest size sets the share. What is too
+-- long for its column is cut so: "Medical Supplies" and "Engineering Supplies" at every size (with the column off,
+-- "Medical Supplies" only at 1280x720, "Engineering Supplies" at 1280x720 and 1920x1080). A limit that stays: at 1280x720
+-- a left count of three digits is within a pixel or two of the aboard number beside it ("200" is 0.8 px away), for the
+-- left column holds three digits and no more there (vanilla stores seldom hold 100 of an item: it takes sales to them, or a mod).
 local PLAIN_SHARES = { avail = 0.07, price = 0.1, note = 0.15, total = 0.1, owned = 0, }
-local OWNED_SHARES = { avail = 0.0338, price = 0.0841, note = 0.1021, total = 0.0949, owned = 0.1051, }
+local OWNED_SHARES = { avail = 0.0338, price = 0.0841, note = 0.1024, total = 0.0949, owned = 0.1048, }
 M.BUY_OWNED_SHARES = OWNED_SHARES
 
 -- A label's width in pixels on a GUIButtonSmall (ui.button_px), BUY_BUTTON_PAD each side.
