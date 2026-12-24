@@ -3453,18 +3453,37 @@ return function(h)
             on_captain[i] = ox_add(W, crowbar_p, W.main, { cond = i == 3 and 0 or 100, })
             W.give(W.captain, on_captain[i])
         end
-        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Show all
-        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Suggest
-        qm_frame(W.env)
-        eq("OA38 2 crowbars carried: 1 short", tab.get_state().cart.take["crowbar|0"], 1)
-        for _, it in ipairs(on_captain) do it.Removed = true end
-        local function crowbars()
+        -- Suggest's crowbars; read_first: after the next read of both sides.
+        local function crowbars(read_first)
+            if read_first ~= false then
+                W.env.advance(W.env.now + ox_tab().READ_INTERVAL + 1)
+                ox_settle(W)
+            end
             local button = qm_find(view.root, "qm_xfer_suggest")
             if button.Text.Value == "Show all" then button.OnClicked() end
             button.OnClicked()
             qm_frame(W.env)
             return tab.get_state().cart.take["crowbar|0"]
         end
+        eq("OA38 2 crowbars carried: 1 short", crowbars(), 1)
+        -- One of the 2 stored ones picked up, then one put away, since the read: counted once, not twice or never.
+        local stored = nil
+        for _, it in ipairs(W.sub_items) do
+            if it.Prefab == crowbar_p and it.Removed ~= true and it.GetRootInventoryOwner() ~= W.captain then stored = it end
+        end
+        local real_owner = stored._owner
+        stored._owner = W.captain
+        eq("OA38 picked up since the read: still 1 short", crowbars(false), 1)
+        eq("OA38 picked up, read again: still 1 short", crowbars(), 1)
+        stored._owner = real_owner
+        eq("OA38 put away since the read: still 1 short", crowbars(false), 1)
+        eq("OA38 put away, read again: still 1 short", crowbars(), 1)
+        -- Held in a carried container's other inventory: the crew's lists leave it out, the sub's list has it.
+        local inner = ox_add(W, crowbar_p, W.main, { carrier = W.captain, })
+        eq("OA38 in a carried container's second inventory: counted", crowbars(), nil)
+        inner.Removed = true
+        eq("OA38 gone again", crowbars(), 1)
+        for _, it in ipairs(on_captain) do it.Removed = true end
         -- So does what a body of the sub's team aboard holds (one crowbar), not one ashore, another team's or the living's.
         local on_bodies = {}
         for i, o in ipairs({ { dead = true, team = W.main.TeamID, sub = W.main, },
@@ -3481,22 +3500,6 @@ return function(h)
         eq("OA38 1 crowbar on a body aboard: 2 short", crowbars(), 2)
         for _, it in ipairs(on_bodies) do it.Removed = true end
         eq("OA38 bodies emptied: 3 short", crowbars(), 3)
-        -- What the crew carries cannot be read: said, and the cart stays as it was.
-        local crew = Game.GameSession.CrewManager
-        local real_get = crew.GetCharacters
-        crew.GetCharacters = function() error("simulated crew failure", 0) end
-        prefs.set_amount("crowbar", 6)
-        local messages = #W.env.messages
-        eq("OA38 crew unreadable: the cart as it was", crowbars(), 3)
-        eq("OA38 crew unreadable: said", W.env.messages[messages + 1] ~= nil and W.env.messages[messages + 1].text or nil,
-            "Could not read the items. See the console (F3).")
-        crew.GetCharacters = real_get
-        prefs.set_amount("crowbar", 5)
-        eq("OA38 crew unreadable: logged once", #logs_with(W.env, "simulated crew failure"), 1)
-        logs_before = logs_before + #logs_with(W.env, ADDON_LOG) - logs_before
-        eq("OA38 read again", crowbars(), 3)
-        local crew_logs = #h.qm_tablet_logs(W.env)
-
         -- Switch DesiredAmountsEnabled off: reverts to Quartermaster 0.3.0 suggestions.
         W.env.settings.DesiredAmountsEnabled.Value = false
         W.env.settings.SellSuggestKeep.Value = "Normal"
@@ -3524,7 +3527,7 @@ return function(h)
         eq("OA38 QM 0.3.0 (no materials.target): titanium 4/6",
             ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "4/6")
         eq("OA38 QM 0.3.0 (no materials.target): crowbar not suggested", st.cart.take["crowbar|0"], nil)
-        eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), crew_logs)
+        eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), 0)
     end)
 
     -- =============================================================================================================

@@ -21242,9 +21242,36 @@ local function buy_tests()
             end
             check("DA5b the fill is being worked out", view.buy.pending ~= nil and view.buy.pending.fill ~= nil)
             eq("DA5b until it is done the cart is as it was", bw_cart(), "boxa/merchantcity=50")
-            tab.buy.suggest_fill_step = real
+            -- A number, the switch or the keep scale changed meanwhile: worked out again from what is set now.
+            for _, c in ipairs({ { "a number", function() prefs.set_amount("boxb", 31) end, 30, },
+                { "the switch", function() env.settings.DesiredAmountsEnabled.Value = false end, 0, }, }) do
+                tab.buy.suggest_fill_step = real
+                view.buy.clear.OnClicked()
+                bw_settle(env, view)
+                tab.buy.suggest_fill_step = function() return false end
+                if view.buy.suggest.Text.Value == "Show all" then view.buy.suggest.OnClicked() end
+                view.buy.suggest.OnClicked()
+                for _ = 1, 400 do
+                    qm_frame(env)
+                    if view.buy.pending ~= nil and view.buy.pending.fill ~= nil then break end
+                end
+                check("DA5b " .. c[1] .. ": waiting", view.buy.pending ~= nil and view.buy.pending.fill ~= nil)
+                c[2]()
+                tab.buy.suggest_fill_step = real
+                for _ = 1, 50 do qm_frame(env) end
+                eq("DA5b " .. c[1] .. " changed while the fill waits", bw_get().cart["boxb\1merchantcity"] or 0, c[3])
+                env.settings.DesiredAmountsEnabled.Value = true
+                prefs.set_amount("boxb", 151)
+            end
+            prefs.set_amount("boxa", 51)
+            view.buy.clear.OnClicked()
             bw_settle(env, view)
-            for _ = 1, 50 do qm_frame(env) end
+            prefs.set_amount("boxb", nil)
+            bs_suggest(env, view)
+            eq("DA5b box a again", bw_cart(), "boxa/merchantcity=50")
+            prefs.set_amount("boxa", 1)
+            prefs.set_amount("boxb", 151)
+            bs_suggest(env, view)
             eq("DA5b done: box a out, all the money to box b", bw_cart(), "boxb/merchantcity=100")
             -- Nothing short: both leave the cart, and it is said; with nothing to take out, the plain message.
             prefs.set_amount("boxb", 1)
@@ -22588,6 +22615,7 @@ local function outpost_tests()
         end
         eq("OP5 the tablet in hand noted as a finder", tablets, 1)
         eq("OP5 the main sub not read", W.sub_scans, 0)
+        eq("OP5 nothing counted as carried unless asked", pass.carried, nil)
         local rec = pass.records[1]
         local item = m.item_of(pass, rec)
         check("OP5 item_of: the record's item", item ~= nil and item.ID == rec.id)
@@ -22602,6 +22630,33 @@ local function outpost_tests()
         end
         check("OP5 no source: the crew's items listed", crew > 0, tostring(crew))
         eq("OP5 no source: the main sub read, not the outpost", W.sub_scans .. "/" .. W.outpost_scans, "1/1")
+        -- Asked: what the crew and the body hold, each once, and an item put away between the two lists where it is now.
+        local moving = W.item(W.P.wire, { holdable(), }, { hull = W.hulls.cargo, })
+        W.give(W.captain, moving)
+        local function carried_text(act)
+            local asked = m.new_pass(Quartermaster.tablet.try, {}, { sub = W.outpost_sub, carried = true, })
+            local real_items = W.outpost_sub.GetItems
+            W.outpost_sub.GetItems = function(...)
+                act()
+                return real_items(...)
+            end
+            repeat until m.step(asked, 1000)
+            W.outpost_sub.GetItems = real_items
+            local list, wires = {}, 0
+            for pid, count in pairs(asked.carried) do if count ~= 0 then list[#list + 1] = pid .. "=" .. count end end
+            for _, r in ipairs(asked.records) do if r.pid == "wire" then wires = wires + 1 end end
+            table.sort(list)
+            return table.concat(list, ",") .. " wires " .. wires
+        end
+        local before = carried_text(function() end)
+        check("OP5 asked: the body's toolbox and the captain's wire", before:find("toolbox=1", 1, true) ~= nil
+            and before:find("wire=1", 1, true) ~= nil and before:find("wires 1", 1, true) ~= nil, before)
+        eq("OP5 asked: the wire put away meanwhile", carried_text(function()
+            moving._owner = nil
+            moving.Submarine = W.outpost_sub
+            W.at_outpost(moving)
+        end), (before:gsub(",wire=1", ""):gsub("wires 1", "wires 2")))
+        moving.Removed = true
     end)
 
     run_test("OP6 Locate per place: the tablet in hand at the outpost, a submarine row greyed with why; the outpost listed, "
@@ -24269,6 +24324,29 @@ local function desired_amount_tests()
                 hidden()
             end, function() GUI.DisableHUD = false end)
         end
+        -- The hotkey's window, hidden the same two ways.
+        W.put_away(W.captain)
+        qm_frame(env)
+        qm_press(env)
+        for _ = 1, 5 do qm_frame(env) end
+        local hv = Quartermaster.tablet.get_hotkey_view()
+        if not hv.expanded.revolver then da_expand(env, hv, "revolver") end
+        for i, act in ipairs({ function(on) GUI.DisableHUD = on end,
+            function(on) session.Campaign = on and { ShowCampaignUI = true, } or real_campaign end, }) do
+            local box = da_parts(hv, "revolver").box
+            box.Select()
+            qm_frame(env)
+            box.Text = tostring(300 + i)
+            act(true)
+            for _ = 1, 2 do qm_think(env) end
+            eq("DA1 the hotkey's window hidden, way " .. i .. ": saved", prefs.amount("revolver"), 300 + i)
+            act(false)
+            for _ = 1, 3 do qm_frame(env) end
+        end
+        hv.close_button.OnClicked()
+        qm_frame(env)
+        W.captain._held = { W.tablet, }
+        qm_think(env)
         goes("the round's end", function() Quartermaster.tablet.round_end() end)
         W.captain._held = { W.tablet, }
         qm_think(env)

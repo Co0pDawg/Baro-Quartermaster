@@ -2,7 +2,8 @@
 -- touched here (transfer_tab.lua reads the game and hands the counts over), so every rule is tested offline.
 --
 -- Each item type is matched by its lower-case identifier or by one of its tags to at most one row of the table below
--- (M.classify); a type in no row is never suggested either way. The numbers come from Home & Harbor's own economy
+-- (M.classify); a type in no row is suggested only for a desired amount (below the table). The numbers come from Home &
+-- Harbor's own economy
 -- (DLC Content/Economy/Resources.xml and Items/Workstations.xml, cited per list):
 --   row          kept at the outpost (target, times the scale s)              taken when above it
 --   food         P x 13/3 units, at most max(79, 2P), over all food kinds      never

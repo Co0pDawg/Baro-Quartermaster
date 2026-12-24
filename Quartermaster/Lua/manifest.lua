@@ -840,17 +840,44 @@ local function character_name(character)
     return type(name) == "string" and name or "?"
 end
 
+-- A place's pass that counts carried items (its source's carried): one more copy of the item's type in pass.carried,
+-- unless it is empty. Each item once, whichever list it is met on first.
+local function count_carried(pass, item, id, pid)
+    if pass.carried_ids[id] ~= nil or M.condition_state(item.ConditionPercentage) == "empty" then return end
+    local key = string.lower(pid)
+    pass.carried_ids[id] = key
+    pass.carried[key] = (pass.carried[key] or 0) + 1
+end
+
 -- A place's pass (M.new_pass with a source): an item any character holds is left out (pass.character_ids: every
--- character's ID), else the item's container or room, as for the sub.
+-- character's ID; counted as carried when the crew or a body of the sub's team holds it, the ones the sub's pass
+-- lists), else the item's container or room, as for the sub.
 local function place_holder(pass, item, id)
     local root = item.GetRootInventoryOwner()
-    if root ~= nil and root.ID ~= id and pass.character_ids[root.ID] then return nil end
+    if root ~= nil and root.ID ~= id and pass.character_ids[root.ID] then
+        if pass.carried ~= nil and (pass.crew_ids[root.ID] or pass.bodies[root.ID] ~= nil) then
+            count_carried(pass, item, id, prefab_id(item))
+        end
+        return nil
+    end
+    -- Put away since the crew's inventories were read: it is where it is now.
+    local key = pass.carried_ids[id]
+    if key ~= nil then
+        pass.carried[key] = pass.carried[key] - 1
+        pass.carried_ids[id] = nil
+    end
     return sub_holder(pass, item, id)
 end
 
 -- A place's pass reads the crew's inventories only for their finder devices (a tablet in the player's hand at the
--- outpost): noted, never listed.
+-- outpost), noted, and for what they carry when it counts that: never listed.
 local function note_only(pass, item)
+    if pass.carried ~= nil then
+        if item == nil then return end
+        local info, id = M.check_item(item, pass)
+        if info ~= nil then count_carried(pass, item, item.ID, id) end
+        return
+    end
     if item == nil or item.Removed == true then return end
     local pid = prefab_id(item)
     if pid == nil then return end
@@ -875,7 +902,8 @@ end
 -- holders), so one read serves every item of the pass.
 -- source (optional): { sub = <Submarine> } lists that sub's items (sub.GetItems(true)) in place of the main sub's; the
 -- crew's inventories are then read only for their finder devices (pass.finders), never as records, and an item any
--- character holds is left out. nil: the pass above.
+-- character holds is left out. With carried = true in it, pass.carried = { [lower-case pid] = copies the crew and the
+-- bodies above hold that are not empty }: with the records, what the pass above would count. nil: the pass above.
 function M.new_pass(try, gene_words, source)
     return {
         try = try,
@@ -884,6 +912,9 @@ function M.new_pass(try, gene_words, source)
         records = {},
         record_count = 0,
         seen = {}, -- item ID -> { item, index (in records) } of each item counted
+        carried = source ~= nil and source.carried == true and {} or nil,
+        carried_ids = {}, -- item ID -> its type, for each item counted in carried
+        crew_ids = {}, -- character ID -> true, for the crew a place's pass read
         crew_holders = {}, -- character ID -> crew holder, for the crew the crew stage read
         items_read = 0,
         skipped = 0, -- items that threw and were left out, each counted once
@@ -952,6 +983,7 @@ local function next_list(pass)
                 pass.stage = "sub"
             elseif character.Inventory ~= nil and pass.source ~= nil then
                 pass.holder_fn = nil
+                if character.ID ~= nil then pass.crew_ids[character.ID] = true end
                 pass.list_context = "Manifest.crew"
                 pass.next_item = iter_clr(character.Inventory.FindAllItems(nil, true))
             elseif character.Inventory ~= nil then

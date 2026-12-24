@@ -1492,8 +1492,8 @@ local function row_split(row, names, words)
 end
 
 -- Locate buttons ------------------------------------------------------------------------------------------
--- A row's last column: a button (the status monitor's own Item Finder mode button) that runs the game's Item
--- Finder search for the row's item type (locate.lua), on the window's own tablet finder first. With the LocateButton
+-- A row's last column before the star: a button (the status monitor's own Item Finder mode button) that runs the game's
+-- Item Finder search for the row's item type (locate.lua), on the window's own tablet finder first. With the LocateButton
 -- switch off the rows have no such column and the split takes its width.
 
 -- The split's share of a row, with and without the Locate and Pin columns (whose widths it gives up).
@@ -2697,6 +2697,7 @@ local function tick(dt)
         try("hotkey tablet", function() check_hotkey_tablet(ctl, get_time()) end)
     end
     -- The hotkey's window counts as open once the game shows it (on the game screen, with the HUD on).
+    if hotkey_open and not hotkey_shown then amounts.leave_view(hotkey_view) end
     if hotkey_open and hotkey_shown then
         open[#open + 1] = hotkey_view
     end

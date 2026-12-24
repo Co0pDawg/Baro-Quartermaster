@@ -673,16 +673,17 @@ local function suggest_plan(bv, pending)
     local budget = math.max(0, math.min(share, balance - rest))
     pending.fill = { job = buy.new_suggest_fill(wants, line_max, budget), wants = wants, info = info, missing = missing,
         met = met, budget = budget, percent = budget == share and percent or nil, cart = cart_version, result = buy_result,
-        money = balance, spend = percent, }
+        money = balance, spend = percent, numbers = materials.amounts_key(), scale = scale, }
 end
 
 -- Whether a fill worked out over frames is out of date once done: since it was planned the cart was changed (a click, or
 -- a new read cutting it), a read brought another offer (step_buy_read keeps the old result when nothing changed), or the
--- money or the BuySuggestSpend percent did. It is then planned again from what is shown now; each new plan needs a new
--- change, so this never loops by itself.
+-- money, the BuySuggestSpend percent, a desired amount (or their switch) or the keep scale did. It is then planned again
+-- from what is shown now; each new plan needs a new change, so this never loops by itself.
 local function suggest_stale(fill_plan)
     return fill_plan.cart ~= cart_version or fill_plan.result ~= buy_result or fill_plan.spend ~= spend_percent()
-        or fill_plan.money ~= buy.balance(buy_ctx.campaign)
+        or fill_plan.money ~= buy.balance(buy_ctx.campaign) or fill_plan.numbers ~= materials.amounts_key()
+        or fill_plan.scale ~= materials.scale()
 end
 
 -- The fill worked out (pending.fill): the lines of the types it fills set to it, those of the types whose desired amount
