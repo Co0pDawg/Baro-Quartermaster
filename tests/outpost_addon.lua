@@ -436,6 +436,10 @@ return function(h)
             as_text(suggest({ crew = 4, custom = { oxygentank = 10, }, types = oxy, })),
             "take oxygentank q0 3/1 | send ")
 
+        eq("ON7 oxygentank: 2 carried count, 1 for you / 3 to sell",
+            as_text(suggest({ crew = 4, custom = { oxygentank = 10, }, carried = { oxygentank = 2, }, types = oxy, })),
+            "take oxygentank q0 1/3 | send ")
+
         -- Material row: desired replaces keep_level for for-you split; desired 0 sends all to sell.
         local mat = {
             titanium = { tags = { "material", }, outpost = side(12, 12), sub = side(4, 4), },
@@ -466,6 +470,32 @@ return function(h)
         eq("ON7 turret desired 10: 4 spare taken for you",
             as_text(suggest({ custom = { coilgunammobox = 10, }, types = turret, })),
             "take coilgunammobox q0 4/0 | send ")
+
+        eq("ON7 turret: 3 carried count, 1 for you / 3 to sell",
+            as_text(suggest({ custom = { coilgunammobox = 10, }, carried = { coilgunammobox = 3, }, types = turret, })),
+            "take coilgunammobox q0 1/3 | send ")
+        -- 4 to spare over the row (target 6), of two types: the one short of its number comes before the type with more.
+        local two = {
+            coilgunammobox = { tags = { "ammobox", }, outpost = side(7, 7), sub = side(0, 0), },
+            chaingunammobox = { tags = { "ammobox", }, outpost = side(3, 3), sub = side(1, 1), },
+        }
+        eq("ON7 turret, no number: the most copies first", as_text(suggest({ types = two, })),
+            "take coilgunammobox q0 0/4 | send ")
+        eq("ON7 turret, a keep level is not a number: the most copies first",
+            as_text(suggest({ keep = { chaingunammobox = 4, }, types = two, })), "take coilgunammobox q0 0/4 | send ")
+        eq("ON7 turret, a number: what it is short of first, then the most copies",
+            as_text(suggest({ custom = { chaingunammobox = 4, }, types = two, })),
+            "take chaingunammobox q0 3/0; coilgunammobox q0 0/1 | send ")
+        -- Sent: 1 carried box counts for the type's number, not for the 12 the row keeps in all.
+        local spare = {
+            coilgunammobox = { tags = { "ammobox", }, outpost = side(0, 0), sub = side(14, 14), },
+        }
+        eq("ON7 turret: 12 kept in all, whatever is carried",
+            as_text(suggest({ custom = { coilgunammobox = 5, }, carried = { coilgunammobox = 1, }, types = spare, })),
+            "take  | send coilgunammobox q0 2 ammo")
+        eq("ON7 turret: 1 carried counts for its number",
+            as_text(suggest({ custom = { coilgunammobox = 14, }, carried = { coilgunammobox = 1, }, types = spare, })),
+            "take  | send coilgunammobox q0 1 ammo")
 
         -- Type with no row of its own (e.g. crowbar): taken for you ONLY up to short, never to sell.
         local misc = {
@@ -3428,6 +3458,44 @@ return function(h)
         qm_frame(W.env)
         eq("OA38 2 crowbars carried: 1 short", tab.get_state().cart.take["crowbar|0"], 1)
         for _, it in ipairs(on_captain) do it.Removed = true end
+        local function crowbars()
+            local button = qm_find(view.root, "qm_xfer_suggest")
+            if button.Text.Value == "Show all" then button.OnClicked() end
+            button.OnClicked()
+            qm_frame(W.env)
+            return tab.get_state().cart.take["crowbar|0"]
+        end
+        -- So does what a body of the sub's team aboard holds (one crowbar), not one ashore, another team's or the living's.
+        local on_bodies = {}
+        for i, o in ipairs({ { dead = true, team = W.main.TeamID, sub = W.main, },
+            { dead = true, team = W.main.TeamID, sub = W.outpost, }, { dead = true, team = 9, sub = W.main, },
+            { dead = false, team = W.main.TeamID, sub = W.main, }, }) do
+            local items = {}
+            local c = { _clr_type = "Barotrauma.Character", ID = 5950 + i, Name = "Body", DisplayName = "Body",
+                TeamID = o.team, IsHuman = true, IsDead = o.dead, Submarine = o.sub,
+                Inventory = { FindAllItems = function() return make_iter(items) end, }, }
+            items[1] = ox_add(W, crowbar_p, o.sub, { carrier = c, })
+            on_bodies[i] = items[1]
+            Character.CharacterList[#Character.CharacterList + 1] = c
+        end
+        eq("OA38 1 crowbar on a body aboard: 2 short", crowbars(), 2)
+        for _, it in ipairs(on_bodies) do it.Removed = true end
+        eq("OA38 bodies emptied: 3 short", crowbars(), 3)
+        -- What the crew carries cannot be read: said, and the cart stays as it was.
+        local crew = Game.GameSession.CrewManager
+        local real_get = crew.GetCharacters
+        crew.GetCharacters = function() error("simulated crew failure", 0) end
+        prefs.set_amount("crowbar", 6)
+        local messages = #W.env.messages
+        eq("OA38 crew unreadable: the cart as it was", crowbars(), 3)
+        eq("OA38 crew unreadable: said", W.env.messages[messages + 1] ~= nil and W.env.messages[messages + 1].text or nil,
+            "Could not read the items. See the console (F3).")
+        crew.GetCharacters = real_get
+        prefs.set_amount("crowbar", 5)
+        eq("OA38 crew unreadable: logged once", #logs_with(W.env, "simulated crew failure"), 1)
+        logs_before = logs_before + #logs_with(W.env, ADDON_LOG) - logs_before
+        eq("OA38 read again", crowbars(), 3)
+        local crew_logs = #h.qm_tablet_logs(W.env)
 
         -- Switch DesiredAmountsEnabled off: reverts to Quartermaster 0.3.0 suggestions.
         W.env.settings.DesiredAmountsEnabled.Value = false
@@ -3456,7 +3524,7 @@ return function(h)
         eq("OA38 QM 0.3.0 (no materials.target): titanium 4/6",
             ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "4/6")
         eq("OA38 QM 0.3.0 (no materials.target): crowbar not suggested", st.cart.take["crowbar|0"], nil)
-        eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), 0)
+        eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), crew_logs)
     end)
 
     -- =============================================================================================================

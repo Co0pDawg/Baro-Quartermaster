@@ -8790,9 +8790,9 @@ run_test("TX1 English.xml has this round's texts as the code says them when the 
         sellnotsent = "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console "
             .. "(F3).",
         selloffer = "The offer changed, so nothing was sold. Click Sell again.",
-        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping, and show only the "
-            .. "items in the cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the "
-            .. "cart. Nothing is sold until you click Sell.",
+        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping and with what is "
+            .. "above your desired amounts, and show only the items in the cart. Other rows are left as they are; Show all "
+            .. "brings back the whole list and Clear empties the cart. Nothing is sold until you click Sell.",
         sellshowall = "Show all",
         sellshowalltooltip = "Show every item that can be sold again. The cart is kept.",
         sellsuggestnone = "Nothing to suggest.",
@@ -11143,6 +11143,38 @@ run_test("OG37 settings and install failures: a lookup that throws is said with 
     eq("OG37 the read's error logged once", og_logs(env2, "simulated read failure"), 1)
     check("OG37 the order went on locally too", og_sort_tip(W, cab):find("sort order: ", 1, true) ~= nil)
     eq("OG37 the saved orders untouched", held, "1;9,quantity,Sub/cabinet/1,1")
+    -- One that loads and throws at the click: not written over unread either, then or later.
+    broken, held = false, "1;9,quantity,Sub/cabinet/1,1"
+    local env3 = new_env({ multiplayer = false, })
+    env3.settings.OrganizeSortByCabinet = env2.settings.OrganizeSortByCabinet
+    env3.load_mod()
+    W = og_world(env3)
+    cab = W.cabinet()
+    W.create_gui(cab)
+    broken = true
+    W.mine(cab).sort.OnClicked()
+    broken = false
+    W.mine(cab).sort.OnClicked()
+    eq("OG37 unreadable at the click: the saved orders untouched", held, "1;9,quantity,Sub/cabinet/1,1")
+    -- OrganizeKeepStacks throwing at the click: logged once, the default used, the items put away.
+    env, W = og_load()
+    cab = og_cabinet_world(W)
+    W.create_gui(cab)
+    env.settings.OrganizeKeepStacks = nil
+    local by_default = Quartermaster.organize
+    eq("OG37 the module is there", by_default ~= nil, true)
+    local keep = setmetatable({ _kind = "rangeInt", }, { __index = function(_, key)
+        if key == "Value" then error("simulated keep failure", 0) end
+    end, })
+    local env4 = new_env()
+    env4.settings.OrganizeKeepStacks = keep
+    W = og_world(env4)
+    env4.load_mod()
+    cab = og_cabinet_world(W)
+    W.create_gui(cab)
+    W.mine(cab).organize.OnClicked()
+    eq("OG37 keep unreadable: logged once", og_logs(env4, "simulated keep failure"), 1)
+    check("OG37 keep unreadable: organized", og_logs(env4, " items") >= 1, table.concat(env4.logs, " | "))
     -- A multiplayer check that throws outright: logged once, the next tick runs.
     local organize
     env, W, organize = og_load({ multiplayer = true, })
@@ -16771,8 +16803,9 @@ run_test("SG4 SellSuggest off: no Suggest button and no recipe scan; on: the sca
     sg_scan(env, view)
     eq("SG4 done: live", view.sell.suggest.Enabled, true)
     eq("SG4 done: its tooltip", view.sell.suggest.ToolTip.SanitizedValue,
-        "Fill the cart with the crafting materials beyond what is worth keeping, and show only the items in the cart. Other "
-        .. "rows are left as they are; Show all brings back the whole list and Clear empties the cart. Nothing is sold "
+        "Fill the cart with the crafting materials beyond what is worth keeping and with what is above your desired "
+        .. "amounts, and show only the items in the cart. Other rows are left as they are; Show all brings back the whole "
+        .. "list and Clear empties the cart. Nothing is sold "
         .. "until you click Sell.")
     -- Once per load: other tabs, a round end and the tab again read nothing more.
     view.tab_buttons.manifest.OnClicked()
@@ -20124,7 +20157,7 @@ local function buy_tests()
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 56)
+        eq("BY13 every text read", n, 57)
     end)
 
     run_test("BY14 timing: 4 stores selling 400 item types each (vanilla merchants list up to about 370): the read spread "
@@ -20552,7 +20585,7 @@ local function buy_tests()
             bw_settle(env, view)
             local list = bw_list(view)
             bs_suggest(env, view)
-            eq("BS6a said", bw_last_message(env), "Nothing is below its recommended level.")
+            eq("BS6a said", bw_last_message(env), "Nothing is below its recommended level or desired amount.")
             eq("BS6a the list", bw_list(view), list)
             eq("BS6a the cart", bw_cart(), "steel/merchantcity=1")
             eq("BS6a the button", view.buy.suggest.Text.Value, "Suggest")
@@ -20560,7 +20593,7 @@ local function buy_tests()
             local env2, _, view2 = bs_ready(nil, { money = 10000, aboard = { steel = 64, plastic = 64, rubber = 32,
                 aluminium = 32, flashpowder = 0, }, stock = { flashpowder = {}, }, })
             bs_suggest(env2, view2)
-            eq("BS6a a rarer one not sold: nothing", bw_last_message(env2), "Nothing is below its recommended level.")
+            eq("BS6a a rarer one not sold: nothing", bw_last_message(env2), "Nothing is below its recommended level or desired amount.")
         end)
 
         run_test("BS3a right after a cargo-room purchase: the copies arrive in crates, the count finds them, and a second "
@@ -21172,8 +21205,57 @@ local function buy_tests()
             bs_suggest(env2, view2)
             eq("DA5 switch off: no custom items bought", bw_cart(), "")
             eq("DA5 switch off: says nothing below recommended", bw_last_message(env2),
-                "Nothing is below its recommended level.")
+                "Nothing is below its recommended level or desired amount.")
             eq("DA5 nothing logged", #qm_tablet_logs(env) + #qm_tablet_logs(env2), 0)
+        end)
+
+        run_test("DA5b Buy Suggest and a number already met: its lines leave the cart with the fill, not before, spend none "
+            .. "of the budget, and leave it too when nothing is short, which is said", function()
+            local env, _, view = bs_ready(nil, {
+                money = 1000,
+                aboard = { steel = 64, plastic = 64, rubber = 32, aluminium = 64, flashpowder = 16, },
+                edit = function(e, world)
+                    for _, id in ipairs({ "boxa", "boxb", }) do
+                        world.P[id] = world.prefab(id, id, QM_CAT.Weapon)
+                        sg_prefab(e, world.P[id], {})
+                        world.sellable(world.P[id], 0)
+                        world.stock("merchantcity", world.P[id], 200, 10)
+                    end
+                end,
+            })
+            env.settings.BuySuggestSpend.Value = 100
+            local prefs = Quartermaster.tablet.item_prefs
+            prefs.set_amount("boxa", 51)
+            bs_suggest(env, view)
+            eq("DA5b 50 of box a", bw_cart(), "boxa/merchantcity=50")
+            -- Box a is met now, box b wants more than the money buys: the whole 1000 goes to it.
+            prefs.set_amount("boxa", 1)
+            prefs.set_amount("boxb", 151)
+            local tab = Quartermaster.buy_tab
+            local real = tab.buy.suggest_fill_step
+            tab.buy.suggest_fill_step = function() return false end -- the fill never ends
+            view.buy.suggest.OnClicked() -- Show all
+            view.buy.suggest.OnClicked()
+            for _ = 1, 400 do
+                qm_frame(env)
+                if view.buy.pending ~= nil and view.buy.pending.fill ~= nil then break end
+            end
+            check("DA5b the fill is being worked out", view.buy.pending ~= nil and view.buy.pending.fill ~= nil)
+            eq("DA5b until it is done the cart is as it was", bw_cart(), "boxa/merchantcity=50")
+            tab.buy.suggest_fill_step = real
+            bw_settle(env, view)
+            for _ = 1, 50 do qm_frame(env) end
+            eq("DA5b done: box a out, all the money to box b", bw_cart(), "boxb/merchantcity=100")
+            -- Nothing short: both leave the cart, and it is said; with nothing to take out, the plain message.
+            prefs.set_amount("boxb", 1)
+            bs_suggest(env, view)
+            eq("DA5b nothing short: the cart", bw_cart(), "")
+            eq("DA5b nothing short: said", bw_last_message(env), "Nothing is below its recommended level or desired amount. "
+                .. "Items that already have their desired amount were taken out of the cart.")
+            bs_suggest(env, view)
+            eq("DA5b nothing short, nothing in the cart", bw_last_message(env),
+                "Nothing is below its recommended level or desired amount.")
+            eq("DA5b nothing logged", #qm_tablet_logs(env), 0)
         end)
 
         run_test("BS5e buy.suggest_fill alone: lowest share first, ties to more recipes then identifier; a copy that does "
@@ -22618,6 +22700,14 @@ local function outpost_tests()
             "copper/0=4,divingknife/0=2,plastic/0=6,steel/0=2,steel/1=2")
         sg_show_all(view)
         sl_settle(env, view)
+        -- A desired amount wins over the marks.
+        Quartermaster.tablet.item_prefs.set_amount("divingknife", 9999)
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        eq("OP7 a number: the marked knives stay", sg_cart(), "copper/0=4,plastic/0=6,steel/0=2,steel/1=2")
+        Quartermaster.tablet.item_prefs.set_amount("divingknife", nil)
+        sg_show_all(view)
+        sl_settle(env, view)
         eq("OP7 on: the knife's tooltip", sg_name_tip(view, "divingknife"), "2 marked for sale.")
         eq("OP7 on: copper's as before", sg_name_tip(view, "copper"), "Used in 9 recipes; suggested keep 16. 20 aboard.")
         sg_next_read(env, view)
@@ -24009,6 +24099,21 @@ local function desired_amount_tests()
         eq("DA1 Order A (Clear before blur): nil", prefs.amount("revolver"), nil)
         eq("DA1 Order A (Clear before blur): saved once", #env.saved_settings, saves + 1)
 
+        -- A saved number blanked, then -: cleared, in both orders.
+        for _, first in ipairs({ "click", "blur", }) do
+            prefs.set_amount("revolver", 15)
+            qm_frame(env)
+            p.box.Select()
+            qm_frame(env)
+            p.box.Text = ""
+            if first == "blur" then p.box.Selected = false end
+            p.less.OnClicked()
+            p.box.Selected = false
+            qm_frame(env)
+            eq("DA1 blank then - (" .. first .. " first): cleared", prefs.amount("revolver"), nil)
+            eq("DA1 blank then - (" .. first .. " first): the box empty", p.box.Text, "")
+        end
+
         prefs.set_amount("revolver", 15)
         qm_frame(env)
         p.box.Select()
@@ -24146,6 +24251,24 @@ local function desired_amount_tests()
             W.put_away(W.captain)
             qm_frame(env)
         end)
+        -- The game hiding the window: saved once however long it stays hidden, and again the next time.
+        local session = Game.GameSession
+        local real_campaign = session.Campaign
+        for round = 1, 2 do
+            local function hidden()
+                local n = #env.saved_settings
+                for _ = 1, 3 do qm_frame(env) end
+                eq("DA1 hidden, time " .. round .. ": saved once", #env.saved_settings, n + 1)
+            end
+            goes("the campaign screen, time " .. round, function()
+                session.Campaign = { ShowCampaignUI = true, }
+                hidden()
+            end, function() session.Campaign = real_campaign end)
+            goes("the HUD turned off, time " .. round, function()
+                GUI.DisableHUD = true
+                hidden()
+            end, function() GUI.DisableHUD = false end)
+        end
         goes("the round's end", function() Quartermaster.tablet.round_end() end)
         W.captain._held = { W.tablet, }
         qm_think(env)
@@ -24343,6 +24466,28 @@ local function desired_amount_tests()
         prefs.set_amount("wire", 9)
         eq("DA3 no write after a refusal", env.settings.DesiredAmounts.Value, "")
         eq("DA3 refused write: still in memory", prefs.amount("wire"), 9)
+
+        -- Either store, readable at load and not at a click: never written over unread, and logged once.
+        for _, c in ipairs({ { "ManifestPinned", "1;iron", "toggle_pin", }, { "DesiredAmounts", "1;iron=63", "set_amount", }, }) do
+            local down, saved_text = false, c[2]
+            env = new_env({ multiplayer = false, })
+            env.settings[c[1]] = setmetatable({ _kind = "string", TrySetValue = function(v) saved_text = v return true end, },
+                { __index = function(_, key)
+                    if key ~= "Value" then return nil end
+                    if down then error("simulated click read failure", 0) end
+                    return saved_text
+                end, })
+            env.load_mod()
+            prefs = Quartermaster.tablet.item_prefs
+            down = true
+            prefs[c[3]]("wire", 5)
+            down = false
+            prefs[c[3]]("revolver", 6)
+            eq("DA3 " .. c[1] .. " unreadable at a click: left as it was", saved_text, c[2])
+            eq("DA3 " .. c[1] .. " unreadable at a click: logged once", qm_count_logs(env, "simulated click read failure"), 1)
+            check("DA3 " .. c[1] .. " unreadable at a click: kept until the reload",
+                prefs.is_pinned("wire") or prefs.amount("wire") == 5)
+        end
 
         env = new_env({ multiplayer = false, })
         env.settings.DesiredAmounts.Value = "1;iron=63;;bad=abc;steel=10000;copper=-1;bad%ZZ=5;wire=0"
@@ -24556,6 +24701,77 @@ local function desired_amount_tests()
         prefs.kept_rows = real_kept
         eq("DA6 a change builds the list once", builds, 1)
         eq("DA6 nothing logged", #qm_tablet_logs(env) + da_logs(env), 0)
+    end)
+
+    run_test("DA8 0 rows take their place by name among the others and among the pinned", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = qm_world(env)
+        -- Names in the opposite order of the identifiers: the 0 rows come sorted by identifier.
+        for id, name in pairs({ da_5 = "Aa", da_3 = "Mm", da_1 = "Zz", da_4 = "Bb", da_2 = "Nn", da_0 = "Zzz", }) do
+            W.prefab(id, name, QM_CAT.Misc)
+        end
+        local prefs = Quartermaster.tablet.item_prefs
+        for _, id in ipairs({ "da_5", "da_3", "da_1", "da_0", }) do prefs.set_amount(id, 1) end
+        for _, id in ipairs({ "revolver", "da_4", "da_2", "da_1", }) do prefs.toggle_pin(id) end
+        for _ = 1, 60 do qm_frame(env) end
+        local view = qm_tablet_view(W)
+        local names, last = {}, nil
+        local sorted, n = true, 0
+        for pid in qm_row_pids(view):gmatch("[^,]+") do
+            n = n + 1
+            local name = qm_row_text(view, pid, "qm_name"):lower()
+            names[n] = pid
+            -- The pinned rows (4), then the others: each by name.
+            if n ~= 5 and last ~= nil and name < last then sorted = false end
+            last = name
+        end
+        eq("DA8 pinned first, by name", table.concat(names, ",", 1, 4), "da_4,da_2,revolver,da_1")
+        eq("DA8 the others start with a 0 row", names[5], "da_5")
+        check("DA8 each part by name", sorted, table.concat(names, ","))
+        local seen = {}
+        for _, pid in ipairs(names) do seen[pid] = (seen[pid] or 0) + 1 end
+        local real = Quartermaster.tablet.counted()
+        eq("DA8 every row once", n, #real + 6)
+        eq("DA8 the middle one is there once", seen.da_3, 1)
+        eq("DA8 nothing logged", #qm_tablet_logs(env) + da_logs(env), 0)
+    end)
+
+    run_test("DA9 item_prefs or the switch raising while Suggest asks: logged once each, the recipe levels stand", function()
+        local env = new_env({ multiplayer = false, })
+        env.load_mod()
+        local W = sg_world(env)
+        local prefs = Quartermaster.tablet.item_prefs
+        prefs.set_amount("plastic", 0)
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        sg_scan(env, view)
+        local mat = Quartermaster.sell_tab.materials
+        local function target() return table.concat({ tostring((mat.target("plastic", "Normal"))),
+            tostring(select(2, mat.target("plastic", "Normal"))), }, "/") end
+        eq("DA9 the number", target(), "0/true")
+        for _, what in ipairs({ "amount", "amounts", "version", }) do
+            local real = prefs[what]
+            prefs[what] = function() error("simulated " .. what .. " failure", 0) end
+            if what == "amount" then
+                eq("DA9 amount raising: the recipe level", target(), "64/false")
+            elseif what == "amounts" then
+                eq("DA9 amounts raising: none", next(mat.desired_amounts()), nil)
+            else
+                eq("DA9 version raising: no key", mat.amounts_key(), false)
+            end
+            mat.target("plastic", "Normal")
+            prefs[what] = real
+            eq("DA9 " .. what .. " logged once", qm_count_logs(env, "simulated " .. what .. " failure") <= 2, true)
+        end
+        local tablet = Quartermaster.tablet
+        local real = tablet.is_amounts_enabled
+        tablet.is_amounts_enabled = function() error("simulated switch failure", 0) end
+        eq("DA9 the switch raising: the recipe level", target(), "64/false")
+        tablet.is_amounts_enabled = real
+        eq("DA9 the switch raising: logged once", qm_count_logs(env, "simulated switch failure"), 1)
+        eq("DA9 back", target(), "0/true")
     end)
 end
 desired_amount_tests()

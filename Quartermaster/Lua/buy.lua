@@ -210,11 +210,11 @@ function M.cart_total(cart, lines)
     return { count = count, total = total, }
 end
 
--- Suggest's fill: the copies of each material it fills to buy, within budget. wants: an array of { pid, keep (its
--- recommended level), aboard (below keep), n (the recipes that use it), group (buy.read_step's: lines cheapest first) };
--- max_of(line): how many of a line may be in the cart. One copy at a time goes to the material with the lowest
--- (aboard + filled) / keep (ties: more recipes, then identifier), from its cheapest line with room; a material reaches
--- its level, runs out of lines with room, or has its next copy cost more than the budget left, and is passed over for
+-- Suggest's fill: the copies of each item type it fills to buy, within budget. wants: an array of { pid, keep (its
+-- desired amount or recommended level), aboard (below keep), n (the recipes that use it), group (buy.read_step's: lines cheapest first) };
+-- max_of(line): how many of a line may be in the cart. One copy at a time goes to the type with the lowest
+-- (aboard + filled) / keep (ties: more recipes, then identifier), from its cheapest line with room; a type reaches
+-- its target, runs out of lines with room, or has its next copy cost more than the budget left, and is passed over for
 -- good (the others go on). Spread over frames: new_suggest_fill, then suggest_fill_step until it returns true; job.result
 -- is then { alloc = { [line key] = qty }, spent, short (a copy did not fit the budget) }.
 function M.new_suggest_fill(wants, max_of, budget)

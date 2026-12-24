@@ -104,74 +104,71 @@ local function find_store_setting(setting_name, label, what)
     return nil
 end
 
--- Reads the pins store's text into pins. An entry that is not one this file writes is dropped and the others kept (said
--- once in the console). A text that could not be read, or does not start with this file's format, is left as it is:
--- store_setting is cleared for this load so nothing overwrites it and pins made now last until the Lua reloads (said
--- once).
-local function read_store()
-    pins, pin_count = {}, 0
-    local text_value, readable = setting_value(store_setting, "manifest pins", "reading " .. M.STORE_SETTING)
-    if readable == false then store_setting = nil end
-    if type(text_value) ~= "string" or text_value == "" then return end
-    local format, rest = text_value:match("^(%d+)(.*)$")
-    if format ~= M.STORE_FORMAT then
-        SBQ.log("manifest pins: the saved pins " .. (format ~= nil and "are from another version of the mod"
-            or "could not be read") .. "; they are left as they are, nothing is pinned, and the pins made now last "
-            .. "until the Lua reloads.")
-        store_setting = nil
-        return
+-- Reads a store's text into { [pid] = value } and its count. parse(entry) gives one entry's pid and value, or nil when it
+-- is not one this file writes: that entry is dropped and the others kept (said once in the console). A text that could
+-- not be read, or does not start with format, is left as it is: the third result is then false, the caller lets go of
+-- the setting for this load so nothing overwrites it, and what is set now lasts until the Lua reloads (said once).
+-- words: { label, saved ("saved pins"), none ("nothing is pinned"), made ("the pins made now") }.
+local function read_entries(setting, setting_name, format, words, parse)
+    local text_value, readable = setting_value(setting, words.label, "reading " .. setting_name)
+    if readable == false then return {}, 0, false end
+    if type(text_value) ~= "string" or text_value == "" then return {}, 0, true end
+    local found_format, rest = text_value:match("^(%d+)(.*)$")
+    if found_format ~= format then
+        SBQ.log(words.label .. ": the " .. words.saved .. " " .. (found_format ~= nil
+            and "are from another version of the mod" or "could not be read") .. "; they are left as they are, "
+            .. words.none .. ", and " .. words.made .. " last until the Lua reloads.")
+        return {}, 0, false
     end
     local found, count, bad = {}, 0, 0
     -- Anything before the first entry is not one.
     if rest:match("^[^;]") then bad = bad + 1 end
     for entry in rest:gmatch(";([^;]*)") do
-        local pid = unescape_id(entry)
+        local pid, value = parse(entry)
         if pid == nil then
             bad = bad + 1
-        elseif not found[pid] then
-            found[pid] = true
+        elseif found[pid] == nil then
+            found[pid] = value
             count = count + 1
         end
     end
     if bad > 0 then
-        SBQ.log("manifest pins: " .. bad .. " saved pins could not be read and were dropped; the others are kept.")
+        SBQ.log(words.label .. ": " .. bad .. " " .. words.saved .. " could not be read and were dropped; the others "
+            .. "are kept.")
     end
-    pins, pin_count = found, count
+    return found, count, true
 end
 
--- Reads the desired amounts store's text into amounts, under the same rules as read_store: a text that throws when
--- read, or does not start with this file's format, clears amounts_setting so nothing overwrites it in this load.
+local function parse_pin(entry)
+    local pid = unescape_id(entry)
+    if pid == nil then return nil end
+    return pid, true
+end
+
+local function parse_amount(entry)
+    local raw_id, raw_n = entry:match("^([^=]+)=(%d+)$")
+    local pid = raw_id ~= nil and unescape_id(raw_id) or nil
+    local n = raw_n ~= nil and tonumber(raw_n) or nil
+    if pid == nil or n == nil or n < M.MIN_AMOUNT or n > M.MAX_AMOUNT then return nil end
+    return pid, n
+end
+
+local PIN_WORDS = { label = "manifest pins", saved = "saved pins", none = "nothing is pinned",
+    made = "the pins made now", }
+local AMOUNT_WORDS = { label = "desired amounts", saved = "saved desired amounts", none = "none are set",
+    made = "the desired amounts set now", }
+
+local function read_store()
+    local usable
+    pins, pin_count, usable = read_entries(store_setting, M.STORE_SETTING, M.STORE_FORMAT, PIN_WORDS, parse_pin)
+    if not usable then store_setting = nil end
+end
+
 local function read_amounts_store()
-    amounts, amount_count = {}, 0
-    local text_value, readable = setting_value(amounts_setting, "desired amounts", "reading " .. M.AMOUNTS_SETTING)
-    if readable == false then amounts_setting = nil end
-    if type(text_value) ~= "string" or text_value == "" then return end
-    local format, rest = text_value:match("^(%d+)(.*)$")
-    if format ~= M.AMOUNTS_FORMAT then
-        SBQ.log("desired amounts: the saved desired amounts "
-            .. (format ~= nil and "are from another version of the mod" or "could not be read")
-            .. "; they are left as they are, none are set, and the desired amounts set now last until the Lua reloads.")
-        amounts_setting = nil
-        return
-    end
-    local found, count, bad = {}, 0, 0
-    if rest:match("^[^;]") then bad = bad + 1 end
-    for entry in rest:gmatch(";([^;]*)") do
-        local raw_id, raw_n = entry:match("^([^=]+)=(%d+)$")
-        local pid = raw_id ~= nil and unescape_id(raw_id) or nil
-        local n = raw_n ~= nil and tonumber(raw_n) or nil
-        if pid == nil or n == nil or n < M.MIN_AMOUNT or n > M.MAX_AMOUNT or n ~= math.floor(n) then
-            bad = bad + 1
-        elseif found[pid] == nil then
-            found[pid] = n
-            count = count + 1
-        end
-    end
-    if bad > 0 then
-        SBQ.log("desired amounts: " .. bad
-            .. " saved desired amounts could not be read and were dropped; the others are kept.")
-    end
-    amounts, amount_count = found, count
+    local usable
+    amounts, amount_count, usable = read_entries(amounts_setting, M.AMOUNTS_SETTING, M.AMOUNTS_FORMAT, AMOUNT_WORDS,
+        parse_amount)
+    if not usable then amounts_setting = nil end
 end
 
 local function store_text()
@@ -202,12 +199,15 @@ local function amounts_text()
 end
 
 -- Writes a string setting and saves it (ISettingBase<T>.TrySetValue, ISettingBase.cs:48;
--- ILuaConfigService.SaveConfigValue, ILuaConfigService.cs:13). Returns false when TrySetValue refuses or throws so the
+-- ILuaConfigService.SaveConfigValue, ILuaConfigService.cs:13). Returns false when what is saved now cannot be read (it may
+-- be more than what this load knows, so it is never written over unread) or when TrySetValue refuses or throws, so the
 -- caller clears its setting reference for this load.
 local function write_setting(setting, setting_name, label, what, value)
     if setting == nil then return true end
     -- TrySetValue refuses a value equal to the current one (SettingEntry.TrySetValue): nothing to write then.
-    if setting_value(setting, label, "reading " .. setting_name) == value then return true end
+    local current, readable = setting_value(setting, label, "reading " .. setting_name)
+    if readable == false then return false end
+    if current == value then return true end
     local ok, set = pcall(function() return setting.TrySetValue(value) end)
     if not ok or set ~= true then
         log_error_once(label, "writing " .. setting_name .. " (" .. what .. " last until the Lua reloads)",

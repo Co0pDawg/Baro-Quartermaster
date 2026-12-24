@@ -1167,7 +1167,8 @@ local function free_count()
 end
 
 local function keep_count()
-    local n = tonumber(setting_value(settings.keep, "reading " .. M.KEEP_SETTING)) or M.DEFAULT_KEEP
+    -- In parentheses: a failed read returns nil and false, and tonumber(nil, false) raises.
+    local n = tonumber((setting_value(settings.keep, "reading " .. M.KEEP_SETTING))) or M.DEFAULT_KEEP
     n = math.floor(n)
     if n < 1 then return 1 end
     if n > M.MAX_KEEP then return M.MAX_KEEP end
@@ -1279,7 +1280,13 @@ local function write_store()
     if setting == nil then return end
     local value = store_text()
     -- TrySetValue refuses a value equal to the current one (SettingEntry.TrySetValue): nothing to write then.
-    if setting_value(setting, "reading " .. M.STORE_SETTING) == value then return end
+    local current, readable = setting_value(setting, "reading " .. M.STORE_SETTING)
+    if readable == false then
+        -- What is saved may be more than what this load knows: never written over unread.
+        settings.store = nil
+        return
+    end
+    if current == value then return end
     local ok, set = pcall(function() return setting.TrySetValue(value) end)
     if not ok or set ~= true then
         log_error_once("writing " .. M.STORE_SETTING .. " (the sort orders last until the Lua reloads)",

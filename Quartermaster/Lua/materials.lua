@@ -1,5 +1,6 @@
--- Quartermaster materials: the crafting materials' recommended levels, shared by the Sell tab's Suggest (what is above
--- a level is offered for sale) and the Buy tab's (what is below it is bought). Of each item type with the Material
+-- Quartermaster materials: how many of an item type to keep (M.target): the player's desired amount (item_prefs.lua),
+-- else a crafting material's recommended level. Shared by the Sell tab's Suggest (what is above it is offered for
+-- sale), the Buy tab's (what is below it is bought) and the Outpost add-on's. The recommended level: of each item type with the Material
 -- category that the game's fabrication recipes use, N, the recipes that use it (by its identifier or by a tag it has,
 -- each recipe counted once per type), sets the level: N >= 40 keeps 64, 20 to 39 keeps 32, 9 to 19 keeps 16, 1 to 8
 -- keeps 8; a type no recipe uses has none, and neither has a source: a type meant to be broken down for what it gives
@@ -24,7 +25,8 @@ M.SUGGEST_TIERS = { { min = 40, keep = 64, }, { min = 20, keep = 32, }, { min = 
 M.SUGGEST_SCALES = { Less = 0.5, Normal = 1, More = 2, }
 -- The keep setting (a list setting: Less, Normal, More), read live; Normal when not found.
 M.KEEP_SETTING = "SellSuggestKeep"
--- A material used by this many recipes or more is a common one (the Buy tab's Suggest fills only those).
+-- A material used by this many recipes or more is a common one (the Buy tab's Suggest fills only those, and the types
+-- with a desired amount).
 M.COMMON_RECIPES = 20
 -- A material that breaks down into other items and that no recipe makes is a source when fewer recipes than this use it
 -- (the lowest tier). Such a use is often a recipe that takes any plant (biofuel), or a mod's that packs many copies into
@@ -67,16 +69,6 @@ function M.keep_level(n, scale)
         end
     end
     return math.ceil(keep * (M.SUGGEST_SCALES[scale] or 1))
-end
-
--- Empty copies in a Manifest row (row.by_condition[variant].empty), 0 when absent.
-function M.empty_count(row)
-    if row == nil or row.by_condition == nil then return 0 end
-    local empty = 0
-    for _, states in pairs(row.by_condition) do
-        empty = empty + (states.empty or 0)
-    end
-    return empty
 end
 
 -- Whether DesiredAmountsEnabled is on and item_prefs is available (isolated: an error logs once and turns it off).

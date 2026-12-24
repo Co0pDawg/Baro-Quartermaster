@@ -213,8 +213,8 @@ local ROW_ICON_SIZE = M.ROW_ICON_SIZE
 -- view.tab_buttons[id] its button).
 local RESERVED_IDS = {}
 for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame", "query", "expanded", "category", "closed",
-    "is_hotkey", "tab", "finder_state", "locate_on", "pins_on", "amounts_on", "entries", "placeholders", "note", "layout",
-    "layout_full", "width",
+    "is_hotkey", "tab", "finder_state", "locate_on", "pins_on", "amounts_on", "amounts_left", "entries", "placeholders", "note",
+    "layout", "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate",
     "rendered_pins", "root",
     "tab_buttons", "tab_seen", "close_button", "row", "group", "laid_px", "search", "body", "category_column",
@@ -255,8 +255,8 @@ local count_seq = 0 -- bumped at each complete pass (Suggest's snapshot is taken
 local rows_skipped = 0 -- items that threw and were left out of rows
 local row_categories = nil -- { [category flag] = rows with it } for rows (manifest.new_finish's category_rows)
 local rows_version = 0 -- bumped whenever rows (or rows_skipped, or count_failed) change
--- Manifest display list (pinned rows first, plus 0 rows for kept types absent from rows), built when rows, pins or
--- ManifestPins change; never exposed through counted() or rows_by_pid.
+-- Manifest display list (pinned rows first, plus 0 rows for kept types absent from rows), built when rows, the saved
+-- pins and desired amounts, or their switches change; never exposed through counted() or rows_by_pid.
 local display_rows = nil
 local display_categories = nil
 local display_rows_ver = nil
@@ -757,18 +757,27 @@ function amounts.get(pid)
     return type(v) == "number" and v or nil
 end
 
-function amounts.empty_copies(row)
-    if row == nil or row.by_condition == nil then return 0 end
-    local empty = 0
-    for _, states in pairs(row.by_condition) do
-        empty = empty + (states.empty or 0)
-    end
-    return empty
-end
-
 local function row_before(a, b)
     if a.lower_name ~= b.lower_name then return a.lower_name < b.lower_name end
     return a.pid_key < b.pid_key
+end
+
+-- The sorted rows list (n of them) with the zero_n rows of zeros put in their places: only zeros is sorted, as sorting
+-- 300 rows again takes a frame's time on MoonSharp.
+local function with_zero_rows(list, n, zeros, zero_n)
+    if zero_n == 0 then return list, n end
+    table.sort(zeros, row_before)
+    local out, i, j = {}, 1, 1
+    for k = 1, n + zero_n do
+        if j > zero_n or (i <= n and not row_before(zeros[j], list[i])) then
+            out[k] = list[i]
+            i = i + 1
+        else
+            out[k] = zeros[j]
+            j = j + 1
+        end
+    end
+    return out, n + zero_n
 end
 
 local function make_zero_row(info)
@@ -840,8 +849,8 @@ local function ensure_display(pins_on, amounts_on)
                 other_rows[other_n] = row
             end
         end
-        local zero_pinned, zero_other = false, false
-        local zero_rows, zero_n = nil, 0
+        local zero_pinned, zero_pinned_n = {}, 0
+        local zero_other, zero_other_n = {}, 0
         for _, kept_pid in ipairs(kept or {}) do
             local key = string.lower(tostring(kept_pid))
             if not seen_lower[key] then
@@ -850,22 +859,17 @@ local function ensure_display(pins_on, amounts_on)
                 if info ~= nil then
                     local zrow = zero_row_of(info)
                     if pinned[key] then
-                        pinned_n = pinned_n + 1
-                        pinned_rows[pinned_n] = zrow
-                        zero_pinned = true
+                        zero_pinned_n = zero_pinned_n + 1
+                        zero_pinned[zero_pinned_n] = zrow
                     else
-                        other_n = other_n + 1
-                        other_rows[other_n] = zrow
-                        zero_other = true
+                        zero_other_n = zero_other_n + 1
+                        zero_other[zero_other_n] = zrow
                     end
-                    zero_rows = zero_rows or {}
-                    zero_n = zero_n + 1
-                    zero_rows[zero_n] = zrow
                 end
             end
         end
-        if zero_pinned then table.sort(pinned_rows, row_before) end
-        if zero_other then table.sort(other_rows, row_before) end
+        pinned_rows, pinned_n = with_zero_rows(pinned_rows, pinned_n, zero_pinned, zero_pinned_n)
+        other_rows, other_n = with_zero_rows(other_rows, other_n, zero_other, zero_other_n)
         local out
         if pinned_n == 0 then
             out = other_rows
@@ -874,12 +878,12 @@ local function ensure_display(pins_on, amounts_on)
             for i = 1, other_n do out[pinned_n + i] = other_rows[i] end
         end
         local cats = row_categories
-        if zero_rows ~= nil then
+        if zero_pinned_n + zero_other_n > 0 then
             cats = {}
             for flag, count in pairs(row_categories or {}) do cats[flag] = count end
-            for i = 1, zero_n do
-                for flag in pairs(zero_rows[i].categories) do
-                    cats[flag] = (cats[flag] or 0) + 1
+            for _, zeros in ipairs({ zero_pinned, zero_other, }) do
+                for _, zrow in ipairs(zeros) do
+                    for flag in pairs(zrow.categories) do cats[flag] = (cats[flag] or 0) + 1 end
                 end
             end
         end
@@ -1387,13 +1391,15 @@ local keep_bar_space = ui.keep_bar_space
 -- set), tab (M.TAB_MANIFEST, M.TAB_FINDER or a tab module's id), finder (the
 -- finder of its tablet, get_finder), finder_state (finder_state's), [tab id] (a tab module's panel, its build's, once
 -- built), tab_seen = { [tab id] = { state, tip } } (a tab module's state as its buttons show it), locate_on (the rows
--- were built with Locate buttons),
+-- were built with Locate buttons), pins_on, amounts_on (with stars, with room for desired amounts), amounts_left (not
+-- shown, and a number being typed in it already saved),
 -- query, expanded = { [pid] }, category (the selected category's flag, nil for All), category_column, category_buttons
 -- = { { flag, button } }, column_width, column_height (the column's size the buttons were sized for), closed,
 -- is_hotkey, entries = { [pid] = cached row }, placeholders = { [tag] = block }, note (the partial-count note's block),
 -- layout (what the list holds, in order), layout_full (the layout came from a finished walk and shows rows), width,
 -- walk (the redraw in progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state,
--- rendered_category, rendered_locate (locate.version) (what the redraw in progress, or the last one, was for) }.
+-- rendered_category, rendered_locate (locate.version), rendered_pins (item_prefs.version) (what the redraw in progress,
+-- or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
     -- A new frame can come from a language change: a 0 row's name is looked up again.
@@ -1522,6 +1528,12 @@ function amounts.set_box_text(box, value)
     if box.Text ~= value then box.Text = value end
 end
 
+-- Lets go of the box: the keyboard given back, and nothing left for the poll to save.
+function amounts.release(al)
+    if al.box.Selected == true then pcall(function() al.box.Deselect() end) end
+    al.was_selected = false
+end
+
 function amounts.commit_value(al, pid, value)
     local ok, saved, capped = pcall(item_prefs.set_amount, pid, value)
     if not ok then
@@ -1551,7 +1563,8 @@ function amounts.commit_box(al, pid, text_override)
 end
 
 -- Starts from what the box currently shows (so clicking -/+ while typing uses the typed digits and focus loss
--- before or after does not undo it or save twice). + on none gives 1; - stops at 0 (on none stays none).
+-- before or after does not undo it or save twice). + on none gives 1; - stops at 0 (on none stays none: a number just
+-- blanked is cleared, as leaving the blank box does).
 function amounts.step(al, pid, delta)
     local base, valid = amounts.parse(al.box.Text)
     if not valid then base = amounts.get(pid) end
@@ -1559,23 +1572,15 @@ function amounts.step(al, pid, delta)
     if delta > 0 then
         next_val = base == nil and 1 or math.min(item_prefs.MAX_AMOUNT, base + delta)
     else
-        if base == nil then
-            amounts.set_box_text(al.box, "")
-            al.was_selected = false
-            if al.box.Selected == true then pcall(function() al.box.Deselect() end) end
-            return
-        end
-        next_val = math.max(item_prefs.MIN_AMOUNT, base + delta)
+        next_val = base ~= nil and math.max(item_prefs.MIN_AMOUNT, base + delta) or nil
     end
     amounts.commit_value(al, pid, next_val)
-    if al.box.Selected == true then pcall(function() al.box.Deselect() end) end
-    al.was_selected = false
+    amounts.release(al)
 end
 
 function amounts.clear(al, pid)
     amounts.commit_value(al, pid, nil)
-    if al.box.Selected == true then pcall(function() al.box.Deselect() end) end
-    al.was_selected = false
+    amounts.release(al)
 end
 
 function amounts.sync_box(entry, pid)
@@ -1594,8 +1599,7 @@ function amounts.commit_row(view, pid, commit_valid)
         if commit_valid then
             try("amounts.commit", function() amounts.commit_box(al, pid) end)
         end
-        al.was_selected = false
-        pcall(function() al.box.Deselect() end)
+        amounts.release(al)
     end
 end
 
@@ -1604,6 +1608,13 @@ function amounts.commit_view(view, commit_valid)
     for pid in pairs(view.expanded) do
         amounts.commit_row(view, pid, commit_valid)
     end
+end
+
+-- A window that is no longer shown: a number being typed is saved, once until it is shown again (tick).
+function amounts.leave_view(view)
+    if view.amounts_left then return end
+    view.amounts_left = true
+    amounts.commit_view(view, true)
 end
 
 -- Polls only expanded rows' boxes in an open Manifest window: strips non-digits / >4 chars while typing and commits
@@ -1802,7 +1813,7 @@ local function add_row(view, row, names, width, texts)
     end)
     entry.total_block = total_block
     entry.row_total = row.total
-    entry.row_empty = amounts.empty_copies(row)
+    entry.row_empty = manifest.empty_count(row)
     entry.total_short = false
     entry.total_tip = nil
     amounts.show_total(view, entry, pid, texts)
@@ -1869,7 +1880,7 @@ local function update_row(view, entry, row, names, texts)
     set_text(entry, "marker_text", entry.marker, view.expanded[row.pid] and "-" or "+")
     if row.sig == nil or entry.row_sig ~= row.sig then
         entry.row_total = row.total
-        entry.row_empty = amounts.empty_copies(row)
+        entry.row_empty = manifest.empty_count(row)
         set_fit(entry, "split_text", entry.split_block, entry.split_fit, row_split(row, names, texts.conditions))
         entry.empty_row = row.total == 0
         entry.crew_only = not entry.empty_row and is_crew_only(row)
@@ -2615,7 +2626,7 @@ local function tick(dt)
 
     for id, view in pairs(views) do
         if shown_items[id] == nil then
-            amounts.commit_view(view, true)
+            amounts.leave_view(view)
             if view.item == nil or view.item.Removed == true then
                 views[id] = nil
             else
@@ -2657,7 +2668,7 @@ local function tick(dt)
         if view ~= nil and not view.closed and (view.is_device or not held_hidden) then
             open[#open + 1] = view
         elseif view ~= nil and not view.closed and held_hidden then
-            amounts.commit_view(view, true)
+            amounts.leave_view(view)
         end
     end
 
@@ -2691,9 +2702,10 @@ local function tick(dt)
     end
     hotkey_shown = false
     if is_campaign_ui_open() then
-        for _, view in ipairs(open) do amounts.commit_view(view, true) end
+        for _, view in ipairs(open) do amounts.leave_view(view) end
         open = {}
     end
+    for _, view in ipairs(open) do view.amounts_left = nil end
     -- What Escape closes (on_escape).
     shown_views = open
 
@@ -3122,8 +3134,8 @@ function M.install()
     manifest.FINDER_IDS = { [M.TABLET_ID] = true, }
     -- The Locate buttons reach MiniMap's private members once; a failure is logged once and greys them.
     locate.install(try)
-    -- Saved per-item preferences (Manifest pins): read once per load; a failure is logged once and leaves the
-    -- Manifest working without pins.
+    -- Saved per-item preferences (pins and desired amounts): read once per load; a failure is logged once and leaves
+    -- the Manifest working without them.
     try("item_prefs.install", function() item_prefs.install() end)
     remove_window_patch()
     -- Escape closes the window (on_escape); the patch runs only when the game is about to open the pause menu.

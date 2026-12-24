@@ -1042,6 +1042,15 @@ function M.step(pass, budget)
     return true
 end
 
+-- A row's empty copies (row.by_condition[variant].empty): the ones a desired amount does not count.
+function M.empty_count(row)
+    local empty = 0
+    for _, states in pairs(row ~= nil and row.by_condition or {}) do
+        empty = empty + (states.empty or 0)
+    end
+    return empty
+end
+
 -- The game item behind one of pass's records (pass.seen keeps it), so another module can act on what a pass listed; nil
 -- when the record is not the pass's.
 function M.item_of(pass, record)

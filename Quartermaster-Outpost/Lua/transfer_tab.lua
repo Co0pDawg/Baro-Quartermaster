@@ -27,7 +27,7 @@
 -- sub read's finders, which are those the window's own count hands it.
 -- Loaded by Lua/Autorun/init.lua via dofile. Client-side only.
 -- luacheck: read globals Quartermaster QuartermasterOutpost GUI Vector2 Color LuaUserData ConfigService SettingBase
--- luacheck: read globals SettingList Game Submarine
+-- luacheck: read globals SettingList Game Submarine Character
 
 local M = {}
 
@@ -542,42 +542,64 @@ local function set_qty(side, key, qty)
 end
 
 -- The copies the crew carries that are not empty, of the types with a desired amount ({ [pid] = n }): a read of the sub
--- leaves carried items out (manifest.new_pass's source), and a number counts them, as on the Manifest. Read at the click,
--- and only when a number is set.
+-- leaves carried items out (manifest.new_pass's source), and a number counts them, as on the Manifest: the crew's
+-- wherever they are, and what is on the bodies of the sub's team aboard (manifest.lua's next_list). Read at the click,
+-- and only when a number is set. An item that cannot be read is left out (logged once); a list that cannot raises.
 local function carried_copies()
     local numbers = materials.desired_amounts ~= nil and materials.desired_amounts() or {}
-    local carried = {}
+    local carried, seen = {}, {}
     if next(numbers) == nil then return carried end
+    -- on_sub (optional): only the items on this sub, or one docked to it.
+    local function count(character, on_sub)
+        if character == nil or character.Inventory == nil then return end
+        for item in shared.iter_clr(character.Inventory.FindAllItems(nil, true)) do
+            win.try("Outpost.carried item", function()
+                if item == nil or seen[item.ID] then return end
+                seen[item.ID] = true
+                local info, id = manifest.check_item(item)
+                if info == nil then return end
+                local pid = string.lower(id)
+                if numbers[pid] == nil or manifest.condition_state(item.ConditionPercentage) == "empty"
+                    or (on_sub ~= nil and on_sub.IsEntityFoundOnThisSub(item, true) ~= true) then
+                    return
+                end
+                carried[pid] = (carried[pid] or 0) + 1
+            end)
+        end
+    end
     local session = Game ~= nil and Game.GameSession or nil
     local crew = session ~= nil and session.CrewManager or nil
-    if crew == nil then return carried end
-    for c in shared.iter_clr(crew.GetCharacters()) do
-        if c ~= nil and c.Inventory ~= nil then
-            for item in shared.iter_clr(c.Inventory.FindAllItems(nil, true)) do
-                if item ~= nil and item.Removed ~= true then
-                    local pid = string.lower(tostring(item.Prefab.Identifier))
-                    if numbers[pid] ~= nil and manifest.condition_state(item.ConditionPercentage) ~= "empty" then
-                        carried[pid] = (carried[pid] or 0) + 1
-                    end
-                end
-            end
+    if crew ~= nil then
+        for c in shared.iter_clr(crew.GetCharacters()) do count(c, nil) end
+    end
+    local main = Submarine ~= nil and Submarine.MainSub or nil
+    if main ~= nil then
+        local team = tostring(main.TeamID) -- by name: enum userdata need not compare equal with ==
+        for c in shared.iter_clr(Character.CharacterList) do
+            if c ~= nil and c.IsDead == true and tostring(c.TeamID) == team then count(c, main) end
         end
     end
     return carried
 end
 
 -- Suggest: needs.lua's suggestion for both sides fills the cart (replacing it) and narrows sv's list to it. Returns
--- whether anything was suggested.
+-- whether anything was suggested, or nil when what the crew carries could not be read: a number then cannot be told
+-- from a shortage, so the cart is left as it was.
 local function suggest_fill()
     if result == nil then return false end
     local counts = materials.state() == "done" and materials.counts() or nil
     local scale_name = materials.scale()
     -- Quartermaster 0.4.0+ exposes materials.target (desired amounts + keep levels); 0.3.0 has only keep_level.
     local has_target = type(materials.target) == "function"
+    local carried = nil
+    if has_target then
+        carried = win.try("Outpost.carried", carried_copies)
+        if carried == nil then return nil end
+    end
     local out = needs.suggest({
         population = result.population, reactors = result.reactors, stations = result.stations, scale = keep_scale(),
         crew = result.crew, types = result.types,
-        carried = has_target and win.try("Outpost.carried", carried_copies) or nil,
+        carried = carried,
         keep = function(pid)
             local n = counts ~= nil and counts[pid] or nil
             local mat = n ~= nil and materials.keep_level(n, scale_name) or nil
@@ -625,8 +647,13 @@ local function click_suggest(view, sv)
         sv.list.BarScroll = 0
         return
     end
-    if not suggest_fill() then
-        say(get_texts().suggest_none)
+    local filled = suggest_fill()
+    if not filled then
+        if filled == nil then
+            say(get_texts().read_failed, M.WARN_COLOR)
+        else
+            say(get_texts().suggest_none)
+        end
         return
     end
     local keys = { take = {}, send = {}, }

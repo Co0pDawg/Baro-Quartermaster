@@ -58,7 +58,7 @@ M.SELL_STATUS_INTERVAL = 0.5
 M.SELL_MESSAGE_COLOR = { 117, 211, 86, 255, }
 -- Marked for sale: an add-on tags items (Item.AddTag) for Suggest to sell, and turns the marks on (M.use_marks). While
 -- on, each Sell read counts per item type and variant the copies with the tag, and Suggest puts those copies in the cart
--- for item types it has no keep level for (types with one follow their level, marks ignored); a sale takes a quality's
+-- for item types with no keep level or desired amount (types with one follow it, marks ignored); a sale takes a quality's
 -- marked copies before its others (sell.sell).
 M.MARK_TAG = "qm_for_sale"
 
@@ -183,8 +183,9 @@ local function get_texts()
             sell_offer = text("quartermaster.selloffer", "The offer changed, so nothing was sold. Click Sell again."),
             sell_suggest = text("quartermaster.sellsuggest", "Suggest"),
             sell_suggest_tooltip = text("quartermaster.sellsuggesttooltip",
-                "Fill the cart with the crafting materials beyond what is worth keeping, and show only the items in the "
-                .. "cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the cart. "
+                "Fill the cart with the crafting materials beyond what is worth keeping and with what is above your "
+                .. "desired amounts, and show only the items in the cart. Other rows are left as they are; Show all "
+                .. "brings back the whole list and Clear empties the cart. "
                 .. "Nothing is sold until you click Sell."),
             sell_show_all = text("quartermaster.sellshowall", "Show all"),
             sell_show_all_tooltip = text("quartermaster.sellshowalltooltip",
@@ -380,7 +381,7 @@ function suggest.usable(pid, sellable)
     if aboard == nil then return nil end
     local _, rows_by_pid = win.counted()
     local row = rows_by_pid ~= nil and rows_by_pid[pid] or nil
-    return math.max(0, aboard - materials.empty_count(row))
+    return math.max(0, aboard - win.manifest.empty_count(row))
 end
 
 -- Suggest: each item type Suggest has a target for (a desired amount, or a Material type some recipe uses) gets its
@@ -995,7 +996,8 @@ end
 -- clicked first. Both are spread over frames by the frame's budget (M.SELL_FRAME_BUDGET of win.clock, one row or item
 -- type at least), and the panel's dirty stays true until both are done. The Suggest button is shown with suggest_on, live
 -- once the recipe scan is done and a Sell read has finished after the window's latest complete Manifest count
--- (suggest.ready); suggestions shown or hidden, a new keep scale or a new snapshot bring every row's texts up to date.
+-- (suggest.ready); suggestions shown or hidden, a new keep scale, a changed desired amount or a new snapshot bring every
+-- row's texts up to date.
 local function sell_render(view, sv, quick, suggest_on)
     local texts = get_texts()
     local deadline = win.clock() + M.SELL_FRAME_BUDGET
@@ -1351,8 +1353,8 @@ end
 -- shows it to read and it is its turn), then once with shown false, the first frame no window shows it to read. Reads
 -- what can be sold (step_sell_read); the recipes are read once per load, from the first frame the tab is shown with the
 -- SellSuggest switch on, in frames that read nothing to sell (never both in one frame). Not shown: a read in progress is
--- dropped. On every call (only then) a new keep scale, a new snapshot while suggestions are shown, or the recipes read
--- (the marked tooltips need them) bumps suggest.version (the tooltips are written again).
+-- dropped. On every call (only then) a new keep scale, a changed desired amount, a new snapshot while suggestions are
+-- shown, or the recipes read (the marked tooltips need them) bumps suggest.version (the tooltips are written again).
 function M.read(now, shown)
     local read_frame = false
     if shown then read_frame = step_sell_read(now) == true else sell_read, sell_left = nil, true end

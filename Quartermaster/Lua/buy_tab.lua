@@ -6,9 +6,10 @@
 -- per store selling it, cheapest first, each with its own picker (a type one store sells has its store on the row and
 -- no line). A store whose reputation is not met has its line greyed with why. A footer with the cart's count and total,
 -- the player's money (or what is short), Suggest, Clear and Buy. Suggest (BuySuggest, on by default) counts what is
--- aboard afresh (window.request_count), then fills the cart with the common crafting materials below their recommended
--- level (materials.lua, shared with the Sell tab's Suggest) within BuySuggestSpend percent of the player's money, and
--- shows only the materials below their level, the cart's other types, and the common ones no store here sells. The list
+-- aboard afresh (window.request_count), then fills the cart with the item types below the player's desired amount and the
+-- common crafting materials below their recommended level (materials.lua's target, shared with the Sell tab's Suggest)
+-- within BuySuggestSpend percent of the player's money, and shows only the types below their target, the cart's other
+-- types, and the ones to fill that no store here sells. The list
 -- is built and brought up to date as the Sell list is:
 -- rows built once and kept, at most the window's ROWS_PER_FRAME built and WALK_PER_FRAME item types walked a frame and
 -- BUY_FRAME_BUDGET of work done, only changed texts written. BuyingEnabled (off by default) is the master switch, read
@@ -205,7 +206,8 @@ local function get_texts()
             buy_offer = text("quartermaster.buyoffer", "The offer changed, so nothing was bought. Click Buy again."),
             buy_suggest = text("quartermaster.buysuggest", "Suggest"),
             buy_suggest_tooltip = text("quartermaster.buysuggesttooltip",
-                "Fill the cart with the crafting materials below their recommended level and show only those. Buys nothing."),
+                "Fill the cart with the crafting materials below their recommended level and the items below your desired "
+                .. "amounts, and show only those. Buys nothing."),
             buy_show_all = text("quartermaster.buyshowall", "Show all"),
             buy_show_all_tooltip = text("quartermaster.buyshowalltooltip",
                 "Show everything the stores sell again. The cart is kept."),
@@ -214,7 +216,11 @@ local function get_texts()
             buy_suggest_counting = text("quartermaster.buysuggestcounting", "Counting what is aboard..."),
             buy_suggest_count_failed = text("quartermaster.buysuggestcountfailed",
                 "Could not count what is aboard, so nothing was suggested."),
-            buy_suggest_none = text("quartermaster.buysuggestnone", "Nothing is below its recommended level."),
+            buy_suggest_none = text("quartermaster.buysuggestnone",
+                "Nothing is below its recommended level or desired amount."),
+            buy_suggest_met = text("quartermaster.buysuggestmet",
+                "Nothing is below its recommended level or desired amount. Items that already have their desired amount "
+                .. "were taken out of the cart."),
             buy_suggest_skipped = text("quartermaster.buysuggestskipped", "[count] items aboard could not be counted."),
             buy_suggest_short = text("quartermaster.buysuggestshort",
                 "Suggested up to [money] ([percent]% of your money); some are still short."),
@@ -542,13 +548,35 @@ local function say_suggest(pending, message)
     if message ~= nil then say(message) end
 end
 
+-- Takes every line of these item types (buy_result's groups) out of the cart; returns whether any was in it.
+local function take_out(groups)
+    local any = false
+    for _, group in ipairs(groups) do
+        local changed = false
+        for i = 1, group.n_lines do
+            local key = group.lines[i].key
+            if cart[key] ~= nil then
+                cart[key] = nil
+                changed = true
+            end
+        end
+        if changed then
+            any = true
+            cart_version = cart_version + 1
+            touch(group.pid)
+        end
+    end
+    return any
+end
+
 -- The fill for the click waiting in bv (pending), from the count and the read now shown: each type with a desired
 -- amount (above 0, material or not) and each common material (used by materials.COMMON_RECIPES recipes or more) below
 -- its target that a store here sells with the reputation met gets copies up to its target within the budget
 -- (min(BuySuggestSpend percent of the money, rounded down, the money less the rest of the cart)), worked out over the
 -- next frames (buy.new_suggest_fill; suggest_apply once done). A type with a desired amount already met is taken out of
--- the cart, as the Sell tab's Suggest does (its number may have been lowered since the last click). Nothing below its
--- target: says so, and the click ends.
+-- the cart with the fill, as the Sell tab's Suggest does (its number may have been lowered since the last click), so its
+-- lines spend none of the budget; until then the cart is as the player left it. Nothing below its target: those types
+-- are taken out at once, it says so, and the click ends.
 local function suggest_plan(bv, pending)
     local texts = get_texts()
     local counts, prefabs = materials.counts()
@@ -572,26 +600,18 @@ local function suggest_plan(bv, pending)
     local info = {}
     local missing, missing_n = {}, 0
     local filled = {}
+    local met, met_n = {}, 0 -- the types whose desired amount is met, sold here
     local any = false
-    local function take_out(group)
-        local changed = false
-        for i = 1, group.n_lines do
-            local key = group.lines[i].key
-            if cart[key] ~= nil then
-                cart[key] = nil
-                changed = true
-            end
-        end
-        if changed then
-            cart_version = cart_version + 1
-            touch(group.pid)
-        end
+    local function set_met(group)
+        met_n = met_n + 1
+        met[met_n] = group
+        filled[group.pid] = true
     end
     local function consider(lpid)
         local n = counts[lpid] or 0
         local keep, custom = materials.target(lpid, scale)
         local group = by_lower[lpid]
-        if custom and keep <= 0 and group ~= nil then take_out(group) end
+        if custom and keep <= 0 and group ~= nil then set_met(group) end
         if keep == nil or keep <= 0 then return end
         local prefab = prefabs[lpid] or (group ~= nil and group.prefab or nil)
         local row = (group ~= nil and rows_by_pid[group.pid]) or rows_by_lower[lpid]
@@ -599,7 +619,7 @@ local function suggest_plan(bv, pending)
         local pid = group ~= nil and group.pid or (row ~= nil and row.pid)
             or (prefab ~= nil and tostring(prefab.Identifier) or lpid)
         local raw_aboard = row ~= nil and row.total or 0
-        local usable_aboard = custom and math.max(0, raw_aboard - materials.empty_count(row)) or raw_aboard
+        local usable_aboard = custom and math.max(0, raw_aboard - win.manifest.empty_count(row)) or raw_aboard
         local aboard = usable_aboard + (departure[lpid] or 0)
         local fill_it = custom or n >= materials.COMMON_RECIPES
         if aboard < keep then
@@ -612,28 +632,26 @@ local function suggest_plan(bv, pending)
                     filled[pid] = true
                 end
             elseif fill_it then
+                local shown = nil
                 if prefab ~= nil then
+                    shown = buy_describe(prefab, pid)
+                elseif custom and win.item_prefs ~= nil then
+                    -- None aboard and no recipe uses it: described from its prefab, when a mod still defines it.
+                    shown = win.try("Buy.suggest.describe", function()
+                        return win.item_prefs.describe_pid(lpid, win.manifest.category_set)
+                    end)
+                    if shown ~= nil then pid = shown.pid end
+                end
+                if shown ~= nil then
                     any = true
-                    local shown = buy_describe(prefab, pid)
                     missing_n = missing_n + 1
                     missing[missing_n] = { pid = pid, name = shown.name, lower_name = shown.name:lower(),
                         icon = shown.icon, categories = shown.categories, aboard = aboard, keep = keep,
                         custom = custom, }
-                elseif custom and win.item_prefs ~= nil then
-                    local desc = win.try("Buy.suggest.describe", function()
-                        return win.item_prefs.describe_pid(lpid, win.manifest.category_set)
-                    end)
-                    if desc ~= nil then
-                        any = true
-                        missing_n = missing_n + 1
-                        missing[missing_n] = { pid = desc.pid, name = desc.name, lower_name = desc.name:lower(),
-                            icon = desc.icon, categories = desc.categories, aboard = aboard, keep = keep,
-                            custom = custom, }
-                    end
                 end
             end
         elseif custom and group ~= nil then
-            take_out(group)
+            set_met(group)
         end
     end
     for lpid in pairs(counts) do consider(lpid) end
@@ -642,7 +660,7 @@ local function suggest_plan(bv, pending)
     end
     if not any then
         bv.pending = nil
-        say_suggest(pending, texts.buy_suggest_none)
+        say_suggest(pending, take_out(met) and texts.buy_suggest_met or texts.buy_suggest_none)
         return
     end
     local rest = 0
@@ -654,7 +672,7 @@ local function suggest_plan(bv, pending)
     local share = math.floor(balance * percent / 100)
     local budget = math.max(0, math.min(share, balance - rest))
     pending.fill = { job = buy.new_suggest_fill(wants, line_max, budget), wants = wants, info = info, missing = missing,
-        budget = budget, percent = budget == share and percent or nil, cart = cart_version, result = buy_result,
+        met = met, budget = budget, percent = budget == share and percent or nil, cart = cart_version, result = buy_result,
         money = balance, spend = percent, }
 end
 
@@ -667,15 +685,16 @@ local function suggest_stale(fill_plan)
         or fill_plan.money ~= buy.balance(buy_ctx.campaign)
 end
 
--- The fill worked out (pending.fill): the lines of the materials it fills set to it, every other cart line as it is;
--- then the list shows only the materials below their level sold here (the rarer ones at the quantity they have), the
--- cart's other types, and a greyed row for each common one below its level no store here sells, with the search and
--- the category cleared, from the top.
+-- The fill worked out (pending.fill): the lines of the types it fills set to it, those of the types whose desired amount
+-- is met taken out, every other cart line as it is; then the list shows only the types below their target sold here (the
+-- rarer materials at the quantity they have), the cart's other types, and a greyed row for each one to fill that no
+-- store here sells, with the search and the category cleared, from the top.
 local function suggest_apply(view, bv, pending)
     local texts = get_texts()
     local fill_plan = pending.fill
     local result, wants, info, missing = fill_plan.job.result, fill_plan.wants, fill_plan.info, fill_plan.missing
     local lines = buy_result ~= nil and buy_result.lines or {}
+    take_out(fill_plan.met)
     for _, w in ipairs(wants) do
         local group, changed = w.group, false
         for i = 1, group.n_lines do
@@ -1003,7 +1022,7 @@ local function update_buy_line(entry, line, texts)
     entry.shown_version, entry.shown_texts, entry.shown_qty = buy_version, texts, qty
 end
 
--- Suggest's line under a material's row in a narrowed list: how many are aboard and its recommended level.
+-- Suggest's line under a type's row in a narrowed list: how many are aboard and its recommended level or desired amount.
 local function add_buy_info(bv, pid)
     local layout = ui.row(bv.list, bv.width, ui.line_height(), "qm_buy_info:" .. pid)
     local entry = { comp = layout, }
@@ -1013,7 +1032,7 @@ local function add_buy_info(bv, pid)
     return entry
 end
 
--- A common material no store here sells, greyed in a narrowed list with no picker: its icon, name, Suggest's line and
+-- A type Suggest would fill that no store here sells, greyed in a narrowed list with no picker: its icon, name, Suggest's line and
 -- "None to buy here now."
 local function add_buy_missing(bv, m, texts)
     local cols = columns_of(bv, texts)
@@ -1248,7 +1267,7 @@ local function buy_render(view, bv, suggest_on)
     if walk == nil and bv.need_walk then
         walk = { next = 1, shown = 0, placed = {}, keys = {}, n = 0, q = win.manifest.query_key(view.query),
             cat = view.category, mi = 1, }
-        -- Narrowed, an empty search shows only the view's item types, with Suggest's lines and the common materials
+        -- Narrowed, an empty search shows only the view's item types, with Suggest's lines and the ones to fill
         -- no store here sells; a search covers the whole list.
         if narrow ~= nil and walk.q == "" then walk.narrow, walk.info, walk.missing = narrow.pids, narrow.info, narrow.missing end
         bv.walk = walk
