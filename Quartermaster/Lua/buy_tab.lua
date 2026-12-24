@@ -868,12 +868,14 @@ end
 -- row) or an indent (a line), the name or the store, how many are aboard (BuyOwnedColumn on; a line has an empty
 -- space there), how many are left, the price, the store or why it is greyed, the picker (buy_columns) and the total.
 -- The text columns' shares add up to the same 0.42 with the aboard column as without it, so the name column is as wide
--- either way (BY13c): the others give up what they had to spare, measured with the game's font (Exo2-SemiBold at
--- 1280x720 and 1920x1080 and 2560x1440, the list 557, 836 and about 1115 pixels wide): "8888" left, "8,888 mk" for a
--- price (the dearest base price is 5,000 mk), "88,888 mk" for a row's total, a store's name up to "Medical Doctor" (a
--- longer one is cut, its whole name the tooltip) and "888 aboard" in the aboard column.
+-- either way (OW3, OW4): the others give up what they had to spare, measured with the game's font (Exo2-SemiBold at
+-- 1280x720 and 1920x1080 and 2560x1440, the list 557, 836 and about 1115 pixels wide), at the smallest size: "8888"
+-- left, "10,000 mk" for a price (the dearest any vanilla store asks: three alien blueprints, 5,000 mk at twice the
+-- price in the research and military stores), "88,888 mk" for a row's total and "888 aboard" in the aboard column. The
+-- store column gave up most, as a name too long for it is cut with its whole name for the tooltip: "Store", "Armory"
+-- and "12 stores" are whole at every size, "Medical Supplies" and "Engineering Supplies" are cut at the smaller ones.
 local PLAIN_SHARES = { avail = 0.07, price = 0.1, note = 0.15, total = 0.1, owned = 0, }
-local OWNED_SHARES = { avail = 0.045, price = 0.08, note = 0.11, total = 0.087, owned = 0.098, }
+local OWNED_SHARES = { avail = 0.045, price = 0.086, note = 0.101, total = 0.09, owned = 0.098, }
 
 -- A label's width in pixels on a GUIButtonSmall (ui.button_px), BUY_BUTTON_PAD each side.
 local function button_px(label)
@@ -1685,8 +1687,10 @@ function M.on_open()
     texts_cache = nil
     buy_result, buy_read_at, buy_checked = nil, nil, nil
     buy_version = buy_version + 1
-    -- The window counts afresh (its rows are dropped), and the panel asks again once it is shown (buy_render).
-    owned_ask_reads = nil
+    -- The window counts afresh (its rows are dropped), so a count is asked for once the stores have been read again.
+    -- Set here, not left to buy_render's "left": a window the game hid for a moment (its store or map, the HUD off, a
+    -- stun) and shows again is still on this tab, and frame_no stood still meanwhile, so the panel never sees itself leave.
+    owned_ask_reads = reads_done + 1
 end
 
 -- Once a frame while a window is open: hidden while BuyingEnabled is off; greyed with why when no purchase may be made

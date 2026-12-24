@@ -22044,6 +22044,41 @@ local function buy_tests()
             eq("OW9 more empty than copies", show(3, 9, 2), "0/2|true|0")
             eq("OW9 no request: not busy", Quartermaster.tablet.count_busy(), false)
         end)
+
+        run_test("OW10 the game hides the window for a while with the Buy tab shown (its campaign screens, the HUD off, "
+            .. "incapacitated, stunned) and shows it again: the cells fill again from one new count, as on a first open",
+            function()
+            -- The window comes back on the tab it left, frame_no stood still meanwhile, and its rows are dropped: only
+            -- on_open can ask for the count (a panel that never left the tab does not see itself leave).
+            local cases = {
+                { "campaign screen", function(_, on) Game.GameSession.Campaign.ShowCampaignUI = on end, },
+                { "HUD off", function(_, on) GUI.DisableHUD = on end, },
+                { "incapacitated", function(W, on) W.captain.IsIncapacitated = on end, },
+                { "stunned", function(W, on) W.captain.Stun = on and 2.5 or 0 end, },
+            }
+            for _, case in ipairs(cases) do
+                local label = "OW10 " .. case[1]
+                local env, W, view = bs_ready(nil, { money = 10000, })
+                ow_wide(env, view)
+                eq(label .. ": before", ow_text(view, "steel"), "40 aboard")
+                case[2](W, true)
+                for _ = 1, 30 do
+                    env.now = env.now + 0.1
+                    qm_frame(env)
+                end
+                case[2](W, false)
+                local watch = ow_watch()
+                for _ = 1, 600 do
+                    env.now = env.now + 0.1
+                    qm_frame(env)
+                end
+                watch.stop()
+                eq(label .. ": the cell again", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40 aboard|30 aboard")
+                eq(label .. ": one count asked for, one pass", watch.asks .. "|" .. watch.passes, "1|1")
+                eq(label .. ": nothing waiting", tostring(bw_get().owned_ask), "nil")
+                eq(label .. ": nothing logged", #qm_tablet_logs(env), 0)
+            end
+        end)
     end
     -- The review panel's fixes (a function of its own: the main chunk holds at most 200 locals).
     local function buy_fix_tests()
