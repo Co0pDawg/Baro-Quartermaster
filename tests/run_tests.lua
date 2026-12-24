@@ -7469,7 +7469,9 @@ run_test("QM51b a cut keeps a letter above 127 (é) at the cut; only spaces and 
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local W = qm_world(env)
-    local name = "Ammo " .. string.rep("\195\169", 40)
+    -- One character on MoonSharp (UTF-16, as the game's own texts are), two bytes on Lua 5.4.
+    local e_acute = rawget(_G, "_MOONSHARP") ~= nil and "\233" or "\195\169"
+    local name = "Ammo " .. string.rep(e_acute, 40)
     W.item(W.prefab("eacutebox", name, QM_CAT.Weapon), { { _clr_type = QM_COMP .. "Pickable", }, },
         { hull = W.hulls.armory, })
     qm_think(env)
@@ -7477,7 +7479,7 @@ run_test("QM51b a cut keeps a letter above 127 (é) at the cut; only spaces and 
     local row = qm_find(view.list.Content, "qm_row:eacutebox")
     local text = row.FindChild("qm_name", true).Text.SanitizedValue
     check("QM51b the é before the ... kept", text:match("^Ammo (.+)%.%.%.$") ~= nil
-        and text:match("^Ammo (.+)%.%.%.$"):gsub("\195\169", "") == "", text)
+        and text:match("^Ammo (.+)%.%.%.$"):gsub(e_acute, "") == "", text)
 end)
 
 run_test("QM52 the cut uses the column's real width: padding is left out and the text's scale counts", function()
@@ -24416,7 +24418,7 @@ local function desired_amount_tests()
     end)
 
     run_test("DA6 scale precondition: 300 item types with desired amounts spread across, empty copies, 0-copy item "
-        .. "and unknown mod item; display list fast, counted() intact, idle frames do nothing", function()
+        .. "and unknown mod item; display list built once a change, counted() intact, idle frames do nothing", function()
         local env = new_env({ multiplayer = false, })
         env.load_mod()
         local W = qm_world(env)
@@ -24452,11 +24454,13 @@ local function desired_amount_tests()
         local c_rows, c_by_pid = Quartermaster.tablet.counted()
         eq("DA6 counted() has 300 rows", #c_rows, 300)
         eq("DA6 rows_by_pid excludes 0 row", c_by_pid["da_zero"], nil)
-        local t0 = os.clock()
+        -- One change builds the display list once.
+        local builds, real_kept = 0, prefs.kept_rows
+        prefs.kept_rows = function(...) builds = builds + 1 return real_kept(...) end
         prefs.set_amount("daitem_001", 11)
-        qm_frame(env)
-        local ms = (os.clock() - t0) * 1000
-        check("DA6 display rebuild with 300 types fast", ms < 20, string.format("%.2f ms", ms))
+        for _ = 1, 5 do qm_frame(env) end
+        prefs.kept_rows = real_kept
+        eq("DA6 a change builds the list once", builds, 1)
         eq("DA6 nothing logged", #qm_tablet_logs(env) + da_logs(env), 0)
     end)
 end
