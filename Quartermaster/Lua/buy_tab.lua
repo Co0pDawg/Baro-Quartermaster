@@ -873,15 +873,18 @@ end
 -- The text columns' shares add up to the same 0.42 with the aboard column as without it, so the name column is as wide
 -- either way (OW3): the others give up what they had to spare. Measured with the game's font (Exo2-SemiBold at 1280x720,
 -- 1920x1080 and 2560x1440, the list 557, 836 and about 1115 pixels wide: OW14's table) and its text blocks' padding (10
--- pixels each side: a text cut to its column, the store and the aboard label, has the width less 20; a number, never cut,
--- the whole width). At 1280x720 they hold "8888" left, "10,000 mk" for a price, "88,888 mk" for a row's total and the
--- store names "Store", "Armory" and "5 stores"; at the larger sizes "100,000 mk", "888,888 mk" and "12 stores" too; the
--- aboard label holds "888 aboard" at 1920x1080 and "8888 aboard" at 2560x1440, and never fits at 1280x720, where the cell
--- shows the number alone, its whole text the tooltip. What is too long for its column is cut so: "Medical Supplies" and
+-- pixels each side; a right-aligned text ends that far from its block's right edge, GUITextBlock.SetTextPos). A text cut
+-- to its column, the store and the aboard label, has the width less 20. A number, never cut, has the whole width, for
+-- the padding cancels between right-aligned neighbours; but the row's total has the None button to its left, BUY_GAP
+-- away, so its text has the width less 4. At 1280x720 the columns hold "888" left, "10,000 mk" for a price, "88,888 mk"
+-- for a row's total, the store names "Store", "Armory" and "5 stores", and the desired text up to "9999/9999"; at the
+-- larger sizes "8888" left, "100,000 mk", "888,888 mk" and "12 stores" too; the aboard label holds "888 aboard" at
+-- 1920x1080 and "8888 aboard" at 2560x1440 and never fits at 1280x720, where the cell shows the number alone, its whole
+-- text the tooltip. Each has a pixel or two to spare. What is too long for its column is cut so: "Medical Supplies" and
 -- "Engineering Supplies" at every size (with the column off, "Medical Supplies" only at 1280x720, "Engineering Supplies"
 -- at 1280x720 and 1920x1080).
 local PLAIN_SHARES = { avail = 0.07, price = 0.1, note = 0.15, total = 0.1, owned = 0, }
-local OWNED_SHARES = { avail = 0.044, price = 0.084, note = 0.102, total = 0.088, owned = 0.102, }
+local OWNED_SHARES = { avail = 0.0346, price = 0.0849, note = 0.1028, total = 0.0957, owned = 0.102, }
 M.BUY_OWNED_SHARES = OWNED_SHARES
 
 -- A label's width in pixels on a GUIButtonSmall (ui.button_px), BUY_BUTTON_PAD each side.

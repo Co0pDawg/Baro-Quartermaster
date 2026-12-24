@@ -21654,7 +21654,8 @@ local function buy_tests()
             local color = bw_head(view, pid).FindChild("qm_buy_owned", false).TextColor
             return color ~= nil and color.R == 243
         end
-        -- The passes the window starts and the counts the Buy tab asks for, from now on (stop() gives the functions back).
+        -- The passes the window starts and the counts the Buy tab asks for, from now on (stop() gives the functions back);
+        -- last is the request of the latest ask.
         local function ow_watch()
             local w = { passes = 0, asks = 0, waiting = 0, }
             local tablet = Quartermaster.tablet
@@ -21668,7 +21669,8 @@ local function buy_tests()
                 -- Made over a click of that panel still waiting for its count or its fill (Suggest's): waiting.
                 local bv = view ~= nil and view[id] or nil
                 if bv ~= nil and bv.pending ~= nil then w.waiting = w.waiting + 1 end
-                return real_ask(id, view, ...)
+                w.last = real_ask(id, view, ...)
+                return w.last
             end
             function w.stop() tablet.manifest.new_pass, tablet.request_count = real_pass, real_ask end
             return w
@@ -22193,16 +22195,19 @@ local function buy_tests()
             local shares = Quartermaster.buy_tab.BUY_OWNED_SHARES
             local sum = shares.avail + shares.price + shares.note + shares.total + shares.owned
             check("OW14 the text columns add up to 0.42, as without the aboard column", math.abs(sum - 0.42) < 1e-9, tostring(sum))
-            -- A number (never cut) needs its text's width; a text cut to its column (a store's name, the aboard label) its
-            -- width and the text block's 10 pixels of padding each side (ui.fit_of). Per screen: the list's width, then the
-            -- widest text each column holds, in pixels: "8888" left; the price ("10,000 mk", at the larger sizes
-            -- "100,000 mk"); the store ("5 stores", then "12 stores"); the row's total ("88,888 mk", then "888,888 mk"); the
-            -- aboard label ("888 aboard", then "8888 aboard"; at 1280x720 none: the number alone, "8888").
-            local PAD = 20
+            -- A number (never cut) needs its text's width, for the padding cancels between right-aligned neighbours; a
+            -- text cut to its column (a store's name, the aboard label) needs its width and the text block's 10 pixels of
+            -- padding each side (ui.fit_of); the row's total has the None button, BUY_GAP (6) away, to its left, and its
+            -- right padding of 10 is not given back: its text needs the width less 4. Per screen: the list's width, then
+            -- the widest text each column holds, in pixels: "888" left ("8888" at the larger sizes); the price ("10,000
+            -- mk", at the larger sizes "100,000 mk"); the store ("5 stores", then "12 stores"); the row's total ("88,888
+            -- mk", then "888,888 mk"); the aboard cell ("9999/9999", the widest desired text, at 1280x720, where the label
+            -- never fits; "888 aboard", then "8888 aboard").
+            local PAD, NONE_GAP = 20, 4
             for _, size in ipairs({
-                { 557, 24, 46, 36 + PAD, 48, 24, },
-                { 836, 28, 62, 51 + PAD, 64, 64 + PAD, },
-                { 1115, 36, 76, 59 + PAD, 79, 85 + PAD, },
+                { 557, 18, 46, 36 + PAD, 48 + NONE_GAP, 53, },
+                { 836, 28, 62, 51 + PAD, 64 + NONE_GAP, 64 + PAD, },
+                { 1115, 36, 76, 59 + PAD, 79 + NONE_GAP, 85 + PAD, },
             }) do
                 local px = size[1]
                 for i, col in ipairs({ "avail", "price", "note", "total", "owned", }) do
@@ -22249,6 +22254,38 @@ local function buy_tests()
             bw_settle(env, view)
             watch.stop()
             eq("OW15 asked for once when neither", watch.asks .. "|" .. ow_text(view, "steel"), "1|41 aboard")
+        end)
+
+        run_test("OW16 the count the column asked for is replaced by another window's (it ends dropped, not failed): the "
+            .. "cells keep their numbers, and the next count fills them", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            eq("OW16 before", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40 aboard|30 aboard")
+            local tablet = Quartermaster.tablet
+            bw_row_click(view, "steel", "more")
+            bw_settle(env, view)
+            bw_confirm(env, view).Buttons[1].OnClicked()
+            local watch = ow_watch()
+            env.now = env.now + 5
+            local n = 0
+            repeat
+                qm_frame(env)
+                n = n + 1
+            until watch.last ~= nil or n > 200
+            check("OW16 the column asked for a count, and it is counting", watch.last ~= nil and watch.last.state == "counting")
+            local mine = watch.last
+            -- Another window's request takes the window's one slot (no window shows this one, so it ends dropped too).
+            tablet.request_count("manifest", {})
+            eq("OW16 the column's request was replaced", mine.state, "dropped")
+            for _ = 1, 40 do qm_frame(env) end
+            eq("OW16 the cells keep the numbers they had", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"),
+                "40 aboard|30 aboard")
+            eq("OW16 the column asked once, the other window once, never again", watch.asks, 2)
+            local again = tablet.request_count("buy", view)
+            for _ = 1, 120 do qm_frame(env) end
+            eq("OW16 the next count is made", again.state, "done")
+            eq("OW16 and fills the cells", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41 aboard|30 aboard")
+            watch.stop()
         end)
     end
     -- The review panel's fixes (a function of its own: the main chunk holds at most 200 locals).
