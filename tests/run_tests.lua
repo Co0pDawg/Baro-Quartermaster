@@ -22186,23 +22186,32 @@ local function buy_tests()
                 "40 aboard|10/4")
         end)
 
-        run_test("OW14 the aboard column's shares hold the widest realistic texts at the smallest size of each screen, in the "
-            .. "game's own font (measured offline: Exo2-SemiBold, 12, 14 and 16 px, the list 557, 836 and 1115 pixels wide)",
-            function()
+        run_test("OW14 the aboard column's shares hold what the docs say at each screen size, in the game's own font and "
+            .. "the text blocks' own padding (measured offline: Exo2-SemiBold, the list 557, 836 and 1115 pixels wide)", function()
             local env = new_env({ multiplayer = false, })
             env.load_mod()
             local shares = Quartermaster.buy_tab.BUY_OWNED_SHARES
             local sum = shares.avail + shares.price + shares.note + shares.total + shares.owned
             check("OW14 the text columns add up to 0.42, as without the aboard column", math.abs(sum - 0.42) < 1e-9, tostring(sum))
-            -- Per screen: the list's width, then the widest of "8888" (left), "100,000 mk" (price), "12 stores" (store), "888,888 mk"
-            -- (a row's total) and "888 aboard" in pixels. Longer store names are cut, their whole name the tooltip.
-            for _, size in ipairs({ { 557, 24, 52, 41, 54, 54, }, { 836, 28, 62, 51, 64, 64, }, { 1115, 36, 76, 59, 79, 76, }, }) do
+            -- A number (never cut) needs its text's width; a text cut to its column (a store's name, the aboard label) its
+            -- width and the text block's 10 pixels of padding each side (ui.fit_of). Per screen: the list's width, then the
+            -- widest text each column holds, in pixels: "8888" left; the price ("10,000 mk", at the larger sizes
+            -- "100,000 mk"); the store ("5 stores", then "12 stores"); the row's total ("88,888 mk", then "888,888 mk"); the
+            -- aboard label ("888 aboard", then "8888 aboard"; at 1280x720 none: the number alone, "8888").
+            local PAD = 20
+            for _, size in ipairs({
+                { 557, 24, 46, 36 + PAD, 48, 24, },
+                { 836, 28, 62, 51 + PAD, 64, 64 + PAD, },
+                { 1115, 36, 76, 59 + PAD, 79, 85 + PAD, },
+            }) do
                 local px = size[1]
                 for i, col in ipairs({ "avail", "price", "note", "total", "owned", }) do
                     check("OW14 " .. col .. " at " .. px, shares[col] * px >= size[i + 1],
                         string.format("%.1f px for a text %d px wide", shares[col] * px, size[i + 1]))
                 end
             end
+            check("OW14 at 1280x720 the label never fits (\"0 aboard\" is 42 px wide): the cell shows the number alone",
+                shares.owned * 557 - PAD < 42, string.format("%.1f", shares.owned * 557 - PAD))
         end)
 
         run_test("OW15 the column's count is not asked for while another window lists another place (the ask would list "
