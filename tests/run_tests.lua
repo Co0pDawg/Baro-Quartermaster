@@ -23090,6 +23090,23 @@ local function buy_tests()
                 return calls
             end
 
+            -- How many times the pin map was read while fn ran (a rebuild of the Buy order reads it; a cache hit does not).
+            local function bp_pinned_set_calls(fn)
+                local prefs = Quartermaster.tablet.item_prefs
+                local real = prefs.pinned_set
+                local calls = 0
+                local ok, err = pcall(function()
+                    prefs.pinned_set = function()
+                        calls = calls + 1
+                        return real()
+                    end
+                    fn()
+                end)
+                prefs.pinned_set = real
+                if not ok then error(err, 0) end
+                return calls
+            end
+
             local BP_BASE_HEADS = "antibleeding1,captainscap1,clownmask,divingknife,MixedCase,oxygentank,"
                 .. "geneticmaterial_unresearched,weldingtool"
 
@@ -23462,6 +23479,10 @@ local function buy_tests()
                     bw_settle(env, view)
                     check("BP8 same table identity after desired amount", tab.pinned_order(true) == tbl0)
                     eq("BP8 0 walk calls after desired amount", walk_calls, 0)
+                    -- The order is not rebuilt each frame afterwards: a rebuild reads the pin map, a cache hit does not.
+                    eq("BP8 idle frames after a desired amount read no pin map", bp_pinned_set_calls(function()
+                        for _ = 1, 20 do qm_frame(env) end
+                    end), 0)
                     -- Pin of a sold type: new table identity and ~1,000 walk calls.
                     local on2, cap2 = prefs.toggle_pin(defs[199].pid)
                     eq("BP8 sold pin accepted", tostring(on2) .. "|" .. tostring(cap2), "true|false")
@@ -23658,6 +23679,21 @@ local function buy_tests()
                 check("BP12 a new read ended", bw_get().reads > reads0, tostring(bw_get().reads) .. " reads, " .. reads0 .. " before")
                 check("BP12 the order table is the same one", tab.pinned_order(true) == order0)
                 eq("BP12 the list is unchanged", bw_list(view), list0)
+            end)
+
+            run_test("BP13 a new read that adds a type, with only a type no store sells pinned, lists the new type (the "
+                .. "order is made again for the new read)", function()
+                local env, W, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("bp13_unsold_pid")
+                bw_settle(env, view)
+                eq("BP13 the pin for a type no store sells changes nothing", bp_heads(view), BP_BASE_HEADS)
+                -- A store starts selling a type that sorts first by name; the next read has it.
+                local p = W.prefab("bp13_new", "Aardvark New", QM_CAT.Misc)
+                W.stock("merchantcity", p, 3, 25)
+                env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL
+                bw_settle(env, view)
+                eq("BP13 the new type is listed, first by name", bp_heads(view), "bp13_new," .. BP_BASE_HEADS)
             end)
         end
         buy_pins_tests()
