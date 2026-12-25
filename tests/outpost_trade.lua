@@ -953,7 +953,7 @@ return function(h)
         eq("TR8 the add-on installed", QuartermasterOutpost.installed, true)
         eq("TR8 the Trade tab left out", QuartermasterOutpost.trade_tab, nil)
         eq("TR8 said", #logs_with(W.env, ADDON_LOG .. "the Trade tab is off: simulated add_tab failure"), 1)
-        eq("TR8 the load line still", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.0)."), 1)
+        eq("TR8 the load line still", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.1)."), 1)
         frames(W, 5)
         local view = h.qm_tablet_view(W)
         eq("TR8 the Transfer tab there", qm_find(view.root, "qm_tab:outpost_transfer") ~= nil, true)
@@ -974,7 +974,7 @@ return function(h)
     end)
 
     run_test("TR9 the package: every qmtrade text the code reads, with its English as the fallback, and no other; the "
-        .. "setting OutpostTrade (bool, on) under Features; version 0.3.0 in init.lua and the filelist", function()
+        .. "setting OutpostTrade (bool, on) under Features; version 0.3.1 in init.lua and the filelist", function()
         local function read(path)
             local f = assert(io.open(addon_dir .. "/" .. path, "rb"))
             local text = f:read("*a")
@@ -998,8 +998,8 @@ return function(h)
         eq("TR9 under Features", english:match("<" .. P .. "DisplayCategory>([^<]*)<"), "Features")
         check("TR9 the setting, bool, on", read("Config/Settings.xml"):find('<Setting Name="OutpostTrade" Type="bool" '
             .. 'Value="true" />', 1, true) ~= nil)
-        eq("TR9 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.3.0")
-        eq("TR9 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.3.0")
+        eq("TR9 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.3.1")
+        eq("TR9 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.3.1")
     end)
 
     run_test("TR10 the yes/no box's life: one box however often Arrange is clicked; Escape, leaving the tab, closing the "

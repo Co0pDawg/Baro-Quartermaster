@@ -58,7 +58,7 @@ M.SELL_STATUS_INTERVAL = 0.5
 M.SELL_MESSAGE_COLOR = { 117, 211, 86, 255, }
 -- Marked for sale: an add-on tags items (Item.AddTag) for Suggest to sell, and turns the marks on (M.use_marks). While
 -- on, each Sell read counts per item type and variant the copies with the tag, and Suggest puts those copies in the cart
--- for item types it has no keep level for (types with one follow their level, marks ignored); a sale takes a quality's
+-- for item types with no keep level or desired amount (types with one follow it, marks ignored); a sale takes a quality's
 -- marked copies before its others (sell.sell).
 M.MARK_TAG = "qm_for_sale"
 
@@ -99,7 +99,7 @@ local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened
 -- count sequence of the Manifest count it was taken for, extra = { [pid] = n } }, suggest.take_snapshot); shown_snap:
 -- the one the tooltips were last written for (a new one bumps version too: the tooltips say how many are aboard). The
 -- Suggest functions are its fields too.
-local suggest = { key = false, version = 0, snap = nil, shown_snap = false, counted = false, }
+local suggest = { key = false, version = 0, snap = nil, shown_snap = false, counted = false, prefs_key = false, }
 -- Suggest's narrowed view (a panel's sv.narrow: { pids, epoch, cart }): bumping narrow_epoch ends every panel's (a
 -- Clear, a cart sale that sold something, round end). frame_no counts the frames a window is open (M.state), so a panel
 -- tells a frame it was not shown (its tab or window left: a window opens on the Manifest), which ends its view too.
@@ -183,8 +183,9 @@ local function get_texts()
             sell_offer = text("quartermaster.selloffer", "The offer changed, so nothing was sold. Click Sell again."),
             sell_suggest = text("quartermaster.sellsuggest", "Suggest"),
             sell_suggest_tooltip = text("quartermaster.sellsuggesttooltip",
-                "Fill the cart with the crafting materials beyond what is worth keeping, and show only the items in the "
-                .. "cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the cart. "
+                "Fill the cart with the crafting materials beyond what is worth keeping and with what is above your "
+                .. "desired amounts, and show only the items in the cart. Other rows are left as they are; Show all "
+                .. "brings back the whole list and Clear empties the cart. "
                 .. "Nothing is sold until you click Sell."),
             sell_show_all = text("quartermaster.sellshowall", "Show all"),
             sell_show_all_tooltip = text("quartermaster.sellshowalltooltip",
@@ -197,6 +198,9 @@ local function get_texts()
             sell_suggest_tip = text("quartermaster.sellsuggesttip", "Used in [count] recipes; suggested keep [keep]."),
             sell_suggest_tip_one = text("quartermaster.sellsuggesttipone", "Used in 1 recipe; suggested keep [keep]."),
             sell_suggest_tip_aboard = text("quartermaster.sellsuggesttipaboard", "[count] aboard."),
+            sell_suggest_tip_desired = text("quartermaster.sellsuggesttipdesired",
+                "Desired amount [keep], [count] aboard."),
+            sell_suggest_tip_desired_only = text("quartermaster.sellsuggesttipdesiredonly", "Desired amount [keep]."),
             sell_marked_tip = text("quartermaster.sellmarkedtip", "[count] marked for sale."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
@@ -370,24 +374,34 @@ function suggest.aboard(pid, sellable)
     return extra + sellable
 end
 
--- Suggest: each item type Suggest has a keep level for (a Material type some recipe uses) gets its suggestion for the
--- shown read (sell.suggest_choice, at the keep setting's scale: its copies aboard beyond the level, capped at the
--- sellable ones; none when it has none beyond); every other line of the cart stays as the player set it, in a row
--- shown or filtered out. Only the item types whose lines changed are touched; their rows are brought up to date first
--- and the rest over the next frames, as for a picker click. Does nothing while there is no snapshot (suggest.ready;
--- the button is greyed then), and returns false then, else true. Sells nothing.
--- An item type with no keep level and copies marked for sale (marks on: the read counted them) gets those copies,
--- each line its own (none on a line with no marked copy).
+-- Usable copies aboard for a type with a desired amount: suggest.aboard less the type's empty copies in the same
+-- complete Manifest count, never below 0. nil while there is no snapshot.
+function suggest.usable(pid, sellable)
+    local aboard = suggest.aboard(pid, sellable)
+    if aboard == nil then return nil end
+    local _, rows_by_pid = win.counted()
+    local row = rows_by_pid ~= nil and rows_by_pid[pid] or nil
+    return math.max(0, aboard - win.manifest.empty_count(row))
+end
+
+-- Suggest: each item type Suggest has a target for (a desired amount, or a Material type some recipe uses) gets its
+-- suggestion for the shown read (sell.suggest_choice: usable copies beyond a desired amount, or all copies aboard
+-- beyond a material keep level, capped at sellable; a desired amount of 0 offers every sellable copy); every other
+-- line of the cart stays as the player set it. Only item types whose lines changed are touched. Does nothing while
+-- there is no snapshot (suggest.ready; the button is greyed then), and returns false then, else true. Sells nothing.
+-- An item type with no target and copies marked for sale (marks on: the read counted them) gets those copies, each
+-- line its own (none on a line with no marked copy).
 function suggest.fill_cart()
     local counts = materials.counts()
     if sell_result == nil or counts == nil or suggest.ready() == nil then return false end
     local scale = materials.scale()
     local changed = false
     for _, group in ipairs(sell_result.groups) do
-        local keep = materials.keep_level(counts[string.lower(group.pid)], scale)
+        local keep, custom = materials.target(group.pid, scale)
         local choice = nil
         if keep ~= nil then
-            choice = sell.suggest_choice(group.count_by_variant, group.total, keep, suggest.aboard(group.pid, group.total))
+            local aboard = custom and suggest.usable(group.pid, group.total) or suggest.aboard(group.pid, group.total)
+            choice = sell.suggest_choice(group.count_by_variant, group.total, keep, aboard, custom)
         elseif group.marked ~= nil then
             choice = group.marked
         end
@@ -436,21 +450,29 @@ function suggest.click(view, sv)
     sv.list.BarScroll = 0
 end
 
--- A row name's tooltip while suggestions are shown: how many recipes use the type, the copies Suggest keeps, and how
--- many are aboard (suggest.aboard, with its sellable copies) when there is a snapshot; nil for a type it never
--- suggests.
--- An item type with no keep level (at the current scale) and copies marked for sale (marked: the read's count, nil when
--- none) says how many, whether or not suggestions are shown; none while the recipes are not read.
+-- A row name's tooltip while suggestions are shown: for a desired amount, the desired amount and usable copies aboard;
+-- else for a material, how many recipes use the type, the copies Suggest keeps, and how many are aboard when there is
+-- a snapshot; nil for a type it never suggests.
+-- An item type with no target and copies marked for sale (marked: the read's count, nil when none) says how many,
+-- whether or not suggestions are shown; none while the recipes are not read.
 function suggest.tip(pid, texts, sellable, marked)
     local counts = materials.counts()
     if counts == nil then return nil end
-    local n = counts[string.lower(pid)]
-    if materials.keep_level(n, suggest.key or materials.scale()) == nil then
+    local keep, custom = materials.target(pid, suggest.key or materials.scale())
+    if custom then
+        if not suggest.key then return nil end
+        local aboard = suggest.usable(pid, sellable)
+        if aboard ~= nil then
+            return (fill(texts.sell_suggest_tip_desired, aboard):gsub("%[keep%]", tostring(keep)))
+        end
+        return (texts.sell_suggest_tip_desired_only:gsub("%[keep%]", tostring(keep)))
+    end
+    if keep == nil then
         if marked ~= nil and marked > 0 then return fill(texts.sell_marked_tip, marked) end
         return nil
     end
     if not suggest.key then return nil end
-    local keep = materials.keep_level(n, suggest.key)
+    local n = counts[string.lower(pid)]
     local template = n == 1 and texts.sell_suggest_tip_one or texts.sell_suggest_tip
     local tip = fill(template, n):gsub("%[keep%]", tostring(keep))
     local aboard = suggest.aboard(pid, sellable)
@@ -974,7 +996,8 @@ end
 -- clicked first. Both are spread over frames by the frame's budget (M.SELL_FRAME_BUDGET of win.clock, one row or item
 -- type at least), and the panel's dirty stays true until both are done. The Suggest button is shown with suggest_on, live
 -- once the recipe scan is done and a Sell read has finished after the window's latest complete Manifest count
--- (suggest.ready); suggestions shown or hidden, a new keep scale or a new snapshot bring every row's texts up to date.
+-- (suggest.ready); suggestions shown or hidden, a new keep scale, a changed desired amount or a new snapshot bring every
+-- row's texts up to date.
 local function sell_render(view, sv, quick, suggest_on)
     local texts = get_texts()
     local deadline = win.clock() + M.SELL_FRAME_BUDGET
@@ -1330,8 +1353,8 @@ end
 -- shows it to read and it is its turn), then once with shown false, the first frame no window shows it to read. Reads
 -- what can be sold (step_sell_read); the recipes are read once per load, from the first frame the tab is shown with the
 -- SellSuggest switch on, in frames that read nothing to sell (never both in one frame). Not shown: a read in progress is
--- dropped. On every call (only then) a new keep scale, a new snapshot while suggestions are shown, or the recipes read
--- (the marked tooltips need them) bumps suggest.version (the tooltips are written again).
+-- dropped. On every call (only then) a new keep scale, a changed desired amount, a new snapshot while suggestions are
+-- shown, or the recipes read (the marked tooltips need them) bumps suggest.version (the tooltips are written again).
 function M.read(now, shown)
     local read_frame = false
     if shown then read_frame = step_sell_read(now) == true else sell_read, sell_left = nil, true end
@@ -1339,10 +1362,13 @@ function M.read(now, shown)
     local scale = frame_suggest and materials.state() == "done" and materials.scale() or false
     local snap = suggest.ready() or false
     local counted = materials.state() == "done"
-    if scale ~= suggest.key or (scale and suggest.shown_snap ~= snap) or counted ~= suggest.counted then
+    local prefs_key = materials.amounts_key()
+    if scale ~= suggest.key or (scale and suggest.shown_snap ~= snap) or counted ~= suggest.counted
+        or prefs_key ~= suggest.prefs_key then
         suggest.key = scale
         suggest.shown_snap = snap
         suggest.counted = counted
+        suggest.prefs_key = prefs_key
         suggest.version = suggest.version + 1
     end
 end
@@ -1412,7 +1438,7 @@ function M.install(window)
     marks_on, mark_id = false, nil
     reset_sell()
     slow_list_said = false
-    suggest.key, suggest.version, suggest.counted = false, 0, false
+    suggest.key, suggest.version, suggest.counted, suggest.prefs_key = false, 0, false, false
     materials.install(win)
     sell.install(win.try)
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)

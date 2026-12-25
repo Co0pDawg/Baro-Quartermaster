@@ -1136,7 +1136,7 @@ local function setting_value(setting, context)
     local ok, value = pcall(value_of, setting)
     if ok then return value end
     log_error_once(context, value)
-    return nil
+    return nil, false
 end
 
 local function is_enabled()
@@ -1167,7 +1167,8 @@ local function free_count()
 end
 
 local function keep_count()
-    local n = tonumber(setting_value(settings.keep, "reading " .. M.KEEP_SETTING)) or M.DEFAULT_KEEP
+    -- In parentheses: a failed read returns nil and false, and tonumber(nil, false) raises.
+    local n = tonumber((setting_value(settings.keep, "reading " .. M.KEEP_SETTING))) or M.DEFAULT_KEEP
     n = math.floor(n)
     if n < 1 then return 1 end
     if n > M.MAX_KEEP then return M.MAX_KEEP end
@@ -1232,7 +1233,9 @@ end
 -- not written for this load (settings.store = nil), so the choices made now last until the Lua reloads (said once).
 local function read_store()
     stored, stored_seq = {}, 0
-    local text_value = setting_value(settings.store, "reading " .. M.STORE_SETTING)
+    local text_value, readable = setting_value(settings.store, "reading " .. M.STORE_SETTING)
+    -- Unreadable now but perhaps not at the next click, whose write would replace every saved order.
+    if readable == false then settings.store = nil end
     if type(text_value) ~= "string" or text_value == "" then return end
     local format, rest = text_value:match("^(%d+)(.*)$")
     if format ~= M.STORE_FORMAT then
@@ -1277,7 +1280,13 @@ local function write_store()
     if setting == nil then return end
     local value = store_text()
     -- TrySetValue refuses a value equal to the current one (SettingEntry.TrySetValue): nothing to write then.
-    if setting_value(setting, "reading " .. M.STORE_SETTING) == value then return end
+    local current, readable = setting_value(setting, "reading " .. M.STORE_SETTING)
+    if readable == false then
+        -- What is saved may be more than what this load knows: never written over unread.
+        settings.store = nil
+        return
+    end
+    if current == value then return end
     local ok, set = pcall(function() return setting.TrySetValue(value) end)
     if not ok or set ~= true then
         log_error_once("writing " .. M.STORE_SETTING .. " (the sort orders last until the Lua reloads)",

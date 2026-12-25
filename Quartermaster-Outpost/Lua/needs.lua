@@ -2,7 +2,8 @@
 -- touched here (transfer_tab.lua reads the game and hands the counts over), so every rule is tested offline.
 --
 -- Each item type is matched by its lower-case identifier or by one of its tags to at most one row of the table below
--- (M.classify); a type in no row is never suggested either way. The numbers come from Home & Harbor's own economy
+-- (M.classify); a type in no row is suggested only for a desired amount (below the table). The numbers come from Home &
+-- Harbor's own economy
 -- (DLC Content/Economy/Resources.xml and Items/Workstations.xml, cited per list):
 --   row          kept at the outpost (target, times the scale s)              taken when above it
 --   food         P x 13/3 units, at most max(79, 2P), over all food kinds      never
@@ -19,12 +20,13 @@
 --   small        4 each                                                        yes
 --   creature     2 each                                                        yes
 --   material     0 (any other type with a materials keep level)                yes
+-- A type in no row is never sent, and taken only while the sub is short of the player's desired amount of it.
 -- Order of operations, one rule for all rows: the target's expression is worked out, multiplied by s (and for the
 -- military rows by max(1, P/20)), rounded up, and only then raised to its minimum; a minimum is not scaled. The food cap
 -- is inside the expression, so s scales it too.
 -- Below a target the sub may send what it can spare (M.suggest); above it the outpost gives the surplus (full-condition
--- copies in storage that hold nothing), first "for you" up to what the sub is short of its materials keep level, the rest
--- "to sell".
+-- copies in storage that hold nothing), first "for you" up to what the sub is short of its desired amount (Quartermaster
+-- 0.4.0's, the player's number for a type) or else its materials keep level, the rest "to sell".
 -- Pure Lua: loaded by transfer_tab.lua with dofile, and by the tests.
 
 local M = {}
@@ -224,8 +226,8 @@ function M.target(row, station, p, s, stations, reactors)
     return nil
 end
 
--- What the sub keeps of a row (the Send side): { total = items in all, each = items of each type }; keep(pid) gives a
--- type's materials keep level (or nil). nil: the row is never sent.
+-- What the sub keeps of a row (the Send side): { total = items in all, each = items of each type }; keep_level: the
+-- type's desired amount or materials keep level (or nil). nil: the row is never sent.
 local function sub_keeps(row, crew, keep_level)
     if row == "food" then return { total = 2 * crew, each = 0, } end
     if row == "fuel" then return { total = 4, each = 0, } end
@@ -279,7 +281,7 @@ local function add_line(out, pid, q)
 end
 
 -- Takes n copies of a type from the outpost's full copies (full: { [q] = count }): first "for you", up to short (what the
--- sub is short of its keep level), best quality first; the rest "to sell", normal quality only (no copy above normal
+-- sub is short of its target), best quality first; the rest "to sell", normal quality only (no copy above normal
 -- quality is ever suggested to sell), so fewer may be taken than n. only_normal: take normal quality only (the guns).
 local function take_copies(out, pid, full, n, short, only_normal)
     local left = {}
@@ -331,7 +333,10 @@ end
 --               { all = copies not carried with condition above 0, cond = the sum of those copies' condition (0 to 1;
 --               the fuel rows' units), full = { [quality] = full-condition copies in storage or loose in a room that
 --               hold nothing } }
---   keep(pid)   the type's materials keep level, or nil
+--   keep(pid)   the type's target, whether it is a player desired amount (optional), and whether it has a materials
+--               keep level (optional, defaults to true when a non-custom target is given); nil when none.
+--   carried     { [pid] = copies the crew and bodies aboard carry that are not empty }, of every type (nil: none). Only a
+--               desired amount counts them, as the Manifest does; every other type's keep leaves them out.
 -- Returns { take = { [pid] = { [q] = { for_you, to_sell } } }, send = { [pid] = { [q] = { n, reason } } }, rows =
 -- { [pid] = { row, target (per type, or the row's for food, fuel and military) } } }.
 function M.suggest(input)
@@ -342,13 +347,19 @@ function M.suggest(input)
     local keep = input.keep or function() return nil end
     local take, send, rows = {}, {}, {}
     local whole = {} -- row -> { pids }
-    local pids = {}
-    for pid in pairs(input.types) do pids[#pids + 1] = pid end
+    local custom_take, custom_take_n = {}, 0
+    local pids, pids_n = {}, 0
+    for pid in pairs(input.types) do
+        pids_n = pids_n + 1
+        pids[pids_n] = pid
+    end
     table.sort(pids)
     for _, pid in ipairs(pids) do
         local t = input.types[pid]
+        local k, custom, is_mat = keep(pid)
         local rule = M.classify(pid, t.tags)
-        if rule == nil and keep(pid) ~= nil and not is_excluded(pid, t.tags or {}) then rule = { row = "material", } end
+        local has_mat = is_mat == true or (not custom and k ~= nil)
+        if rule == nil and has_mat and not is_excluded(pid, t.tags or {}) then rule = { row = "material", } end
         local target = rule ~= nil and M.target(rule.row, rule.station, p, s, stations, input.reactors) or nil
         if rule ~= nil and target ~= nil then
             rows[pid] = { row = rule.row, target = target, rule = rule, }
@@ -357,11 +368,31 @@ function M.suggest(input)
                 local list = whole[rule.row]
                 list[#list + 1] = pid
             end
+        elseif rule == nil and custom == true and k ~= nil and k > 0 and not is_excluded(pid, t.tags or {}) then
+            custom_take_n = custom_take_n + 1
+            custom_take[custom_take_n] = pid
         end
     end
 
     local function side(pid, name)
         return input.types[pid][name] or { all = 0, cond = 0, full = {}, }
+    end
+
+    -- What the sub has of a type, against its target: the carried copies too when the target is a desired amount.
+    local carried = input.carried or {}
+    local function aboard(pid, custom)
+        return (side(pid, "sub").all or 0) + (custom == true and carried[pid] or 0)
+    end
+    -- How many the sub is short of a type's target, and whether that is a desired amount.
+    local function short_of(pid)
+        local k, custom = keep(pid)
+        return math.max(0, (k or 0) - aboard(pid, custom)), custom == true
+    end
+    -- The full copies the sub can spare of a type (may be negative): beyond its desired amount, else beyond each.
+    local function spare_of(pid, each, only_normal)
+        local k, custom = keep(pid)
+        if custom == true and k ~= nil then each = k end
+        return math.min(count_full(side(pid, "sub").full, only_normal), aboard(pid, custom) - each)
     end
 
     -- Per-type rows.
@@ -373,18 +404,24 @@ function M.suggest(input)
             if have > r.target then
                 if r.row ~= "plant" and r.row ~= "ore" then
                     local n = math.min(have - r.target, count_full(out.full, false))
-                    local short = math.max(0, (keep(pid) or 0) - (sub.all or 0))
-                    if n > 0 then take_copies(take, pid, out.full, n, short, false) end
+                    if n > 0 then take_copies(take, pid, out.full, n, (short_of(pid)), false) end
                 end
             elseif have < r.target then
-                local keeps = sub_keeps(r.row, crew, keep(pid))
+                local keeps = sub_keeps(r.row, crew, (keep(pid)))
                 if keeps ~= nil then
-                    local spare = math.min(count_full(sub.full, false), (sub.all or 0) - keeps.each)
-                    local n = math.min(r.target - have, spare)
+                    local n = math.min(r.target - have, spare_of(pid, keeps.each, false))
                     if n > 0 then send_copies(send, pid, sub.full, n, M.REASONS[r.row], false) end
                 end
             end
         end
+    end
+
+    -- Types with a desired amount and no row of their own: taken only up to what the sub is short of, never to sell.
+    for i = 1, custom_take_n do
+        local pid = custom_take[i]
+        local out = side(pid, "outpost")
+        local n = math.min((short_of(pid)), count_full(out.full, false))
+        if n > 0 then take_copies(take, pid, out.full, n, n, false) end
     end
 
     -- Whole rows: one target over every type in the row.
@@ -417,13 +454,19 @@ function M.suggest(input)
                 if a.n ~= b.n then return a.n > b.n end
                 return a.pid < b.pid
             end)
+            -- First what the sub is short of the player's numbers, so no other type's copies to sell use it up; the
+            -- rest in the same order.
             local surplus = have - target
             for _, c in ipairs(cands) do
-                if surplus <= 0 then break end
-                local n = math.min(surplus, c.n)
-                local short = math.max(0, (keep(c.pid) or 0) - (side(c.pid, "sub").all or 0))
-                take_copies(take, c.pid, side(c.pid, "outpost").full, n, short, only_normal)
-                surplus = surplus - n
+                local short, custom = short_of(c.pid)
+                c.short, c.take = short, custom and math.min(surplus, c.n, short) or 0
+                surplus = surplus - c.take
+            end
+            for _, c in ipairs(cands) do
+                local more = math.min(surplus, c.n - c.take)
+                surplus = surplus - more
+                local n = c.take + more
+                if n > 0 then take_copies(take, c.pid, side(c.pid, "outpost").full, n, c.short, only_normal) end
             end
         elseif have < target then
             local keeps = sub_keeps(row, crew, nil)
@@ -432,8 +475,9 @@ function M.suggest(input)
             for _, pid in ipairs(list) do
                 local sub = side(pid, "sub")
                 -- Fuel: the spare rods only. One in a reactor (or part burnt) is not one the sub has left in storage.
+                -- Carried copies are in no row's total, with a desired amount or not: it keeps more aboard, not less.
                 total = total + (row == "fuel" and count_full(sub.full, false) or sub.all or 0)
-                local spare = math.min(count_full(sub.full, only_normal), (sub.all or 0) - keeps.each)
+                local spare = spare_of(pid, keeps.each, only_normal)
                 if spare > 0 then cands[#cands + 1] = { pid = pid, n = spare, units = rows[pid].rule.units or 1, } end
             end
             table.sort(cands, function(a, b)

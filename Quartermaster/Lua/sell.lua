@@ -767,10 +767,18 @@ end
 -- A type's suggestion ({ [variant] = qty }) from its sellable copies (count_by_variant, total of them): its copies
 -- aboard above keep (none when keep is nil), at most the sellable copies, taken lowest variant first as the row picker
 -- does (core.reconcile_choice, from an empty cart, which takes no more than count_by_variant has). aboard: every copy
--- aboard (sell_tab.lua's suggest.aboard); the sellable copies when nil or fewer.
-function M.suggest_choice(count_by_variant, total, keep, aboard)
+-- aboard (sell_tab.lua's suggest.aboard); the sellable copies when nil or fewer. custom (true for a player's desired
+-- amount): aboard is usable copies (may be less than total when some sellable copies are empty), and keep 0 offers
+-- every sellable copy.
+function M.suggest_choice(count_by_variant, total, keep, aboard, custom)
     if keep == nil then return {} end
-    return core.reconcile_choice(count_by_variant, {}, math.max(0, math.max(aboard or total, total) - keep)) or {}
+    local offer
+    if custom then
+        offer = keep <= 0 and total or math.min(total, math.max(0, (aboard or total) - keep))
+    else
+        offer = math.max(0, math.max(aboard or total, total) - keep)
+    end
+    return core.reconcile_choice(count_by_variant, {}, offer) or {}
 end
 
 return M
