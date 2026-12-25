@@ -23586,6 +23586,35 @@ local function buy_tests()
                     .. "geneticmaterial_unresearched,weldingtool")
             end)
 
+            run_test("BP10b with three pinned, one swapped while the Buy tab is hidden in each position (the middle, the "
+                .. "first, the last: the same count every time) shows the new order when Buy opens again", function()
+                local env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local prefs = Quartermaster.tablet.item_prefs
+                for _, pid in ipairs({ "antibleeding1", "divingknife", "weldingtool", }) do prefs.toggle_pin(pid) end
+                bw_settle(env, view)
+                local function first3() return bp_heads(view):match("^([^,]+,[^,]+,[^,]+)") end
+                eq("BP10b three pinned, in name order", first3(), "antibleeding1,divingknife,weldingtool")
+                -- Off and on happen on the Manifest tab, where the Buy list is not drawn; then Buy opens again.
+                local function swap(off, on, want)
+                    view.tab_buttons.manifest.OnClicked()
+                    qm_frame(env)
+                    eq("BP10b " .. off .. " unpinned", (prefs.toggle_pin(off)), false)
+                    eq("BP10b " .. on .. " pinned", (prefs.toggle_pin(on)), true)
+                    qm_frame(env)
+                    view.tab_buttons.buy.OnClicked()
+                    bw_settle(env, view)
+                    eq("BP10b after " .. off .. " off and " .. on .. " on", first3(), want)
+                end
+                swap("divingknife", "oxygentank", "antibleeding1,oxygentank,weldingtool") -- the middle one
+                swap("antibleeding1", "captainscap1", "captainscap1,oxygentank,weldingtool") -- the first one
+                swap("weldingtool", "geneticmaterial_unresearched",
+                    "captainscap1,oxygentank,geneticmaterial_unresearched") -- the last one
+                -- The rest of the list is the unpinned types in name order.
+                eq("BP10b the unpinned types follow in name order", bp_heads(view),
+                    "captainscap1,oxygentank,geneticmaterial_unresearched,antibleeding1,clownmask,divingknife,MixedCase,"
+                    .. "weldingtool")
+            end)
+
             run_test("BP11 pins saved by an earlier session (item_prefs.version() still 0): first at once, plain order with "
                 .. "the switch off, pinned again with it on", function()
                 local env = new_env({ multiplayer = false, })
