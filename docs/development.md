@@ -26,11 +26,15 @@ model's), and the list's width at each size follows from the same rules.
   list as wide as 2560x1440's (Font 16, SmallFont 14).
 - **Text widths** are the advances of Exo2-SemiBold (`Content/Fonts/Exo2-SemiBold.otf`) with the widest digit at that size
   (`0` at 10 and 14 pixels, `4` at 12 and 17).
-- **What a column needs.** A number is never cut, so it needs its text's width: the padding cancels between right-aligned
-  neighbours. A text that is cut to its column (a store's name, `12 stores`) needs its width and the text block's 10 pixels of padding
-  each side. The row's total has the None button 6 pixels (`BUY_GAP`) to its left, so its text needs the column less 4. A title
-  that must fit its column (**Stock**, **Price mk**: each sits beside another title) needs its width and `BUY_HEAD_GAP` (6); the
-  other titles are written over the blank blocks beside them. The prices and the totals are numbers with no unit (`1,500`).
+- **What a column needs.** The left count, the price and the total are never cut (a number too wide for its column runs left
+  into the column before it), and the aboard number is cut to its cell's whole width (its whole text is the tooltip), so each
+  needs its text's width: the padding cancels between right-aligned neighbours. A text that is cut to its column less the
+  padding (a store's name, `12 stores`) needs its width and the text block's 10 pixels of padding each side. The row's total has
+  the None button 6 pixels (`BUY_GAP`) to its left, so its text needs the column less 4. A title that must fit its column
+  (**Stock**, **Price mk**: each sits beside another title) needs its width and `BUY_HEAD_GAP` (6); the other titles are written
+  over the blank blocks beside them. A title none of whose forms fits shows `...` alone, not the start of its last form (`L...`
+  for `Left` would say nothing, and which start fits depends on the font to the pixel). The prices and the totals are numbers
+  with no unit (`1,500`).
 - **The squeeze.** The buttons keep their widths and the name column keeps 8% of the row at least (`BUY_NAME_MIN`); below that the
   text columns give up the rest in proportion. This happens at 1280x720 and 1366x768 only.
 
@@ -39,15 +43,15 @@ its width less the padding):
 
 | Screen | Row | Font / SmallFont | Name | Aboard | Stock | Price and total | Store | Stock and price titles |
 |---|---|---|---|---|---|---|---|---|
-| 1280x720 | 406 | 12 / 10 | 32 px (the least) | 3 digits | 3 digits | 4 digits (`8,888`) | 20 px | `...` and `mk` |
-| 1366x768 | 434 | 14 / 12 | 35 px (the least) | 2 digits | 2 digits | 3 digits | 23 px | `...` and `mk` |
-| 1600x900 | 513 | 14 / 12 | 46 px | 4 digits | 3 digits | 5 digits (total 4) | 40 px | `Left` and `mk` |
+| 1280x720 | 406 | 12 / 10 | 32 px (the least) | 3 digits (`8/10` within a pixel) | 3 digits | 4 digits (`8,888`) | 20 px | `...` and `mk` |
+| 1366x768 | 434 | 14 / 12 | 35 px (the least) | 2 digits (`8/10` a pixel too wide) | 2 digits | 3 digits | 23 px | `...` and `mk` |
+| 1600x900 | 513 | 14 / 12 | 46 px | 4 digits, `10/10` (`99/99` 1 pixel too wide) | 3 digits | 5 digits (total 4) | 40 px | `Left` and `mk` |
 | 1920x1080 | 619 | 14 / 12 | 95 px | 4 digits, `99/99` | 4 digits | 6 digits (`888,888`) | 52 px | `Stock` and `Price mk` |
 | 2560x1440 | 833 | 16 / 14 | 183 px | 5 digits, `99/99` | 5 digits | 7 digits | 77 px | `Stock` and `Price mk` |
 | 3440x1440 | 833 | 22 / 17 | 151 px | 4 digits, `99/99` | 4 digits | 6 digits | 77 px | `Stock`, `Price mk` (on the edge: 67 pixels in 67) |
 | 3840x2160 | 1261 | 32 / 26 | 293 px | 5 digits, `99/99` | 4 digits | 6 digits | 126 px | `Stock` and `Price mk` |
 
-Without the aboard column (0.3.0, and PR 12's Buy list), the same name column and:
+With **Aboard column on the Buy tab** off (the Buy list as it was before the column: 0.3.0), the same name column and:
 
 | Screen | Left | Price (with `mk`) | Total (with `mk`) | Store |
 |---|---|---|---|---|
@@ -61,10 +65,20 @@ Without the aboard column (0.3.0, and PR 12's Buy list), the same name column an
 
 So the left count is one digit shorter than without the column from 1366x768 up, the store column about a quarter narrower
 (`Store` fits at 1600x900 and up, `Armory`, `9 stores` and `12 stores` at 1920x1080 and up; a name as long as `Outpost store` is
-cut sooner than before, at 2560x1440 for one; `Medical Supplies` and `Engineering Supplies` are cut at every size, as before), and
-the price and the total hold more digits, for the unit is gone. 1366x768 and 1600x900 are the tight sizes. A text that does not fit
-ends in `...` with the whole text on hover.
+cut sooner than before, at 2560x1440 for one; `Medical Supplies` and `Engineering Supplies` are cut at every size, with the column
+off too, though `Medical Supplies` at 2560x1440 is 110 pixels in 105 there, inside the model's error of about 5), and the price
+and the total hold more digits, for the unit is gone. 1366x768 and 1600x900 are the tight sizes.
 
-`OW14` checks each column's width at the first four screens (and the squeeze at 1280x720) against what its text needs, from the
-numbers in `OW_SCREENS` in `tests/run_tests.lua` (the real widths of the picker's labels at each size, and the text widths above);
-`OW20` checks which titles show at each. A new share set must keep the sum at 0.42, so the name column does not move.
+A desired amount in the aboard cell (`8/10`, orange while short) is wider than a number by its slash and second number. It is
+whole for `99/99` from 1920x1080 up (34 pixels in a cell of 40 there, 74 in 81 at 3840x2160), for `10/10` at 1600x900 (30 in
+33), and at 1280x720 `8/10` is within a pixel of its cell (21 in 22), at 1366x768 a pixel over (25 in 24). A text the cell is too
+narrow for ends in `...` and its tooltip says it whole (`8 aboard, 10 desired.`).
+
+What is cut and what is not: the aboard number, a store's name or count, and a title that does not fit end in `...` (a title in
+`...` alone) with the whole text on hover; the left count, the price and the total are never cut, so one that is too wide for its
+column (more digits than the tables above) runs left into the column before it.
+
+`OW14` checks each column's width at six of the screens (1280x720 to 3440x1440; 3840x2160 is worked out here only) against what
+its text needs, from the numbers in `OW_SCREENS` in `tests/run_tests.lua` (the real widths of the picker's labels at each size,
+and the text widths above); `OW20` checks which titles show at each (`Price mk` at 3440x1440 is left out: it is on the edge).
+A new share set must keep the sum at 0.42, so the name column does not move.

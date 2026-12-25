@@ -21685,19 +21685,29 @@ local function buy_tests()
             view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 833, Height = 400, }
             bw_settle(env, view)
         end
-        -- The screens the columns and the header are worked out for (docs/development.md, "Buy list columns"): the row width
-        -- of the Buy list in pixels (the list is 0.3408 of the screen's width, less its 10 pixels of padding and its
-        -- scrollbar) and the real widths, in pixels, of the picker's labels in GUIStyle.Font at that size (12, 14, 16 and 22
-        -- pixels high; SmallFont, the cells', is 10, 12, 14 and 17), measured offline in Exo2-SemiBold, the game's font.
-        -- needs: what each column is promised to hold, in pixels, in SmallFont: the widest number the aboard cell and the
-        -- left count hold (three digits, then four, five and four), the widest price and row total with no unit (4 digits
-        -- as "8,888", then 6, 7 and 6; the total's text needs 4 more than its width), the store column (the widest store
-        -- count, "12 stores", less nothing: it is the whole column, its padding in) where one fits, and the titles "Stock"
-        -- and "Price mk", each less the 6 pixels BUY_HEAD_GAP keeps from the title before it.
+        -- The screens the columns and the header are worked out for (docs/development.md, "Buy list columns"; 3840x2160 is
+        -- worked out there only): the row width of the Buy list in pixels (the list is 0.3408 of the UI width, which is the
+        -- screen's width or, on a screen wider than 2.3:1, 16/9 of its height, so 3440x1440 has 2560x1440's list, less its 10
+        -- pixels of padding and its scrollbar) and the real widths, in pixels, of the picker's labels in GUIStyle.Font at that
+        -- size (12, 14, 16 and 22 pixels high; SmallFont, the cells', is 10, 12, 14 and 17), measured offline in
+        -- Exo2-SemiBold, the game's font. needs: what each column is promised to hold, in pixels, in SmallFont: the widest
+        -- text of the aboard cell (three digits at 1280x720, then two, four, "99/99", five digits and "99/99") and of the left
+        -- count (three digits, two, then the wider of three digits and "Left" at 1600x900, "Stock" at 1920x1080, five digits,
+        -- "Stock"), the widest price and row total with no unit ("8,888", "888", "88,888", then 6, 7 and 6 digits; the
+        -- total's text needs 4 more than its width), and the store column where a store fits (the widest store count "12 stores",
+        -- or "Store" at 1600x900, plus the padding's 20), each title that must fit its column (Stock, Price mk) with the 6
+        -- pixels BUY_HEAD_GAP keeps from the title before it added. words: the real widths of the titles' forms ("L..." is
+        -- what a cut "Left" would be, which a title never shows) at that SmallFont.
         local OW_SCREENS = {
             { name = "1280x720", row = 406, labels = { ["-"] = 5, ["+"] = 7, ALL = 20, NONE = 33, },
                 needs = { owned = 18, avail = 18, price = 26, total = 30, note = 0, },
-                words = { Stock = 26, Left = 18, ["Price mk"] = 39, mk = 14, }, },
+                words = { Stock = 26, Left = 18, ["L..."] = 11, ["Price mk"] = 39, mk = 14, }, },
+            { name = "1366x768", row = 434, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
+                needs = { owned = 16, avail = 16, price = 24, total = 28, note = 0, },
+                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, }, },
+            { name = "1600x900", row = 513, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
+                needs = { owned = 32, avail = 29, price = 43, total = 39, note = 51, },
+                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, }, },
             { name = "1920x1080", row = 619, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
                 needs = { owned = 38, avail = 37, price = 53, total = 55, note = 71, },
                 words = { Stock = 31, Left = 23, ["Price mk"] = 47, mk = 16, }, },
@@ -21738,6 +21748,18 @@ local function buy_tests()
             view.search.Text = "x"
             bw_settle(env, view)
             view.search.Text = ""
+            bw_settle(env, view)
+        end
+        -- The list's width alone, with the panel and the holder as ow_size sizes them, then the frames to settle: one change
+        -- of width, where ow_size makes two (so a header that fails to build is tried at one width, not at two).
+        local function ow_widen(env, view, row_px)
+            local buy = view.buy
+            local panel_px = row_px + 30
+            buy.panel.Rect = { X = 0, Y = 0, Width = panel_px, Height = 400, }
+            buy.panel.RectTransform.NonScaledSize = { X = panel_px, Y = 400, }
+            buy.holder.Rect = { X = 0, Y = 0, Width = panel_px, Height = 22, }
+            buy.holder.RectTransform.NonScaledSize = { X = panel_px, Y = 22, }
+            buy.list.Content.Rect = { X = 5, Y = 0, Width = row_px, Height = 400, }
             bw_settle(env, view)
         end
         -- A header title's text and tooltip ("" for none); nil without the header.
@@ -22253,12 +22275,13 @@ local function buy_tests()
             local shares = Quartermaster.buy_tab.BUY_OWNED_SHARES
             local sum = shares.avail + shares.price + shares.note + shares.total + shares.owned
             check("OW14 the text columns add up to 0.42, as without the aboard column", math.abs(sum - 0.42) < 1e-9, tostring(sum))
-            -- A number, never cut, needs its text's width: the padding cancels between right-aligned neighbours; a text cut
-            -- to its column (a store's name) needs its width and the text block's 10 pixels of padding each side; the row's
-            -- total has the None button, BUY_GAP (6) away, to its left, and its right padding of 10 is not given back, so
-            -- its text needs the width less 4 (OW_SCREENS' needs hold all that). The columns are read off the rows built
-            -- with each screen's real buttons, so the squeeze of 1280x720 (the name column at its least, 8%, the text
-            -- columns giving up the rest in proportion) is in them.
+            -- The left count, the price and the total are never cut (a number too wide runs left into the column before it)
+            -- and the aboard number is cut to its cell's whole width, so each needs its text's width: the padding cancels
+            -- between right-aligned neighbours; a text cut to its column (a store's name) needs its width and the text
+            -- block's 10 pixels of padding each side; the row's total has the None button, BUY_GAP (6) away, to its left, and
+            -- its right padding of 10 is not given back, so its text needs the width less 4 (OW_SCREENS' needs hold all
+            -- that). The columns are read off the rows built with each screen's real buttons, so the squeeze of 1280x720 and
+            -- 1366x768 (the name column at its least, 8%, the text columns giving up the rest in proportion) is in them.
             for _, screen in ipairs(OW_SCREENS) do
                 ow_on_screen(screen, function()
                     ow_size(env, view, screen.row)
@@ -22499,11 +22522,15 @@ local function buy_tests()
             check("OW20 no room even for that: cut, ending with ...", avail:sub(-3) == "...", avail)
             eq("OW20 and the whole title its tooltip", tip, "Stock")
             eq("OW20 the others never cut", titles({ "owned", "store", "total", }), "Aboard|Store|Total mk")
-            -- The real widths of each screen (OW_SCREENS' words, Exo2-SemiBold): 1280x720 has no room for Stock or Left
-            -- and keeps mk; the larger ones hold Stock and Price mk whole. (3440x1440's Price mk, 67 pixels in a column
-            -- of 73 less the gap of 6, is on the edge: the offline measure cannot say which side it falls, so it is left out.)
+            -- The real widths of each screen (OW_SCREENS' words, Exo2-SemiBold): 1280x720 and 1366x768 have no room for Stock
+            -- or Left and keep mk (the title is "..." alone, not "L...", the start of Left that would fit there: 11 pixels
+            -- in 15 at 1280x720, 15 in 17 at 1366x768); 1600x900 has room for Left; the larger ones hold Stock and Price mk
+            -- whole. (3440x1440's Price mk, 67 pixels in a column of 73 less the gap of 6, is on the edge: the offline
+            -- measure cannot say which side it falls, so it is left out.)
             local want = {
                 ["1280x720"] = "Aboard|...(Stock)|mk(Price mk)|Store|Total mk",
+                ["1366x768"] = "Aboard|...(Stock)|mk(Price mk)|Store|Total mk",
+                ["1600x900"] = "Aboard|Left(Stock)|mk(Price mk)|Store|Total mk",
                 ["1920x1080"] = "Aboard|Stock|Price mk|Store|Total mk",
                 ["2560x1440"] = "Aboard|Stock|Price mk|Store|Total mk",
                 ["3440x1440"] = "Aboard|Stock|Store|Total mk",
@@ -22515,6 +22542,11 @@ local function buy_tests()
                     eq("OW20 at " .. screen.name, titles(fields), want[screen.name])
                 end)
             end
+            -- No room at all (the buttons take the whole row, so the text columns have no width): "..." and the whole title
+            -- for the tooltip, not the whole title in no room, which is what ui.cut_text leaves a text it has no width for.
+            ow_size(env, view, 100)
+            eq("OW20 a column with no room at all", titles({ "avail", "price", }), "...(Stock)|...(Price mk)")
+            eq("OW20 the others as ever", titles({ "owned", "store", "total", }), "Aboard|Store|Total mk")
         end)
 
         run_test("OW21 the header row's blocks are a data row's, column for column: the same shares, so a title sits over its "
@@ -22661,24 +22693,132 @@ local function buy_tests()
             eq("OW23 on again: a header", (ow_title(view, "owned")), "Aboard")
         end)
 
-        run_test("OW24 a header that cannot be built is logged once and leaves the list as it is; it is built again at the next "
-            .. "width", function()
+        run_test("OW24 a header change that fails is logged once, leaves no half-built header over the rows and the list at its "
+            .. "full height, is tried again BUY_HEAD_TRIES times and then left; the header is built again, a new row, at the "
+            .. "next width (or at once when the failure was only once)", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
+            local tab = Quartermaster.buy_tab
+            local panel, holder, list = view.buy.panel, view.buy.holder, view.buy.list
+            local function widen(px) ow_widen(env, view, px) end
+            local function titles()
+                local avail, tip = ow_title(view, "avail")
+                return tostring(avail) .. (tip ~= nil and tip ~= "" and "(" .. tip .. ")" or "")
+            end
+            local function shape()
+                return table.concat({ tostring(holder.Visible), tostring(holder.IgnoreLayoutGroups),
+                    tostring(list.RectTransform.RelativeSize.Y), view.buy.header ~= nil and "row" or "nil", }, "/")
+            end
             ow_size(env, view, 700)
-            eq("OW24 before", (ow_title(view, "avail")), "Stock")
-            local holder = view.buy.holder
+            eq("OW24 before", titles(), "Stock")
+            local first_row = view.buy.header
             local before = ow_text(view, "steel") .. "|" .. bw_row_text(view, "captainscap1")
-            local real_clear = holder.ClearChildren
-            holder.ClearChildren = function() error("simulated header failure") end
-            ow_size(env, view, 720)
+            -- A clear that always fails: the header is dropped (not left half built, not left as it was), tried again
+            -- BUY_HEAD_TRIES times (a clear to build and one to drop it each time) and then left alone.
+            local real_clear, clears = holder.ClearChildren, 0
+            holder.ClearChildren = function()
+                clears = clears + 1
+                error("simulated header failure")
+            end
+            widen(720)
             for _ = 1, 30 do qm_frame(env) end
             eq("OW24 logged once", qm_count_logs(env, "Buy.header"), 1)
             eq("OW24 the list there, its cells as they were", ow_text(view, "steel") .. "|" .. bw_row_text(view, "captainscap1"),
                 before)
+            eq("OW24 no header row left over the rows", view.buy.header, nil)
+            eq("OW24 the holder hidden, out of the layout, the list at its full height", shape(),
+                "false/true/" .. tostring(tab.BUY_LIST_SHARE) .. "/nil")
+            eq("OW24 tried BUY_HEAD_TRIES times, not every frame", clears, 2 * tab.BUY_HEAD_TRIES)
+            -- The width that failed is left alone; another one builds the header again, a new row (one at a width that gives
+            -- another title, so the old row's "Stock" cannot pass for it), attached to the holder.
             holder.ClearChildren = real_clear
-            ow_size(env, view, 740)
-            eq("OW24 built again at the next width", (ow_title(view, "avail")), "Stock")
-            eq("OW24 nothing more logged", qm_count_logs(env, "Buy.header"), 1)
+            widen(600)
+            eq("OW24 built again at the next width: another title", titles(), "Left(Stock)")
+            check("OW24 a new row, the holder's", view.buy.header ~= nil and view.buy.header ~= first_row
+                and holder.FindChild("qm_buy_header_row", false) == view.buy.header)
+            eq("OW24 the holder shown, in the layout, the list as the header leaves it", shape(),
+                "true/false/" .. tostring(tab.BUY_LIST_HEAD_SHARE) .. "/row")
+            -- A failure that does not come back: tried again at the next frame, and built.
+            local blips = 0
+            holder.ClearChildren = function(...)
+                blips = blips + 1
+                if blips == 1 then error("simulated blip") end
+                return real_clear(...)
+            end
+            local old_row = view.buy.header
+            widen(833)
+            eq("OW24 a failure once: the next frame builds it", titles(), "Stock")
+            check("OW24 the clear failed once and worked after", blips > 1, tostring(blips))
+            check("OW24 a new row", view.buy.header ~= nil and view.buy.header ~= old_row)
+            holder.ClearChildren = real_clear
+            -- The layout failing after the holder was shown (size_panel): the header is dropped, the holder hidden and out of
+            -- the layout, the list at its full height, whatever the panel's Recalculate does.
+            local real_recalc, recalc_fails = panel.Recalculate, true
+            panel.Recalculate = function(...)
+                if recalc_fails then error("simulated layout failure") end
+                return real_recalc(...)
+            end
+            widen(700)
+            eq("OW24 a layout that fails: no header, the holder hidden, the list at its full height", shape(),
+                "false/true/" .. tostring(tab.BUY_LIST_SHARE) .. "/nil")
+            eq("OW24 and its blocks gone", #holder._children, 0)
+            -- One failed try at another width (fewer than BUY_HEAD_TRIES), then back to the width it gave up at, with the
+            -- layout working: no header is there, whatever the key says it gave up on, so it is built.
+            list.Content.Rect = { X = 5, Y = 0, Width = 710, Height = 400, }
+            qm_frame(env)
+            eq("OW24 one failed try at a new width: nothing is taken for done, the next frame tries again", view.buy.header_key,
+                nil)
+            recalc_fails = false
+            widen(700)
+            eq("OW24 back at the width it gave up at, the layout working: the header", titles(), "Stock")
+            -- The switch off while the layout fails: the off layout is written before the layout is asked, so the list is at
+            -- its full height and the holder out; then on, the layout working again: the header.
+            recalc_fails = true
+            env.settings.BuyOwnedColumn.Value = false
+            env.now = env.now + 5
+            bw_settle(env, view)
+            eq("OW24 switched off while it fails: no header, the holder out of the layout, the list full", shape(),
+                "false/true/" .. tostring(tab.BUY_LIST_SHARE) .. "/nil")
+            recalc_fails = false
+            env.settings.BuyOwnedColumn.Value = true
+            env.now = env.now + 5
+            bw_settle(env, view)
+            eq("OW24 and on again with the layout working: the header", titles(), "Stock")
+            panel.Recalculate = real_recalc
+            eq("OW24 each failure logged once", qm_count_logs(env, "Buy.header"), 3)
+        end)
+
+        run_test("OW27 the header is built when the width, the switch or the texts change and not on other frames: the holder "
+            .. "is not cleared again, the row is the same one", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_size(env, view, 833)
+            local holder = view.buy.holder
+            local row, clears = view.buy.header, holder.clear_calls
+            check("OW27 a header", row ~= nil and clears ~= nil)
+            for _ = 1, 20 do qm_frame(env) end
+            view.search.Text = "x"
+            bw_settle(env, view)
+            view.search.Text = ""
+            bw_settle(env, view)
+            eq("OW27 other frames and a search: the holder not cleared again", holder.clear_calls, clears)
+            check("OW27 the same row", view.buy.header == row)
+            ow_widen(env, view, 700)
+            eq("OW27 a new width: cleared once", holder.clear_calls, clears + 1)
+            check("OW27 and a new row", view.buy.header ~= nil and view.buy.header ~= row)
+            row, clears = view.buy.header, holder.clear_calls
+            Quartermaster.buy_tab.on_open()
+            bw_settle(env, view)
+            eq("OW27 new texts (the window opened again): cleared once", holder.clear_calls, clears + 1)
+            check("OW27 and a new row", view.buy.header ~= nil and view.buy.header ~= row)
+            clears = holder.clear_calls
+            for _ = 1, 20 do qm_frame(env) end
+            eq("OW27 then the same again: not cleared", holder.clear_calls, clears)
+            env.settings.BuyOwnedColumn.Value = false
+            env.now = env.now + 5
+            bw_settle(env, view)
+            eq("OW27 the switch off: cleared once", holder.clear_calls, clears + 1)
+            clears = holder.clear_calls
+            for _ = 1, 20 do qm_frame(env) end
+            eq("OW27 and not again while it stays off", holder.clear_calls, clears)
         end)
 
         run_test("OW25 a price or a total with no unit is the game's amount without it, as it writes it (\"1,500\"); the plain "

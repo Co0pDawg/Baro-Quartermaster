@@ -15,9 +15,11 @@
 -- BUY_FRAME_BUDGET of work done, only changed texts written. BuyingEnabled (off by default) is the master switch, read
 -- live; nothing here needs selling or the store feature. The aboard column (BuyOwnedColumn, on by default), after the
 -- name, shows how many of the type are aboard as the Manifest counts them (the window's last complete count,
--- window.counted: its total, empty copies included, "12 aboard"), and for a type with a desired amount of the player's own
--- (DesiredAmountsEnabled on) what counts toward it, as the Manifest's total column does ("8/10", orange while short:
--- item_prefs.have_text, the one rule they share). Goods bought for a later round are not aboard until they arrive. The
+-- window.counted: its total, empty copies included) as a number alone ("12", its tooltip "12 aboard"), and for a type with
+-- a desired amount of the player's own (DesiredAmountsEnabled on) what counts toward it, as the Manifest's total column
+-- does ("8/10", orange while short: item_prefs.have_text, the one rule they share). The same switch gives the list a
+-- header row (build_header) that names the columns, so the prices and the totals show their numbers without " mk". Goods
+-- bought for a later round are not aboard until they arrive. The
 -- Manifest counts only while it is shown, so the tab asks for a count itself (window.request_count, never over one
 -- still counting) once a store read has ended after the panel is shown, and after a purchase that put goods aboard at
 -- once. Loaded by Lua/Autorun/init.lua from the module list (modules.lua) once the window has loaded; its install adds
@@ -55,7 +57,8 @@ M.BUYING_SETTING = "BuyingEnabled"
 M.BUY_MERCHANT_SETTING = "BuyNeedsMerchant"
 -- BuySuggest (on by default; one not found counts as on) shows the Suggest button.
 M.SUGGEST_SETTING = "BuySuggest"
--- BuyOwnedColumn (on by default; one not found counts as on) shows the aboard column on each row.
+-- BuyOwnedColumn (on by default; one not found counts as on) shows the aboard column on each row, and the header row
+-- that names the columns above the list.
 M.OWNED_SETTING = "BuyOwnedColumn"
 M.SWITCHES = { M.BUYING_SETTING, M.BUY_MERCHANT_SETTING, M.SUGGEST_SETTING, M.OWNED_SETTING, }
 M.SWITCH_DEFAULTS = { [M.BUYING_SETTING] = false, [M.BUY_MERCHANT_SETTING] = false, }
@@ -87,6 +90,10 @@ M.BUY_HEAD_SHARE = 0.055
 M.BUY_LIST_HEAD_SHARE = 0.835
 -- The least pixels between a title that must fit its column and the title before it (the ones beside others).
 M.BUY_HEAD_GAP = 6
+-- How many frames in a row a header change that fails is tried again (the failure is logged once) before it is left until
+-- the width, the switch or the texts change: one that is not gone in a few frames will not go by building eighteen
+-- blocks every frame.
+M.BUY_HEAD_TRIES = 3
 -- The purchase messages' colour: Sell's green.
 M.BUY_MESSAGE_COLOR = { 117, 211, 86, 255, }
 
@@ -889,7 +896,7 @@ local function build_buy_panel(view)
     panel.Recalculate()
     bv = { panel = panel, holder = holder, list = list, footer = footer, cart_block = cart_block, suggest = suggest_button,
         clear = clear, confirm = confirm, entries = {}, placeholders = {}, layout = nil, layout_full = false, width = nil,
-        walk = nil, refresh = nil, need_walk = false, dirty = false, narrow = nil, pending = nil, header_on = false, }
+        walk = nil, refresh = nil, need_walk = false, dirty = false, narrow = nil, pending = nil, }
     return bv
 end
 
@@ -902,13 +909,15 @@ end
 -- and the price and the total hold theirs without " mk": the header's titles ("Aboard", "Stock", "Price mk", "Store",
 -- "Total mk") carry the words. What each column holds at each screen size, in the game's font (Exo2-SemiBold) and its
 -- text blocks' padding (10 pixels each side; a right-aligned text ends that far from its block's right edge,
--- GUITextBlock.SetTextPos), is the table in docs/development.md, "Buy list columns", which OW14 checks. The rules it
--- uses: a text cut to its column (the store) has the width less 20; a number, never cut, has the whole width, for the
--- padding cancels between right-aligned neighbours; but the row's total has the None button to its left, BUY_GAP away,
--- so its text has the width less 4. Of the titles only "Stock" and "Price mk" sit beside another title (a right-aligned
--- one on their left), so only they must fit their column, less BUY_HEAD_GAP; "Aboard", "Store" and "Total mk" spill
--- over blank blocks. A title that does not fit is its shorter form ("Left", "mk") or cut with "...", the whole title
--- its tooltip.
+-- GUITextBlock.SetTextPos), is the table in docs/development.md, "Buy list columns", which OW14 and OW20 check at six
+-- screens (3840x2160 is worked out only). The rules it uses: the left count, the price and the total are never cut (a
+-- number too wide for its column runs left into the one before it) and the aboard number is cut to its cell's whole
+-- width (its whole text is the tooltip), so each of them needs its text's width, for the padding cancels between
+-- right-aligned neighbours; the store is cut to its column less the padding, so it needs its text's width and 20; and the
+-- row's total has the None button to its left, BUY_GAP away, so its text has the width less 4. Of the titles only
+-- "Stock" and "Price mk" sit beside another title (a right-aligned one on their left), so only they must fit their
+-- column, less BUY_HEAD_GAP; "Aboard", "Store" and "Total mk" spill over blank blocks. A title that does not fit is its
+-- shorter form ("Left", "mk") or "..." alone (head_title), the whole title its tooltip.
 local PLAIN_SHARES = { avail = 0.07, price = 0.1, note = 0.15, total = 0.1, owned = 0, }
 local OWNED_SHARES = { avail = 0.062, price = 0.088, note = 0.116, total = 0.09, owned = 0.064, }
 M.BUY_OWNED_SHARES = OWNED_SHARES
@@ -968,15 +977,19 @@ end
 
 -- The header row ---------------------------------------------------------------------------------------------------
 
--- A title as it fits fit.width pixels: the first of its forms (longest first) that fits whole, else the last cut with
--- "...". Returns the text and, when it is not the first form whole, that form for the tooltip (nil otherwise).
+-- A title as it fits fit.width pixels: the first of its forms (longest first) that fits whole, else "..." alone, not the
+-- start of the last form ("L..." for "Left" says nothing, and which start fits depends on the font to the pixel). Returns
+-- the text and, when it is not the first form whole, that form for the tooltip (nil otherwise). A column with no room at
+-- all (a width of 0 or less, which ui.cut_text takes for a text it has no width for and leaves whole) shows "..." too.
 local function head_title(fit, forms)
     if type(forms) ~= "table" then forms = { forms, } end
-    for i, form in ipairs(forms) do
-        local shown, cut = ui.cut_text(fit, form)
-        if not cut then return shown, i > 1 and forms[1] or nil end
+    if fit.width > 0 then
+        for i, form in ipairs(forms) do
+            local shown, cut = ui.cut_text(fit, form)
+            if not cut then return shown, i > 1 and forms[1] or nil end
+        end
     end
-    return (ui.cut_text(fit, forms[#forms])), forms[1]
+    return "...", forms[1]
 end
 
 -- The header row's blocks, one for each of a data row's, in its order and at its shares (the same rounding), with the
@@ -1040,22 +1053,49 @@ local function size_panel(bv, with_header)
     bv.panel.Recalculate()
 end
 
+-- The panel as it is with no header: the holder emptied, hidden and out of the layout, the list and the footer at their
+-- own shares. Each step on its own, so one that fails leaves the others done: a header that failed half way must not stay
+-- over the rows, nor keep the list short.
+local function drop_header(bv)
+    pcall(function() bv.holder.ClearChildren() end)
+    bv.header = nil
+    pcall(size_panel, bv, false)
+end
+
 -- The header row for what buy_render has now (bv.width, bv.owned_on, the texts): built with BuyOwnedColumn on, gone
--- with it off; the panel sized for it. Only when one of them changed since (bv.header_key).
+-- with it off; the panel sized for it. Only when one of them changed since (bv.header_key and bv.header_texts, kept once
+-- the change has been made). A change that fails leaves no half-built header: it is dropped (drop_header), tried again
+-- on the next frames, BUY_HEAD_TRIES in all, and then left alone until the width, the switch or the texts change; the
+-- error goes on to the caller, which logs it once.
 local function set_header(bv, owned_on, texts)
     local key = owned_on and bv.width or false
     if bv.header_key == key and (not owned_on or bv.header_texts == texts) then return end
-    bv.header_key, bv.header_texts = key, texts
-    if not owned_on then
-        bv.holder.ClearChildren()
-        bv.header = nil
-        if bv.header_on then size_panel(bv, false) end
-        bv.header_on = false
+    local ok, err = pcall(function()
+        if owned_on then
+            build_header(bv, texts)
+            size_panel(bv, true)
+        else
+            bv.holder.ClearChildren()
+            bv.header = nil
+            size_panel(bv, false)
+        end
+    end)
+    if ok then
+        bv.header_key, bv.header_texts, bv.header_failed = key, texts, nil
         return
     end
-    build_header(bv, texts)
-    size_panel(bv, true)
-    bv.header_on = true
+    drop_header(bv)
+    local failed = bv.header_failed
+    local count = (failed ~= nil and failed.key == key and failed.texts == texts and failed.count or 0) + 1
+    bv.header_failed = { key = key, texts = texts, count = count, }
+    if count >= M.BUY_HEAD_TRIES then
+        bv.header_key, bv.header_texts = key, texts
+    else
+        -- No header now, whatever the last one was for: the next frame tries again, and so does a return to the width
+        -- it was built for (which would else take the header for still there).
+        bv.header_key, bv.header_texts = nil, nil
+    end
+    error(err, 0)
 end
 
 -- The text a price or a total shows: the number alone with BuyOwnedColumn on (the header's titles say "mk"), as the game
