@@ -800,8 +800,12 @@ local function new_env(opts)
             local rep = type(val) == "table" and val.Value or tostring(val or "")
             return RawLString((base:gsub(var:gsub("([%%%[%]%(%)%.%+%-%*%?%^%$])", "%%%1"), rep)))
         end,
-        -- TextManager.FormatCurrency(int, bool) (TextManager.cs:537): the amount with the currency, as English shows it.
-        FormatCurrency = function(amount)
+        -- TextManager.FormatCurrency(int, bool) (TextManager.cs:537): the amount with the currency, as English shows it, or
+        -- without it.
+        -- includeCurrencySymbol false: the amount alone (the real one has its thousands apart, "1,500"; the stub's amounts
+        -- are small).
+        FormatCurrency = function(amount, include_symbol)
+            if include_symbol == false then return RawLString(tostring(amount)) end
             return RawLString(tostring(amount) .. " mk")
         end,
     }
@@ -19414,7 +19418,7 @@ local function buy_tests()
         eq("BY2 a merchant in reach", after(function() reach = true end), "visible/true/" .. BW_TIP)
         bw_open(env, view)
         eq("BY2 only its store", bw_list(view), "h:captainscap1,h:clownmask")
-        eq("BY2 one store: the row carries it", bw_row_text(view, "captainscap1"), "Captain's Cap|2|75 mk|Outpost store|0|0 mk")
+        eq("BY2 one store: the row carries it", bw_row_text(view, "captainscap1"), "Captain's Cap|2|75|Outpost store|0|0")
         eq("BY2 nothing logged", #qm_tablet_logs(env), 0)
     end)
 
@@ -19439,14 +19443,14 @@ local function buy_tests()
         .. "why; types not sold, locked or out of stock left out", function()
         local env, W, view = bw_ready()
         eq("BY3 rows and lines", bw_list(view), BW_ALL)
-        eq("BY3 a row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67 mk|3 stores|0|0 mk")
-        eq("BY3 a line", bw_line_text(view, "captainscap1", "merchantoutpost"), "Outpost store|2|75 mk||0|0 mk")
+        eq("BY3 a row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|3 stores|0|0")
+        eq("BY3 a line", bw_line_text(view, "captainscap1", "merchantoutpost"), "Outpost store|2|75||0|0")
         eq("BY3 reputation not met: greyed with why", bw_line_text(view, "clownmask", "merchantclown"),
-            "Clown store|4|40 mk|Needs 30 reputation with clowns.|0|0 mk")
+            "Clown store|4|40|Needs 30 reputation with clowns.|0|0")
         local clown = bw_line(view, "clownmask", "merchantclown")
         eq("BY3 its texts greyed, + off", tostring(clown.FindChild("qm_buy_label", false).Enabled) .. "/"
             .. tostring(clown.FindChild("qm_buy_more", false).Enabled), "false/false")
-        eq("BY3 the row counts what may be bought", bw_row_text(view, "clownmask"), "Clown Mask|3|40 mk|3 stores|0|0 mk")
+        eq("BY3 the row counts what may be bought", bw_row_text(view, "clownmask"), "Clown Mask|3|40|3 stores|0|0")
         -- A new read: the crate and the round's purchases taken off; a store with none left not listed; one store: no
         -- lines; reputation now met; a price that names only another faction.
         W.in_crate("merchantresearch", W.cap, 1)
@@ -19462,10 +19466,10 @@ local function buy_tests()
             .. "captainscap1/merchantresearch,h:clownmask,clownmask/merchantcity,clownmask/merchantclown,"
             .. "h:geneticmaterial_unresearched")
         eq("BY3 crate and purchases taken off", bw_line_text(view, "captainscap1", "merchantresearch"),
-            "Research store|1|75 mk||0|0 mk")
-        eq("BY3 reputation met at 30", bw_line_text(view, "clownmask", "merchantclown"), "Clown store|4|40 mk||0|0 mk")
+            "Research store|1|75||0|0")
+        eq("BY3 reputation met at 30", bw_line_text(view, "clownmask", "merchantclown"), "Clown store|4|40||0|0")
         eq("BY3 one store, its faction not named: on the row", bw_row_text(view, "geneticmaterial_unresearched"),
-            "Unresearched Genetic Material|0|280 mk|Clown store: Your reputation is too low here.|0|0 mk")
+            "Unresearched Genetic Material|0|280|Clown store: Your reputation is too low here.|0|0")
         -- Not sold there any more, not unlocked, out of stock.
         W.cap._sold.merchantcity.sold = false
         W.access.geneticmaterial_unresearched = false
@@ -19523,8 +19527,8 @@ local function buy_tests()
         bw_settle(env, view)
         eq("BY4 row All: each store, cheapest first", bw_cart(),
             "captainscap1/merchantcity=3,captainscap1/merchantoutpost=2,captainscap1/merchantresearch=4")
-        eq("BY4 the row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67 mk|3 stores|9|651 mk")
-        eq("BY4 a line", bw_line_text(view, "captainscap1", "merchantresearch"), "Research store|4|75 mk||4|300 mk")
+        eq("BY4 the row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|3 stores|9|651")
+        eq("BY4 a line", bw_line_text(view, "captainscap1", "merchantresearch"), "Research store|4|75||4|300")
         eq("BY4 + off at the most", tostring(bw_head(view, "captainscap1").FindChild("qm_buy_row_more", false).Enabled),
             "false")
         bw_row_click(view, "captainscap1", "more")
@@ -19574,7 +19578,7 @@ local function buy_tests()
         end
         local env, _, view = bw_ready({ multiplayer = true, }, { empty = true, }, setup)
         eq("BY4b left: the stock less the 80 bought", bw_row_text(view, "captainscap1"),
-            "Captain's Cap|120|67 mk|City store|0|0 mk")
+            "Captain's Cap|120|67|City store|0|0")
         bw_row_click(view, "captainscap1", "all")
         bw_row_click(view, "captainscap1", "more")
         bw_settle(env, view)
@@ -19583,7 +19587,7 @@ local function buy_tests()
         bw_after_status(env)
         bw_settle(env, view)
         eq("BY4b Me (at once): cut to 100 less the 50 bought that way", bw_cart(), "captainscap1/merchantcity=50")
-        eq("BY4b the row", bw_row_text(view, "captainscap1"), "Captain's Cap|120|67 mk|City store|50|3350 mk")
+        eq("BY4b the row", bw_row_text(view, "captainscap1"), "Captain's Cap|120|67|City store|50|3350")
         local env2, _, view2 = bw_ready(nil, { empty = true, }, setup)
         bw_row_click(view2, "captainscap1", "all")
         bw_settle(env2, view2)
@@ -19783,7 +19787,7 @@ local function buy_tests()
         env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL
         bw_settle(env, view)
         eq("BY7c the new price", bw_line_text(view, "captainscap1", "merchantcity") .. "/" .. bw_footer(view),
-            "City store|3|70 mk||1|70 mk/Cart: 1 items, 70 mk. You have 5000 mk.")
+            "City store|3|70||1|70/Cart: 1 items, 70 mk. You have 5000 mk.")
         local box = bw_confirm(env, view)
         env.settings.BuyingEnabled.Value = false
         qm_frame(env)
@@ -20162,7 +20166,7 @@ local function buy_tests()
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 58)
+        eq("BY13 every text read", n, 65)
     end)
 
     run_test("BY14 timing: 4 stores selling 400 item types each (vanilla merchants list up to about 370): the read spread "
@@ -20463,7 +20467,7 @@ local function buy_tests()
             eq("BS4a the lines", bs_info(view, "steel") .. "|" .. bs_info(view, "plastic") .. "|" .. bs_info(view, "rubber")
                 .. "|" .. bs_info(view, "flashpowder"), "40 aboard, 64 recommended.|30 aboard, 64 recommended.|"
                 .. "10 aboard, 32 recommended.|2 aboard, 8 recommended.")
-            eq("BS4a the rarer one at 0", bw_row_text(view, "flashpowder"), "Flash Powder|10|99 mk|2 stores|0|0 mk")
+            eq("BS4a the rarer one at 0", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|2 stores|0|0")
             eq("BS4a not sold here", bs_missing(view, "aluminium"),
                 "Aluminium(grey)|5 aboard, 32 recommended.(grey)|None to buy here now.(grey)")
             check("BS4a no picker on it", qm_find(qm_find(view.buy.list.Content, "qm_buy_missing:aluminium"), "qm_buy_row_more")
@@ -20474,7 +20478,7 @@ local function buy_tests()
                 .. view.buy.list.BarScroll, "|nil|0")
             eq("BS4a nothing bought, no message", #W.purchases .. "|" .. tostring(bw_last_message(env)), "0|nil")
             eq("BS4a the store lines as they are", bw_line_text(view, "rubber", "merchantcity"),
-                "City store|13|25 mk||13|325 mk")
+                "City store|13|25||13|325")
         end)
 
         run_test("BS5a the budget: one copy at a time to the material furthest below its level (ties: more recipes, then "
@@ -20544,7 +20548,7 @@ local function buy_tests()
             bw_settle(env, view)
             bs_suggest(env, view)
             eq("BS5d its 2 kept", bw_cart():match("flashpowder[^,]*"), "flashpowder/merchantresearch=2")
-            eq("BS5d shown with them", bw_row_text(view, "flashpowder"), "Flash Powder|10|99 mk|2 stores|2|198 mk")
+            eq("BS5d shown with them", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|2 stores|2|198")
             -- The player raises a filled row up to what the money allows; Suggest bought nothing.
             bw_row_click(view, "steel", "more")
             bw_settle(env, view)
@@ -20564,7 +20568,7 @@ local function buy_tests()
             eq("BS4b plastic from the city and the outpost", bw_cart():match("plastic.*plastic/merchantoutpost=%d+"),
                 "plastic/merchantcity=10,plastic/merchantoutpost=7")
             eq("BS4b the greyed line in the list", bw_line_text(view, "plastic", "merchantresearch"),
-                "Research store|12|45 mk|Needs 50 reputation with coalition.|0|0 mk")
+                "Research store|12|45|Needs 50 reputation with coalition.|0|0")
             eq("BS4b rubber: not sold here", bs_missing(view, "rubber"),
                 "Rubber(grey)|10 aboard, 32 recommended.(grey)|None to buy here now.(grey)")
             eq("BS4b no rubber in the cart", bw_cart():find("rubber", 1, true), nil)
@@ -21675,11 +21679,73 @@ local function buy_tests()
             function w.stop() tablet.manifest.new_pass, tablet.request_count = real_pass, real_ask end
             return w
         end
-        -- The Buy list as wide as a 1920x1080 screen's (836 pixels): the stub's own list is narrower than a label needs, so
-        -- a cell would show its number alone (OW4 tries the widths and the fallback).
+        -- The Buy list as wide as a 2560x1440 or 3440x1440 screen's (833 pixels), so the cells are wide enough for what
+        -- the tests put in them (OW4 and OW14 try the real sizes).
         local function ow_wide(env, view)
-            view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 836, Height = 400, }
+            view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 833, Height = 400, }
             bw_settle(env, view)
+        end
+        -- The screens the columns and the header are worked out for (docs/development.md, "Buy list columns"): the row width
+        -- of the Buy list in pixels (the list is 0.3408 of the screen's width, less its 10 pixels of padding and its
+        -- scrollbar) and the real widths, in pixels, of the picker's labels in GUIStyle.Font at that size (12, 14, 16 and 22
+        -- pixels high; SmallFont, the cells', is 10, 12, 14 and 17), measured offline in Exo2-SemiBold, the game's font.
+        -- needs: what each column is promised to hold, in pixels, in SmallFont: the widest number the aboard cell and the
+        -- left count hold (three digits, then four, five and four), the widest price and row total with no unit (4 digits
+        -- as "8,888", then 6, 7 and 6; the total's text needs 4 more than its width), the store column (the widest store
+        -- count, "12 stores", less nothing: it is the whole column, its padding in) where one fits, and the titles "Stock"
+        -- and "Price mk", each less the 6 pixels BUY_HEAD_GAP keeps from the title before it.
+        local OW_SCREENS = {
+            { name = "1280x720", row = 406, labels = { ["-"] = 5, ["+"] = 7, ALL = 20, NONE = 33, },
+                needs = { owned = 18, avail = 18, price = 26, total = 30, note = 0, },
+                words = { Stock = 26, Left = 18, ["Price mk"] = 39, mk = 14, }, },
+            { name = "1920x1080", row = 619, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
+                needs = { owned = 38, avail = 37, price = 53, total = 55, note = 71, },
+                words = { Stock = 31, Left = 23, ["Price mk"] = 47, mk = 16, }, },
+            { name = "2560x1440", row = 833, labels = { ["-"] = 7, ["+"] = 9, ALL = 26, NONE = 42, },
+                needs = { owned = 45, avail = 45, price = 69, total = 73, note = 79, },
+                words = { Stock = 36, Left = 27, ["Price mk"] = 55, mk = 19, }, },
+            { name = "3440x1440", row = 833, labels = { ["-"] = 9, ["+"] = 12, ALL = 36, NONE = 59, },
+                needs = { owned = 53, avail = 50, price = 73, total = 74, note = 92, },
+                words = { Stock = 44, Left = 32, ["Price mk"] = 67, mk = 24, }, },
+        }
+        -- fn() with the font measuring the picker's labels (GUI.Style.Font; ui.button_px) and the header's titles at a
+        -- screen's real widths (a text block's scale is the stub's 0.85, so a title is measured wider by its inverse), and
+        -- the other texts at the stub's 6.8 pixels a character (8 at that scale); the font as it was after, whatever fn does.
+        local function ow_on_screen(screen, fn)
+            local real = GUI.Style.Font.MeasureString
+            GUI.Style.Font.MeasureString = function(loc)
+                local str = type(loc) == "table" and loc.Value or tostring(loc or "")
+                if screen.words[str] ~= nil then return { X = screen.words[str] / 0.85, Y = 16, } end
+                return { X = screen.labels[str] or #str * 8, Y = 16, }
+            end
+            local ok, err = pcall(fn)
+            GUI.Style.Font.MeasureString = real
+            if not ok then error(err, 0) end
+        end
+        -- The Buy list's row width and the panel's set to a screen's (the panel as wide as the list with its padding and
+        -- its scrollbar), the rows and the header built again: through one frame at another width first, for a screen
+        -- of the width the last one had (a font of another size) is not built again by its width.
+        local function ow_size(env, view, row_px)
+            local buy = view.buy
+            local panel_px = row_px + 30
+            buy.panel.Rect = { X = 0, Y = 0, Width = panel_px, Height = 400, }
+            buy.panel.RectTransform.NonScaledSize = { X = panel_px, Y = 400, }
+            buy.holder.Rect = { X = 0, Y = 0, Width = panel_px, Height = 22, }
+            buy.holder.RectTransform.NonScaledSize = { X = panel_px, Y = 22, }
+            buy.list.Content.Rect = { X = 5, Y = 0, Width = row_px + 1, Height = 400, }
+            qm_frame(env)
+            buy.list.Content.Rect = { X = 5, Y = 0, Width = row_px, Height = 400, }
+            view.search.Text = "x"
+            bw_settle(env, view)
+            view.search.Text = ""
+            bw_settle(env, view)
+        end
+        -- A header title's text and tooltip ("" for none); nil without the header.
+        local function ow_title(view, field)
+            local row = view.buy.header
+            local block = row ~= nil and row.FindChild("qm_buy_header_" .. field, false) or nil
+            if block == nil then return nil end
+            return block.Text.SanitizedValue, block.ToolTip ~= nil and block.ToolTip.SanitizedValue or ""
         end
         -- A world with the types the player's numbers are tried on (the steel, plastic, rubber, flash powder and the
         -- stores' caps and masks come with bs_setup): iron 28 aboard, fuel rods 7 full, 1 half and 5 empty, ammo boxes 9.
@@ -21701,14 +21767,14 @@ local function buy_tests()
         end
 
         run_test("OW1 the aboard column: after each row's name, how many of its type are aboard as the Manifest counts them "
-            .. "(its total column), labelled; 0 when none are; a store's line has an empty place under it", function()
+            .. "(its total column), as a number, its tooltip the number in words; 0 when none are; a store's line has an "
+            .. "empty place under it", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             ow_wide(env, view)
-            local want = { steel = "40 aboard", plastic = "30 aboard", rubber = "10 aboard", flashpowder = "2 aboard",
-                captainscap1 = "0 aboard", clownmask = "0 aboard", }
-            for pid, text in pairs(want) do
+            local want = { steel = 40, plastic = 30, rubber = 10, flashpowder = 2, captainscap1 = 0, clownmask = 0, }
+            for pid, n in pairs(want) do
                 local shown, tip = ow_cell(view, pid)
-                eq("OW1 " .. pid, shown .. "|" .. tip, text .. "|")
+                eq("OW1 " .. pid, shown .. "|" .. tip, n .. "|" .. n .. " aboard")
             end
             local function at(row, ud)
                 for i, c in ipairs(row._children) do
@@ -21725,7 +21791,7 @@ local function buy_tests()
             view.tab_buttons.manifest.OnClicked()
             qm_refresh(env)
             for _, pid in ipairs({ "steel", "plastic", "rubber", "flashpowder", }) do
-                eq("OW1 the Manifest's total for " .. pid, qm_row_text(view, pid, "qm_total"), want[pid]:match("^%d+"))
+                eq("OW1 the Manifest's total for " .. pid, qm_row_text(view, pid, "qm_total"), tostring(want[pid]))
             end
             eq("OW1 nothing logged", #qm_tablet_logs(env), 0)
         end)
@@ -21743,7 +21809,7 @@ local function buy_tests()
             prefs.set_amount("clownmask", 5) -- none aboard: short
             bw_settle(env, view)
             local want = { iron = "28/63", fuelrod = "8/10", coilgunammobox = "9/4", steel = "40/0", clownmask = "0/5",
-                plastic = "30 aboard", captainscap1 = "0 aboard", }
+                plastic = "30", captainscap1 = "0", }
             local short = { iron = true, fuelrod = true, clownmask = true, }
             for pid, text in pairs(want) do
                 eq("OW2 Buy " .. pid, ow_text(view, pid), text)
@@ -21751,7 +21817,7 @@ local function buy_tests()
             end
             eq("OW2 the empty copies said", select(2, ow_cell(view, "fuelrod")), "8 aboard, 10 desired. 5 empty not counted.")
             eq("OW2 none empty", select(2, ow_cell(view, "iron")), "28 aboard, 63 desired.")
-            eq("OW2 a plain type: no tooltip", select(2, ow_cell(view, "plastic")), "")
+            eq("OW2 a plain type: its tooltip says it in words", select(2, ow_cell(view, "plastic")), "30 aboard")
             view.tab_buttons.manifest.OnClicked()
             qm_refresh(env)
             for pid, text in pairs(want) do
@@ -21768,8 +21834,7 @@ local function buy_tests()
                 "13|28")
             env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
             bw_open(env, view)
-            for pid, text in pairs({ iron = "28 aboard", fuelrod = "13 aboard", coilgunammobox = "9 aboard", steel = "40 aboard",
-                clownmask = "0 aboard", }) do
+            for pid, text in pairs({ iron = "28", fuelrod = "13", coilgunammobox = "9", steel = "40", clownmask = "0", }) do
                 eq("OW2 off: Buy " .. pid, ow_text(view, pid) .. "|" .. tostring(ow_orange(view, pid)), text .. "|false")
             end
             eq("OW2 nothing logged", #qm_tablet_logs(env), 0)
@@ -21782,7 +21847,7 @@ local function buy_tests()
             local function share(ud) return bw_head(view, "steel").FindChild(ud, false).RectTransform.RelativeSize.X end
             local with = { name = share("qm_buy_name"), owned = share("qm_buy_owned"), avail = share("qm_buy_avail"),
                 price = share("qm_buy_price"), store = share("qm_buy_store"), total = share("qm_buy_row_total"), }
-            eq("OW3 on: the cell", ow_text(view, "steel"), "40 aboard")
+            eq("OW3 on: the cell", ow_text(view, "steel"), "40")
             local sum = with.owned + with.avail + with.price + with.store + with.total
             check("OW3 on: the text columns add up to 0.42 as before", math.abs(sum - 0.42) < 1e-9, tostring(sum))
             env.settings.BuyOwnedColumn.Value = false
@@ -21803,19 +21868,17 @@ local function buy_tests()
             env.now = env.now + 5
             bw_settle(env, view)
             watch.stop()
-            eq("OW3 on again: the cell", ow_text(view, "steel"), "40 aboard")
+            eq("OW3 on again: the cell", ow_text(view, "steel"), "40")
             check("OW3 on again: the name as wide", math.abs(share("qm_buy_name") - with.name) < 1e-9)
             eq("OW3 on again: a count asked for once", watch.asks, 1)
             eq("OW3 nothing logged", #qm_tablet_logs(env), 0)
         end)
 
-        run_test("OW4 the column fits the row of a 1920x1080 screen (836 pixels), a 1280x720 one (557, the font 12 for 14) "
-            .. "and a narrower one (400): not squeezed, the name column as wide as without it, a line's columns under the "
-            .. "row's, the label (\"40 aboard\") shown when it fits and the number alone, the whole text its tooltip, when "
-            .. "it does not", function()
+        run_test("OW4 the column fits the row of each screen (1280x720: 406 pixels, 1920x1080: 619, 2560x1440 and the owner's "
+            .. "3440x1440: 833): not squeezed, the name column as wide as without the column, a line's columns under the "
+            .. "row's, the cell its number alone, the words its tooltip", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             local tab = Quartermaster.buy_tab
-            local real_measure = GUI.Style.Font.MeasureString
             local function spans(row, px)
                 local total = 0
                 for _, c in ipairs(row._children) do total = total + c.RectTransform.RelativeSize.X end
@@ -21832,44 +21895,39 @@ local function buy_tests()
                     if sp.comp.UserData == ud then return sp.w end
                 end
             end
-            local shown_at = {}
-            for _, size in ipairs({ { 836, 1, }, { 557, 12 / 14, }, { 400, 12 / 14, }, }) do
-                local px, scale = size[1], size[2]
-                local at_px = " at " .. px .. ": "
-                GUI.Style.Font.MeasureString = function(loc)
-                    local str = type(loc) == "table" and loc.Value or tostring(loc or "")
-                    local caps = select(2, str:gsub("%u", ""))
-                    return { X = (caps * 11 + (#str - caps) * 7) * scale, Y = 16, }
-                end
-                view.buy.list.Content.Rect = { X = 0, Y = 0, Width = px, Height = 400, }
-                view.search.Text = "x"
-                bw_settle(env, view)
-                view.search.Text = ""
-                bw_settle(env, view)
-                local head, line = bw_head(view, "steel"), bw_line(view, "steel", "merchantcity")
-                for _, case in ipairs({ { "row", head, }, { "line", line, }, }) do
-                    local _, total = spans(case[2], px)
-                    check("OW4 " .. case[1] .. at_px .. "fits the row, not squeezed", total <= 1 + 1e-9, tostring(total))
-                end
-                check("OW4" .. at_px .. "the name column keeps its share (at least " .. tab.BUY_NAME_MIN .. ")",
-                    width_of(head, "qm_buy_name", px) + 1e-6 >= tab.BUY_NAME_MIN * px)
-                local owned_w = width_of(head, "qm_buy_owned", px)
-                local owned_i = nil
-                for i, c in ipairs(head._children) do
-                    if c.UserData == "qm_buy_owned" then owned_i = i end
-                end
-                local sp_head, sp_line = spans(head, px), spans(line, px)
-                eq("OW4" .. at_px .. "the line's place under it", string.format("%.3f+%.3f", sp_line[owned_i].x, sp_line[owned_i].w),
-                    string.format("%.3f+%.3f", sp_head[owned_i].x, sp_head[owned_i].w))
-                local shown, tip = ow_cell(view, "steel")
-                shown_at[px] = shown .. "|" .. tip
-                local need = GUI.Style.Font.MeasureString(RawLString("40 aboard")).X * 0.85
-                eq("OW4" .. at_px .. "the label when it fits, else the number", shown, need <= owned_w - 1e-6 and "40 aboard" or "40")
-                eq("OW4" .. at_px .. "the tooltip", tip, need <= owned_w - 1e-6 and "" or "40 aboard")
+            for _, screen in ipairs(OW_SCREENS) do
+                local px = screen.row
+                local at_px = " at " .. screen.name .. ": "
+                ow_on_screen(screen, function()
+                    ow_size(env, view, px)
+                    local head, line = bw_head(view, "steel"), bw_line(view, "steel", "merchantcity")
+                    for _, case in ipairs({ { "row", head, }, { "line", line, }, }) do
+                        local _, total = spans(case[2], px)
+                        check("OW4 " .. case[1] .. at_px .. "fits the row, not squeezed", total <= 1 + 1e-9, tostring(total))
+                    end
+                    local name_on = width_of(head, "qm_buy_name", px)
+                    check("OW4" .. at_px .. "the name column keeps its share (at least " .. tab.BUY_NAME_MIN .. ")",
+                        name_on + 1e-6 >= tab.BUY_NAME_MIN * px)
+                    local owned_i = nil
+                    for i, c in ipairs(head._children) do
+                        if c.UserData == "qm_buy_owned" then owned_i = i end
+                    end
+                    local sp_head, sp_line = spans(head, px), spans(line, px)
+                    eq("OW4" .. at_px .. "the line's place under it", string.format("%.3f+%.3f", sp_line[owned_i].x, sp_line[owned_i].w),
+                        string.format("%.3f+%.3f", sp_head[owned_i].x, sp_head[owned_i].w))
+                    local shown, tip = ow_cell(view, "steel")
+                    eq("OW4" .. at_px .. "the number alone, the words its tooltip", shown .. "|" .. tip, "40|40 aboard")
+                    -- With the column off, the row as PR 12 laid it out: the name column as wide as with it on.
+                    env.settings.BuyOwnedColumn.Value = false
+                    ow_size(env, view, px)
+                    local name_off = width_of(bw_head(view, "steel"), "qm_buy_name", px)
+                    check("OW4" .. at_px .. "the name column as wide as without the column (" .. name_off .. " pixels)",
+                        math.abs(name_on - name_off) < 1e-6, tostring(name_on))
+                    env.settings.BuyOwnedColumn.Value = true
+                    env.now = env.now + 5
+                    ow_size(env, view, px)
+                end)
             end
-            GUI.Style.Font.MeasureString = real_measure
-            eq("OW4 the label at 836 and 557, the number alone at 400", shown_at[836] .. ";" .. shown_at[557] .. ";" .. shown_at[400],
-                "40 aboard|;40 aboard|;40|40 aboard")
         end)
 
         run_test("OW5 a purchase that puts goods aboard at once counts again once the stores were read after it, and the "
@@ -21878,7 +21936,7 @@ local function buy_tests()
             local env, W, view = bs_ready(nil, { money = 10000, })
             ow_wide(env, view)
             local watch = ow_watch()
-            eq("OW5 before", ow_text(view, "steel"), "40 aboard")
+            eq("OW5 before", ow_text(view, "steel"), "40")
             -- One steel bar bought at the first Buy click (the delivery setting is read live, a status interval later).
             local function buy_one(mode)
                 if mode ~= nil then
@@ -21892,10 +21950,10 @@ local function buy_tests()
             end
             buy_one()
             eq("OW5 Cargo: a count is waited for, the cell as it was", ow_text(view, "steel") .. "|" .. tostring(bw_get().owned_ask),
-                "40 aboard|" .. (bw_get().reads + 1))
+                "40|" .. (bw_get().reads + 1))
             env.now = env.now + 5
             bw_settle(env, view)
-            eq("OW5 Cargo: the cell", ow_text(view, "steel"), "41 aboard")
+            eq("OW5 Cargo: the cell", ow_text(view, "steel"), "41")
             eq("OW5 Cargo: one count", watch.asks .. "|" .. watch.passes .. "|" .. tostring(bw_get().owned_ask), "1|1|nil")
             -- Handed to the player: the stub makes no item for it, so the one the game would have put in a hand is added here.
             buy_one("Me")
@@ -21903,12 +21961,12 @@ local function buy_tests()
             env.now = env.now + 5
             bw_settle(env, view)
             eq("OW5 Me: one count more, the cell", watch.asks .. "|" .. watch.passes .. "|" .. ow_text(view, "steel"),
-                "2|2|42 aboard")
+                "2|2|42")
             buy_one("Departure")
             env.now = env.now + 5
             bw_settle(env, view)
             eq("OW5 Departure: none, the cell as it was", watch.asks .. "|" .. watch.passes .. "|" .. ow_text(view, "steel")
-                .. "|" .. tostring(bw_get().owned_ask), "2|2|42 aboard|nil")
+                .. "|" .. tostring(bw_get().owned_ask), "2|2|42|nil")
             watch.stop()
             eq("OW5 three purchases", #W.purchases, 3)
             -- Multiplayer: Cargo comes with the next round (no count), Me at once (the count waits for a second read).
@@ -21931,7 +21989,7 @@ local function buy_tests()
             .. "meanwhile are gone from the cell; one count", function()
             local env, W, view = bs_ready(nil, { money = 10000, })
             ow_wide(env, view)
-            eq("OW6 before", ow_text(view, "plastic"), "30 aboard")
+            eq("OW6 before", ow_text(view, "plastic"), "30")
             view.tab_buttons.sell.OnClicked()
             for _ = 1, 5 do qm_frame(env) end
             local gone = 0
@@ -21945,7 +22003,7 @@ local function buy_tests()
             env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
             bw_open(env, view)
             watch.stop()
-            eq("OW6 after", ow_text(view, "plastic"), "27 aboard")
+            eq("OW6 after", ow_text(view, "plastic"), "27")
             eq("OW6 one count", watch.asks .. "|" .. watch.passes, "1|1")
             -- Shown again with nothing changed: one more count, the cell the same.
             view.tab_buttons.sell.OnClicked()
@@ -21954,7 +22012,7 @@ local function buy_tests()
             env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
             bw_open(env, view)
             watch.stop()
-            eq("OW6 again", ow_text(view, "plastic") .. "|" .. watch.asks, "27 aboard|1")
+            eq("OW6 again", ow_text(view, "plastic") .. "|" .. watch.asks, "27|1")
             eq("OW6 nothing logged", #qm_tablet_logs(env), 0)
         end)
 
@@ -22007,7 +22065,7 @@ local function buy_tests()
             bw_settle(env2, view2)
             watch2.stop()
             eq("OW7 asked for once, when none counted", watch2.asks, 1)
-            eq("OW7 the cell", ow_text(view2, "steel"), "41 aboard")
+            eq("OW7 the cell", ow_text(view2, "steel"), "41")
             eq("OW7 nothing logged", #qm_tablet_logs(env) + #qm_tablet_logs(env2), 0)
         end)
 
@@ -22036,7 +22094,7 @@ local function buy_tests()
             qm_refresh(env)
             env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
             bw_open(env, view)
-            eq("OW8 filled", ow_text(view, "steel"), "40 aboard")
+            eq("OW8 filled", ow_text(view, "steel"), "40")
             check("OW8 the failures logged once at most", #qm_tablet_logs(env) <= 1, tostring(#qm_tablet_logs(env)))
         end)
 
@@ -22080,7 +22138,7 @@ local function buy_tests()
                 local label = "OW10 " .. case[1]
                 local env, W, view = bs_ready(nil, { money = 10000, })
                 ow_wide(env, view)
-                eq(label .. ": before", ow_text(view, "steel"), "40 aboard")
+                eq(label .. ": before", ow_text(view, "steel"), "40")
                 case[2](W, true)
                 for _ = 1, 30 do
                     env.now = env.now + 0.1
@@ -22093,7 +22151,7 @@ local function buy_tests()
                     qm_frame(env)
                 end
                 watch.stop()
-                eq(label .. ": the cell again", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40 aboard|30 aboard")
+                eq(label .. ": the cell again", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40|30")
                 eq(label .. ": one count asked for, one pass", watch.asks .. "|" .. watch.passes, "1|1")
                 eq(label .. ": nothing waiting", tostring(bw_get().owned_ask), "nil")
                 eq(label .. ": nothing logged", #qm_tablet_logs(env), 0)
@@ -22104,7 +22162,7 @@ local function buy_tests()
             .. "never the old number, never a false 0), the tab asks once, and the next count fills them", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             ow_wide(env, view)
-            eq("OW11 before", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40 aboard|30 aboard")
+            eq("OW11 before", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40|30")
             local manifest = Quartermaster.tablet.manifest
             local real_step = manifest.step
             bw_row_click(view, "steel", "more")
@@ -22123,7 +22181,7 @@ local function buy_tests()
             qm_refresh(env)
             env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
             bw_open(env, view)
-            eq("OW11 filled again", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41 aboard|30 aboard")
+            eq("OW11 filled again", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41|30")
             check("OW11 the failure logged once at most", #qm_tablet_logs(env) <= 1, tostring(#qm_tablet_logs(env)))
         end)
 
@@ -22140,7 +22198,7 @@ local function buy_tests()
             bw_settle(env, view)
             local note = "1 items aboard could not be counted."
             eq("OW12 a plain type: its text and the note", ow_text(view, "steel") .. "|" .. select(2, ow_cell(view, "steel")),
-                "40 aboard|40 aboard. " .. note)
+                "40|40 aboard. " .. note)
             eq("OW12 a type with a number: what counts of it and the note", ow_text(view, "plastic") .. "|"
                 .. select(2, ow_cell(view, "plastic")), "30/50|30 aboard, 50 desired. " .. note)
             check("OW12 an unreadable item logged once at most", #qm_tablet_logs(env) <= 1, tostring(#qm_tablet_logs(env)))
@@ -22150,9 +22208,9 @@ local function buy_tests()
             qm_refresh(env)
             env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL + 0.1
             bw_open(env, view)
-            eq("OW12 clean: the numbers", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41 aboard|30/50")
+            eq("OW12 clean: the numbers", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41|30/50")
             eq("OW12 clean: no note", select(2, ow_cell(view, "steel")) .. "|" .. select(2, ow_cell(view, "plastic")),
-                "|30 aboard, 50 desired.")
+                "41 aboard|30 aboard, 50 desired.")
         end)
 
         run_test("OW13 a cell that cannot be worked out is empty and logged once, the rest of its row and every other row "
@@ -22164,7 +22222,7 @@ local function buy_tests()
                 W.stock("merchantcity", up, 10, 30)
             end, })
             ow_wide(env, view)
-            eq("OW13 found by lower case", ow_text(view, "STEEL") .. "|" .. ow_text(view, "steel"), "40 aboard|40 aboard")
+            eq("OW13 found by lower case", ow_text(view, "STEEL") .. "|" .. ow_text(view, "steel"), "40|40")
             local before = bw_row_text(view, "steel")
             local manifest = Quartermaster.tablet.manifest
             local real_empty = manifest.empty_count
@@ -22176,7 +22234,7 @@ local function buy_tests()
             prefs.set_amount("plastic", 40) -- what the cells read changed: each is worked out again
             bw_settle(env, view)
             eq("OW13 the cell that failed is empty, the others are not", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic")
-                .. "|" .. ow_text(view, "rubber"), "|30/40|10 aboard")
+                .. "|" .. ow_text(view, "rubber"), "|30/40|10")
             eq("OW13 the rest of its row as it was", bw_row_text(view, "steel"), before)
             prefs.set_amount("rubber", 3)
             bw_settle(env, view)
@@ -22185,40 +22243,36 @@ local function buy_tests()
             prefs.set_amount("rubber", 4)
             bw_settle(env, view)
             eq("OW13 the cell back once it can be worked out", ow_text(view, "steel") .. "|" .. ow_text(view, "rubber"),
-                "40 aboard|10/4")
+                "40|10/4")
         end)
 
-        run_test("OW14 the aboard column's shares hold what the docs say at each screen size, in the game's own font and "
-            .. "the text blocks' own padding (measured offline: Exo2-SemiBold, the list 557, 836 and 1115 pixels wide)", function()
-            local env = new_env({ multiplayer = false, })
-            env.load_mod()
+        run_test("OW14 the columns hold what the docs say at each screen's size (docs/development.md, \"Buy list columns\"): "
+            .. "the shares add up to 0.42, as without the aboard column, and each column is as wide as the widest text it is "
+            .. "promised (measured offline in the game's own font, Exo2-SemiBold)", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
             local shares = Quartermaster.buy_tab.BUY_OWNED_SHARES
             local sum = shares.avail + shares.price + shares.note + shares.total + shares.owned
             check("OW14 the text columns add up to 0.42, as without the aboard column", math.abs(sum - 0.42) < 1e-9, tostring(sum))
-            -- A number (never cut) needs its text's width, for the padding cancels between right-aligned neighbours; a
-            -- text cut to its column (a store's name, the aboard label) needs its width and the text block's 10 pixels of
-            -- padding each side (ui.fit_of); the row's total has the None button, BUY_GAP (6) away, to its left, and its
-            -- right padding of 10 is not given back: its text needs the width less 4. Per screen: the list's width, then
-            -- the widest text each column holds, in pixels, with the font's widest digit there (0 at 1280x720, 4 at
-            -- 1920x1080, 0, 4 or 8 at 2560x1440): three digits left, "000" ("444", then "8888" at 2560x1440); the price
-            -- ("10,000 mk", at the larger sizes "100,000 mk"); the store ("9 stores", the widest count of one digit, then
-            -- "12 stores"); the row's total
-            -- ("88,888 mk", then "444,444 mk", "888,888 mk"); the aboard cell ("0000/0000", the widest desired text, the
-            -- whole cell, at 1280x720, where the label never fits; "444 aboard", then "8888 aboard").
-            local PAD, NONE_GAP = 20, 4
-            for _, size in ipairs({
-                { 557, 18, 46, 37 + PAD, 48 + NONE_GAP, 53, },
-                { 836, 24, 62, 51 + PAD, 70 + NONE_GAP, 67 + PAD, },
-                { 1115, 36, 76, 59 + PAD, 79 + NONE_GAP, 85 + PAD, },
-            }) do
-                local px = size[1]
-                for i, col in ipairs({ "avail", "price", "note", "total", "owned", }) do
-                    check("OW14 " .. col .. " at " .. px, shares[col] * px >= size[i + 1],
-                        string.format("%.1f px for a text %d px wide", shares[col] * px, size[i + 1]))
-                end
+            -- A number, never cut, needs its text's width: the padding cancels between right-aligned neighbours; a text cut
+            -- to its column (a store's name) needs its width and the text block's 10 pixels of padding each side; the row's
+            -- total has the None button, BUY_GAP (6) away, to its left, and its right padding of 10 is not given back, so
+            -- its text needs the width less 4 (OW_SCREENS' needs hold all that). The columns are read off the rows built
+            -- with each screen's real buttons, so the squeeze of 1280x720 (the name column at its least, 8%, the text
+            -- columns giving up the rest in proportion) is in them.
+            for _, screen in ipairs(OW_SCREENS) do
+                ow_on_screen(screen, function()
+                    ow_size(env, view, screen.row)
+                    local head = bw_head(view, "steel")
+                    local total = 0
+                    for _, c in ipairs(head._children) do total = total + c.RectTransform.RelativeSize.X end
+                    for _, col in ipairs({ { "owned", "qm_buy_owned", }, { "avail", "qm_buy_avail", },
+                        { "price", "qm_buy_price", }, { "note", "qm_buy_store", }, { "total", "qm_buy_row_total", }, }) do
+                        local px = head.FindChild(col[2], false).RectTransform.RelativeSize.X / total * screen.row
+                        check("OW14 " .. col[1] .. " at " .. screen.name, px >= screen.needs[col[1]],
+                            string.format("%.1f px for a text %d px wide", px, screen.needs[col[1]]))
+                    end
+                end)
             end
-            check("OW14 at 1280x720 the label never fits (\"0 aboard\" is 42 px wide): the cell shows the number alone",
-                shares.owned * 557 - PAD < 42, string.format("%.1f", shares.owned * 557 - PAD))
         end)
 
         run_test("OW15 the column's count is not asked for while another window lists another place (the ask would list "
@@ -22255,14 +22309,14 @@ local function buy_tests()
             buy.ENTRIES_PER_FRAME = real_entries
             bw_settle(env, view)
             watch.stop()
-            eq("OW15 asked for once when neither", watch.asks .. "|" .. ow_text(view, "steel"), "1|41 aboard")
+            eq("OW15 asked for once when neither", watch.asks .. "|" .. ow_text(view, "steel"), "1|41")
         end)
 
         run_test("OW16 the count the column asked for is replaced by another window's (it ends dropped, not failed): the "
             .. "cells keep their numbers, and the next count fills them", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             ow_wide(env, view)
-            eq("OW16 before", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40 aboard|30 aboard")
+            eq("OW16 before", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "40|30")
             local tablet = Quartermaster.tablet
             bw_row_click(view, "steel", "more")
             bw_settle(env, view)
@@ -22281,17 +22335,17 @@ local function buy_tests()
             eq("OW16 the column's request was replaced", mine.state, "dropped")
             for _ = 1, 40 do qm_frame(env) end
             eq("OW16 the cells keep the numbers they had", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"),
-                "40 aboard|30 aboard")
+                "40|30")
             eq("OW16 the column asked once, the other window once, never again", watch.asks, 2)
             local again = tablet.request_count("buy", view)
             for _ = 1, 120 do qm_frame(env) end
             eq("OW16 the next count is made", again.state, "done")
-            eq("OW16 and fills the cells", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41 aboard|30 aboard")
+            eq("OW16 and fills the cells", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41|30")
             watch.stop()
         end)
 
         run_test("OW17 the number alone has the whole cell, not the cell less the text block's padding: with the game's "
-            .. "10 pixels each side a desired text of 7 characters is whole in a 1280x720 list", function()
+            .. "10 pixels each side a desired text of 7 characters is whole in a cell that holds it", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             local text_block = GUI.TextBlock
             GUI.TextBlock = function(...)
@@ -22299,43 +22353,37 @@ local function buy_tests()
                 tb.Padding = { X = 10, Y = 0, Z = 10, W = 0, }
                 return tb
             end
-            -- Rows built again at 557 pixels (the list of a 1280x720 screen), with the padded blocks.
-            view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 557, Height = 400, }
-            view.search.Text = "x"
-            bw_settle(env, view)
-            view.search.Text = ""
-            bw_settle(env, view)
-            local head = bw_head(view, "steel")
-            local cell = head.FindChild("qm_buy_owned", false)
-            local room = cell.Rect.Width
-            -- The stub's characters are 8 pixels at the scale 0.85: 6.8 pixels each.
-            check("OW17 the cell holds 7 characters, but not once its padding is taken off (" .. room .. " pixels)",
-                room >= 7 * 6.8 and room - 20 < 7 * 6.8, tostring(room))
-            Quartermaster.tablet.item_prefs.set_amount("steel", 9999)
-            bw_settle(env, view)
-            eq("OW17 the whole text", ow_text(view, "steel"), "40/9999")
-            Quartermaster.tablet.item_prefs.set_amount("steel", nil)
-            bw_settle(env, view)
-            eq("OW17 the plain total: the label does not fit, the number does", ow_text(view, "steel"), "40")
-            -- A list so narrow that the cell cannot hold the whole text: it is cut at the cell's whole width, not at the
-            -- width less the padding nor at a wider one (the three cuts tell apart at this width).
-            view.buy.list.Content.Rect = { X = 0, Y = 0, Width = 400, Height = 400, }
-            view.search.Text = "x"
-            bw_settle(env, view)
-            view.search.Text = ""
-            bw_settle(env, view)
-            Quartermaster.tablet.item_prefs.set_amount("steel", 9999)
-            bw_settle(env, view)
-            local narrow = bw_head(view, "steel").FindChild("qm_buy_owned", false)
-            local function cut_to(width)
-                return (Quartermaster.tablet.ui.cut_text({ width = width, font = narrow.Font, scale = narrow.TextScale, },
-                    "40/9999"))
-            end
-            local whole = narrow.Rect.Width
-            check("OW17 the cuts at the cell, less its padding and 20 more tell apart (" .. whole .. " pixels)",
-                cut_to(whole) ~= cut_to(whole - 20) and cut_to(whole) ~= cut_to(whole + 20), cut_to(whole))
-            eq("OW17 cut at the cell's whole width", ow_text(view, "steel"), cut_to(whole))
+            local ok, err = pcall(function()
+                -- Rows built again at 760 pixels, with the padded blocks.
+                ow_size(env, view, 760)
+                local cell = bw_head(view, "steel").FindChild("qm_buy_owned", false)
+                local room = cell.Rect.Width
+                -- The stub's characters are 8 pixels at the scale 0.85: 6.8 pixels each.
+                check("OW17 the cell holds 7 characters, but not once its padding is taken off (" .. room .. " pixels)",
+                    room >= 7 * 6.8 and room - 20 < 7 * 6.8, tostring(room))
+                Quartermaster.tablet.item_prefs.set_amount("steel", 9999)
+                bw_settle(env, view)
+                eq("OW17 the whole text", ow_text(view, "steel"), "40/9999")
+                Quartermaster.tablet.item_prefs.set_amount("steel", nil)
+                bw_settle(env, view)
+                eq("OW17 the plain total is its number", ow_text(view, "steel"), "40")
+                -- A list so narrow that the cell cannot hold the whole text: it is cut at the cell's whole width, not at the
+                -- width less the padding nor at a wider one (the three cuts tell apart at this width).
+                ow_size(env, view, 400)
+                Quartermaster.tablet.item_prefs.set_amount("steel", 9999)
+                bw_settle(env, view)
+                local narrow = bw_head(view, "steel").FindChild("qm_buy_owned", false)
+                local function cut_to(width)
+                    return (Quartermaster.tablet.ui.cut_text({ width = width, font = narrow.Font, scale = narrow.TextScale, },
+                        "40/9999"))
+                end
+                local whole = narrow.Rect.Width
+                check("OW17 the cuts at the cell, less its padding and 20 more tell apart (" .. whole .. " pixels)",
+                    cut_to(whole) ~= cut_to(whole - 20) and cut_to(whole) ~= cut_to(whole + 20), cut_to(whole))
+                eq("OW17 cut at the cell's whole width", ow_text(view, "steel"), cut_to(whole))
+            end)
             GUI.TextBlock = text_block
+            if not ok then error(err, 0) end
         end)
 
         run_test("OW18 a wait for the second read after a multiplayer purchase that puts goods aboard at once is kept, not "
@@ -22382,7 +22430,7 @@ local function buy_tests()
             .. "the cells show that count, not empty", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             ow_wide(env, view)
-            eq("OW19 before", ow_text(view, "steel"), "40 aboard")
+            eq("OW19 before", ow_text(view, "steel"), "40")
             local tablet = Quartermaster.tablet
             local manifest = tablet.manifest
             local real_step = manifest.step
@@ -22420,8 +22468,249 @@ local function buy_tests()
                 qm_frame(env)
                 n = n + 1
             until (ow_text(view, "steel") or "") ~= "" or n > 50
-            eq("OW19 the cells show the good count", ow_text(view, "steel"), "41 aboard")
+            eq("OW19 the cells show the good count", ow_text(view, "steel"), "41")
             watch.stop()
+        end)
+
+        -- The header row (qm_buy_header) over the Buy list, shown with BuyOwnedColumn on: it names the columns, so the
+        -- aboard cell holds a number alone, and the prices and totals hold theirs without " mk".
+        run_test("OW20 the header row names the columns over them (Aboard, Stock, Price mk, Store, Total mk); a title that does "
+            .. "not fit its column is its shorter form (Left, mk) or cut with \"...\", the whole title its tooltip; Aboard, "
+            .. "Store and Total mk spill over the blank blocks beside them, never cut", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local function titles(fields)
+                local out = {}
+                for _, field in ipairs(fields or { "owned", "avail", "price", "store", "total", }) do
+                    local text, tip = ow_title(view, field)
+                    out[#out + 1] = tostring(text) .. (tip ~= nil and tip ~= "" and "(" .. tip .. ")" or "")
+                end
+                return table.concat(out, "|")
+            end
+            -- The stub's characters, 6.8 pixels each: room for all of them at 833, the short forms at 600, no room at 406.
+            ow_size(env, view, 833)
+            eq("OW20 room for all", titles(), "Aboard|Stock|Price mk|Store|Total mk")
+            check("OW20 the header shown, in the layout", view.buy.holder.Visible == true
+                and view.buy.holder.IgnoreLayoutGroups == false)
+            ow_size(env, view, 600)
+            eq("OW20 less room: the shorter forms, the whole title the tooltip", titles(),
+                "Aboard|Left(Stock)|mk(Price mk)|Store|Total mk")
+            ow_size(env, view, 406)
+            local avail, tip = ow_title(view, "avail")
+            check("OW20 no room even for that: cut, ending with ...", avail:sub(-3) == "...", avail)
+            eq("OW20 and the whole title its tooltip", tip, "Stock")
+            eq("OW20 the others never cut", titles({ "owned", "store", "total", }), "Aboard|Store|Total mk")
+            -- The real widths of each screen (OW_SCREENS' words, Exo2-SemiBold): 1280x720 has no room for Stock or Left
+            -- and keeps mk; the larger ones hold Stock and Price mk whole. (3440x1440's Price mk, 67 pixels in a column
+            -- of 73 less the gap of 6, is on the edge: the offline measure cannot say which side it falls, so it is left out.)
+            local want = {
+                ["1280x720"] = "Aboard|...(Stock)|mk(Price mk)|Store|Total mk",
+                ["1920x1080"] = "Aboard|Stock|Price mk|Store|Total mk",
+                ["2560x1440"] = "Aboard|Stock|Price mk|Store|Total mk",
+                ["3440x1440"] = "Aboard|Stock|Store|Total mk",
+            }
+            for _, screen in ipairs(OW_SCREENS) do
+                ow_on_screen(screen, function()
+                    ow_size(env, view, screen.row)
+                    local fields = screen.name == "3440x1440" and { "owned", "avail", "store", "total", } or nil
+                    eq("OW20 at " .. screen.name, titles(fields), want[screen.name])
+                end)
+            end
+        end)
+
+        run_test("OW21 the header row's blocks are a data row's, column for column: the same shares, so a title sits over its "
+            .. "column; as wide as the list's rows and starting where they do (the list's padding in), above the list "
+            .. "in the panel", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local panel, holder = view.buy.panel, view.buy.holder
+            local order = {}
+            for _, c in ipairs(panel._children) do order[#order + 1] = tostring(c.UserData) end
+            eq("OW21 the panel's children: the header first, then the list and the footer", table.concat(order, ","),
+                "qm_buy_header,qm_buy_list,qm_buy_footer")
+            local function at(row, ud)
+                for i, c in ipairs(row._children) do
+                    if c.UserData == ud then return i end
+                end
+            end
+            for _, screen in ipairs(OW_SCREENS) do
+                ow_on_screen(screen, function()
+                    ow_size(env, view, screen.row)
+                    local head, header = bw_head(view, "steel"), view.buy.header
+                    local where = " at " .. screen.name
+                    eq("OW21" .. where .. ": as many blocks as a row", #header._children, #head._children)
+                    local worst = 0
+                    for i, c in ipairs(head._children) do
+                        worst = math.max(worst, math.abs(c.RectTransform.RelativeSize.X
+                            - header._children[i].RectTransform.RelativeSize.X))
+                    end
+                    check("OW21" .. where .. ": each as wide as its row's (the largest difference " .. worst .. ")", worst < 1e-9)
+                    for _, pair in ipairs({ { "owned", "qm_buy_owned", }, { "avail", "qm_buy_avail", }, { "price", "qm_buy_price", },
+                        { "store", "qm_buy_store", }, { "total", "qm_buy_row_total", }, }) do
+                        eq("OW21" .. where .. ": the " .. pair[1] .. " title in its column", at(header, "qm_buy_header_" .. pair[1]),
+                            at(head, pair[2]))
+                    end
+                    local spacer = holder.FindChild("qm_buy_header_inset", false)
+                    check("OW21" .. where .. ": a spacer of the list's padding (5 pixels) before the row", spacer ~= nil
+                        and math.abs(spacer.RectTransform.RelativeSize.X * holder.Rect.Width - 5) < 1e-6)
+                    check("OW21" .. where .. ": the row as wide as the list's rows (" .. screen.row .. " pixels)",
+                        math.abs(header.RectTransform.RelativeSize.X * holder.Rect.Width - screen.row) < 1e-6)
+                end)
+            end
+            -- A list with no padding: no spacer.
+            panel.Rect = { X = 5, Y = 0, Width = 800, Height = 400, }
+            view.buy.list.Content.Rect = { X = 5, Y = 0, Width = 700, Height = 400, }
+            holder.Rect = { X = 5, Y = 0, Width = 800, Height = 22, }
+            holder.RectTransform.NonScaledSize = { X = 800, Y = 22, }
+            view.search.Text = "x"
+            bw_settle(env, view)
+            eq("OW21 none: no spacer", holder.FindChild("qm_buy_header_inset", false), nil)
+        end)
+
+        run_test("OW22 the panel's heights: the header takes its share from the list's, so the footer and the stretch stay as "
+            .. "before; with the column off it is out of the layout and the list the one PR 12 made; on again, the same as "
+            .. "the first time, whatever the layout group wrote over the shares meanwhile", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local panel, holder, list, footer = view.buy.panel, view.buy.holder, view.buy.list, view.buy.footer
+            local recalcs = 0
+            -- GUILayoutGroup.Recalculate for a vertical group that stretches (GUILayoutGroup.cs:124-244): the children in the
+            -- layout fill the panel and the stretched share is written over each one's RelativeSize, for good.
+            panel.Recalculate = function()
+                recalcs = recalcs + 1
+                local sum, n = 0, 0
+                for _, c in ipairs(panel._children) do
+                    if c.IgnoreLayoutGroups ~= true then
+                        sum = sum + c.RectTransform.RelativeSize.Y
+                        n = n + 1
+                    end
+                end
+                local factor = 1 / (sum + (n - 1) * (panel.RelativeSpacing or 0))
+                for _, c in ipairs(panel._children) do
+                    if c.IgnoreLayoutGroups ~= true then
+                        local rs = c.RectTransform.RelativeSize
+                        c.RectTransform.RelativeSize = { X = rs.X, Y = rs.Y * factor, }
+                    end
+                end
+            end
+            local function look()
+                local function y(c) return string.format("%.5f", c.RectTransform.RelativeSize.Y) end
+                return table.concat({ y(holder), y(list), y(footer), tostring(holder.Visible), tostring(holder.IgnoreLayoutGroups), }, "|")
+            end
+            local function switch(on)
+                env.settings.BuyOwnedColumn.Value = on
+                env.now = env.now + 5
+                bw_settle(env, view)
+            end
+            -- Header .055 + list .835 + footer .08 + two gaps of .01 = .99, as list .9 + footer .08 + one gap = .99 without it.
+            switch(false)
+            local off = look()
+            eq("OW22 off: the header out of the layout, the list and the footer as PR 12's (.9 and .08 of .99)", off,
+                "0.05500|0.90909|0.08081|false|true")
+            switch(true)
+            local on = look()
+            eq("OW22 on: the header in, its share .055 of .99, the list's .835, the footer's the same", on,
+                "0.05556|0.84343|0.08081|true|false")
+            switch(false)
+            eq("OW22 off again: the same as the first time", look(), off)
+            switch(true)
+            eq("OW22 on again: the same as the first time", look(), on)
+            check("OW22 the layout asked to recalculate at each change", recalcs >= 4, tostring(recalcs))
+            -- The shares the code wrote, as the constants say (before any stretch).
+            local tab = Quartermaster.buy_tab
+            check("OW22 the shares add up as before: header + list + footer, and list + footer", math.abs(tab.BUY_HEAD_SHARE
+                + tab.BUY_LIST_HEAD_SHARE + tab.BUY_FOOTER_SHARE + 2 * panel.RelativeSpacing - (tab.BUY_LIST_SHARE
+                + tab.BUY_FOOTER_SHARE + panel.RelativeSpacing)) < 1e-9)
+        end)
+
+        run_test("OW23 BuyOwnedColumn off: the Buy list as PR 12 made it (no header, no aboard column, prices and totals with "
+            .. "\"mk\"); on: the same cells hold their number alone", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            local function split(text)
+                local out = {}
+                for part in (text .. "|"):gmatch("([^|]*)|") do out[#out + 1] = part end
+                return out
+            end
+            local row_on = split(bw_row_text(view, "captainscap1"))
+            local line_on = split(bw_line_text(view, "captainscap1", "merchantcity"))
+            check("OW23 on: a header", view.buy.header ~= nil and #view.buy.holder._children > 0
+                and ow_title(view, "owned") == "Aboard")
+            env.settings.BuyOwnedColumn.Value = false
+            env.now = env.now + 5
+            bw_settle(env, view)
+            local row_off = split(bw_row_text(view, "captainscap1"))
+            local line_off = split(bw_line_text(view, "captainscap1", "merchantcity"))
+            eq("OW23 off: no header row", view.buy.header, nil)
+            eq("OW23 off: nothing in the holder", #view.buy.holder._children, 0)
+            eq("OW23 off: out of the layout, hidden", tostring(view.buy.holder.Visible) .. "/"
+                .. tostring(view.buy.holder.IgnoreLayoutGroups), "false/true")
+            eq("OW23 off: no aboard cell", bw_head(view, "captainscap1").FindChild("qm_buy_owned", false), nil)
+            for _, pair in ipairs({ { "row", row_on, row_off, }, { "line", line_on, line_off, }, }) do
+                local on, off = pair[2], pair[3]
+                -- Fields: name, left, price, store, quantity, total.
+                for n = 1, 6 do
+                    if n == 3 or n == 6 then
+                        eq("OW23 " .. pair[1] .. " field " .. n .. " on: the number alone", on[n]:find("mk", 1, true), nil)
+                        eq("OW23 " .. pair[1] .. " field " .. n .. " off: with its unit", off[n], on[n] .. " mk")
+                    else
+                        eq("OW23 " .. pair[1] .. " field " .. n .. " the same", off[n], on[n])
+                    end
+                end
+            end
+            env.settings.BuyOwnedColumn.Value = true
+            env.now = env.now + 5
+            bw_settle(env, view)
+            eq("OW23 on again: the number alone", bw_row_text(view, "captainscap1"), table.concat(row_on, "|"))
+            eq("OW23 on again: a header", (ow_title(view, "owned")), "Aboard")
+        end)
+
+        run_test("OW24 a header that cannot be built is logged once and leaves the list as it is; it is built again at the next "
+            .. "width", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_size(env, view, 700)
+            eq("OW24 before", (ow_title(view, "avail")), "Stock")
+            local holder = view.buy.holder
+            local before = ow_text(view, "steel") .. "|" .. bw_row_text(view, "captainscap1")
+            local real_clear = holder.ClearChildren
+            holder.ClearChildren = function() error("simulated header failure") end
+            ow_size(env, view, 720)
+            for _ = 1, 30 do qm_frame(env) end
+            eq("OW24 logged once", qm_count_logs(env, "Buy.header"), 1)
+            eq("OW24 the list there, its cells as they were", ow_text(view, "steel") .. "|" .. bw_row_text(view, "captainscap1"),
+                before)
+            holder.ClearChildren = real_clear
+            ow_size(env, view, 740)
+            eq("OW24 built again at the next width", (ow_title(view, "avail")), "Stock")
+            eq("OW24 nothing more logged", qm_count_logs(env, "Buy.header"), 1)
+        end)
+
+        run_test("OW25 a price or a total with no unit is the game's amount without it, as it writes it (\"1,500\"); the plain "
+            .. "number when the game cannot", function()
+            local env = new_env({ multiplayer = false, })
+            env.load_mod()
+            local ui = Quartermaster.tablet.ui
+            local real = TextManager.FormatCurrency
+            local ok, err = pcall(function()
+                TextManager.FormatCurrency = function(amount, include_symbol)
+                    if include_symbol == false then return RawLString("1,500") end
+                    return real(amount, include_symbol)
+                end
+                eq("OW25 as the game writes it", ui.format_amount(1500), "1,500")
+                TextManager.FormatCurrency = function() error("simulated format failure") end
+                eq("OW25 the plain number when it cannot", ui.format_amount(1500), "1500")
+                eq("OW25 with the unit, the unit's own fallback", ui.format_money(1500), "1500 mk")
+            end)
+            TextManager.FormatCurrency = real
+            if not ok then error(err, 0) end
+        end)
+
+        run_test("OW26 the titles are the game's own texts, read again when a window opens: a text changed meanwhile shows "
+            .. "in a header built again", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_size(env, view, 833)
+            eq("OW26 before", (ow_title(view, "owned")), "Aboard")
+            env.localized_table["quartermaster.buyheadowned"] = "Abordo"
+            env.localized_table["quartermaster.buyheadstore"] = "Tienda"
+            Quartermaster.buy_tab.on_open()
+            bw_settle(env, view)
+            eq("OW26 after the window opens again", (ow_title(view, "owned")) .. "|" .. (ow_title(view, "store")), "Abordo|Tienda")
         end)
     end
     -- The review panel's fixes (a function of its own: the main chunk holds at most 200 locals).
