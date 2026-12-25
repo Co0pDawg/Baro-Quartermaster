@@ -55,15 +55,19 @@
 -- Every call is guarded: a tab that throws is logged once ("tablet error (logged once) in <name>.<call>"), turned off
 -- for the load (greyed with unavailable(), its yes/no box closed), the windows on it go back to the Manifest, and every
 -- other tab keeps working; a box or button left on screen must then do nothing (window.is_tab_broken(id)). The window
--- gives tabs: try(context, fn), log_error_once(context, err), get_texts() (partial), quality_names(), counted(),
--- update_category_buttons(view), is_tab_broken(id), request_count(id, view) (a fresh Manifest count for the tab
--- shown in view: a pass in flight is dropped and a new one starts at once, run while view shows the tab within the usual
--- per-frame limits, the tab not reading meanwhile; returns a request whose state is "counting", then "done" (seq: its
--- count_seq; skipped: how many items the count could not read and left out; the count is counted()'s) or "failed", or
--- "dropped" when view is closed or leaves the tab, the round ends or another request replaces it), find_switches(names,
--- defaults) (the bool settings by name, looked up once at install, a missing one said once: { [name] = setting };
--- defaults[name] == false means off when missing) and
--- read_switch(found, defaults, name) (a switch read live, its default when missing or unreadable), ui (ui.lua: rows,
+-- gives tabs: try(context, fn), log_error_once(context, err), get_texts() (partial), quality_names(), counted() (rows,
+-- rows by identifier, count_seq, items left out), update_category_buttons(view), is_tab_broken(id), request_count(id,
+-- view) (a fresh Manifest count for the tab shown in view: a pass in flight is dropped and a new one starts at once,
+-- run while view shows the tab within the usual per-frame limits, the tab not reading meanwhile; returns a request
+-- whose state is "counting", then "done" (seq: its count_seq; skipped: how many items the count could not read and left
+-- out; the count is counted()'s) or "failed", or "dropped" when view is closed or leaves the tab, the round ends or
+-- another request replaces it), count_busy() (whether a request is still "counting", in any window: a tab that asks
+-- for a count of its own accord, not for a click, checks it first, since a new request replaces the one waiting),
+-- text_colors(block) and apply_short_color(block, colors, short) (a text block's colours kept, and given back or the
+-- Manifest's orange for a type short of its desired amount),
+-- find_switches(names, defaults) (the bool settings by name, looked up once at install, a missing one said once:
+-- { [name] = setting }; defaults[name] == false means off when missing) and read_switch(found, defaults, name) (a switch
+-- read live, its default when missing or unreadable), ui (ui.lua: rows,
 -- text blocks, cut text, pickers, the footer, the yes/no box; its placeholder, note, apply_layout and append_layout keep
 -- their state on an owner table with the fields list (the panel's GUIListBox), placeholders ({}), note and layout),
 -- manifest, clock, ROWS_PER_FRAME, WALK_PER_FRAME, CATEGORY_COLUMN_WIDTH and ROW_ICON_SIZE; read them through this
@@ -1642,8 +1646,25 @@ function amounts.poll(view)
     end
 end
 
-function amounts.apply_total_color(entry, short)
-    local block = entry.total_block
+-- The text colours a block has when built (every state's), kept to give back when it stops being short; nil when they
+-- cannot be read.
+function amounts.text_colors(block)
+    local ok, def = pcall(function()
+        return {
+            text = block.TextColor,
+            hover = block.HoverTextColor,
+            pressed = block.PressedTextColor,
+            selected = block.SelectedTextColor,
+            hover_selected = block.HoverSelectedTextColor,
+            disabled = block.DisabledTextColor,
+        }
+    end)
+    return ok and def or nil
+end
+
+-- Orange while short, else the colours text_colors kept (def; nil leaves the block as it is). Shared with the Buy tab's
+-- aboard column, which shows a short type as the Manifest's total column does.
+function amounts.apply_color(block, def, short)
     if short then
         pcall(function()
             -- GUIStyle.Orange (GUIStyle.cs:272); OverrideTextColor + pressed/hover-selected so button hover keeps it
@@ -1653,19 +1674,20 @@ function amounts.apply_total_color(entry, short)
             block.PressedTextColor = c
             block.HoverSelectedTextColor = c
         end)
-    else
-        local def = entry.total_default_colors
-        if def ~= nil then
-            pcall(function()
-                block.TextColor = def.text
-                block.HoverTextColor = def.hover
-                block.PressedTextColor = def.pressed
-                block.SelectedTextColor = def.selected
-                block.HoverSelectedTextColor = def.hover_selected
-                block.DisabledTextColor = def.disabled
-            end)
-        end
+    elseif def ~= nil then
+        pcall(function()
+            block.TextColor = def.text
+            block.HoverTextColor = def.hover
+            block.PressedTextColor = def.pressed
+            block.SelectedTextColor = def.selected
+            block.HoverSelectedTextColor = def.hover_selected
+            block.DisabledTextColor = def.disabled
+        end)
     end
+end
+
+function amounts.apply_total_color(entry, short)
+    amounts.apply_color(entry.total_block, entry.total_default_colors, short)
 end
 
 -- Numbers are what the player wants aboard: with another place listed (the outpost) its rows show plain totals, no
@@ -1677,11 +1699,9 @@ end
 -- Brings a row's total column to plain total or usable/desired (orange while short, tooltip when empty copies exist).
 function amounts.show_total(view, entry, pid, texts)
     local desired = amounts.shown(view.amounts_on) and amounts.get(pid) or nil
-    local total = entry.row_total or 0
     local empty = entry.row_empty or 0
-    local usable = math.max(0, total - empty)
-    local value = desired ~= nil and (tostring(usable) .. "/" .. tostring(desired)) or tostring(total)
-    local short = desired ~= nil and usable < desired
+    -- The rule the Buy tab's aboard column shares (item_prefs.have_text).
+    local value, short = item_prefs.have_text(entry.row_total, empty, desired)
     local tip = (desired ~= nil and empty > 0) and ui.fill(texts.desired_empty, empty) or nil
     set_text(entry, "total_text", entry.total_block, value)
     if entry.total_short ~= short then
@@ -1801,16 +1821,7 @@ local function add_row(view, row, names, width, texts)
     total_block.CanBeFocused = false
     total_block.UserData = "qm_total"
     pcall(function() total_block.AutoScaleHorizontal = true end)
-    pcall(function()
-        entry.total_default_colors = {
-            text = total_block.TextColor,
-            hover = total_block.HoverTextColor,
-            pressed = total_block.PressedTextColor,
-            selected = total_block.SelectedTextColor,
-            hover_selected = total_block.HoverSelectedTextColor,
-            disabled = total_block.DisabledTextColor,
-        }
-    end)
+    entry.total_default_colors = amounts.text_colors(total_block)
     entry.total_block = total_block
     entry.row_total = row.total
     entry.row_empty = manifest.empty_count(row)
@@ -3074,10 +3085,11 @@ function M.is_amounts_enabled()
 end
 
 -- The last complete Manifest count of the submarine: its rows (nil before the first, and while another place is listed
--- or counted), { [pid] = row } and its sequence number (bumped at each complete pass of the submarine).
+-- or counted), { [pid] = row }, its sequence number (bumped at each complete pass of the submarine) and how many items
+-- it could not read and left out (rows_skipped: totals are short by them).
 function M.counted()
     if place_id ~= M.PLACE_SUB then return nil, nil, count_seq end
-    return rows, rows_by_pid, count_seq
+    return rows, rows_by_pid, count_seq, rows_skipped
 end
 
 -- A fresh count for the tab id shown in view (the contract at the top of this file): a request made before and still
@@ -3091,6 +3103,17 @@ function M.request_count(id, view)
     last_scan = nil
     return count_request
 end
+
+-- Whether a count request is still counting (any tab's, in any window). A tab that asks for a count of its own accord
+-- (the Buy tab's aboard column) checks this first: request_count replaces the request waiting, which would end a click
+-- (Suggest's) quietly that waits for its count.
+function M.count_busy()
+    return count_request ~= nil and count_request.state == "counting"
+end
+
+-- The colours text_colors read and apply_short_color writes (the Manifest's total column in orange while short).
+M.text_colors = amounts.text_colors
+M.apply_short_color = amounts.apply_color
 
 -- Registers the per-frame check. Re-running it (cl_reloadlua) replaces the hook under the same name, removes the
 -- previous load's window patch (so its hotkey window is no longer shown), and the first tick of the new load
