@@ -1,9 +1,9 @@
 -- Quartermaster item preferences: what the player saves per item type on the Manifest, kept per game install in
 -- Quartermaster's hidden mod settings (Config/Settings.xml, saved by LuaCs's ConfigService to
 -- Data/Mods/Quartermaster/SettingsData.xml, outside the mod's folder). Holds pinned item types (ManifestPinned: shown at
--- the top of the Manifest, with a 0 row when none are left) and desired amounts per item type (DesiredAmounts: 0 to
--- 9999, kept as a 0 row when above 0 and followed by Suggest on Sell, Buy and the Outpost add-on). Loaded by
--- tablet.lua via dofile. Client-side only.
+-- the top of the Manifest, with a 0 row when none are left, and first on the Buy list, buy_tab.lua's buy_order) and
+-- desired amounts per item type (DesiredAmounts: 0 to 9999, kept as a 0 row when above 0 and followed by Suggest on
+-- Sell, Buy and the Outpost add-on). Loaded by tablet.lua via dofile. Client-side only.
 -- luacheck: read globals Quartermaster ConfigService SettingBase ItemPrefab
 
 local SBQ = Quartermaster

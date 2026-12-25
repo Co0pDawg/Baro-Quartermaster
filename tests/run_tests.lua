@@ -23013,6 +23013,691 @@ local function buy_tests()
             bw_settle(env, view)
             eq("OW26 after the window opens again", (ow_title(view, "owned")) .. "|" .. (ow_title(view, "store")), "Abordo|Tienda")
         end)
+
+        -- Pinned items first on the Buy list (the BP tests): ManifestPins puts pinned types first in buy_render without
+        -- mutating buy_result.groups or adding any control on Buy rows. Its own function to stay clear of Lua's local limit.
+        local function buy_pins_tests()
+            -- World edit adding 5 more sold types (8 total with bw_world's cap, mask and gene), varied categories and
+            -- multi/single stores, including a mixed-case identifier ("MixedCase"), plus copies aboard for Manifest clicks.
+            local function bp_edit(env, W)
+                local items = {
+                    { pid = "antibleeding1", name = "Bandage", cat = QM_CAT.Medical, aboard = 2,
+                        stock = { { "merchantcity", 5, 12, }, { "merchantoutpost", 4, 15, }, }, },
+                    { pid = "divingknife", name = "Diving Knife", cat = QM_CAT.Weapon, aboard = 1,
+                        stock = { { "merchantcity", 3, 45, }, { "merchantoutpost", 2, 50, }, }, },
+                    { pid = "MixedCase", name = "Mixed Case Gear", cat = QM_CAT.Equipment, aboard = 1,
+                        stock = { { "merchantcity", 4, 80, }, { "merchantresearch", 2, 90, }, }, },
+                    { pid = "oxygentank", name = "Oxygen Tank", cat = QM_CAT.Diving, aboard = 1,
+                        stock = { { "merchantcity", 6, 30, }, }, },
+                    { pid = "weldingtool", name = "Welding Tool", cat = QM_CAT.Equipment, aboard = 1,
+                        stock = { { "merchantcity", 2, 110, }, { "merchantoutpost", 3, 120, }, }, },
+                }
+                W.bp = {}
+                for _, it in ipairs(items) do
+                    local p = W.prefab(it.pid, it.name, it.cat)
+                    W.bp[it.pid] = p
+                    for _ = 1, it.aboard do W.sellable(p, 0) end
+                    for _, st in ipairs(it.stock) do W.stock(st[1], p, st[2], st[3]) end
+                end
+                local _ = env
+            end
+
+            -- Just the item-type head pids from bw_list(view), in order.
+            local function bp_heads(view)
+                local out = {}
+                for entry in bw_list(view):gmatch("[^,]+") do
+                    local pid = entry:match("^h:(.*)$")
+                    if pid ~= nil then out[#out + 1] = pid end
+                end
+                return table.concat(out, ",")
+            end
+
+            -- Clicks a Manifest row's pin star (mirrors pn_click inside pin_tests).
+            local function bp_manifest_star(env, view, pid)
+                local row = qm_find(view.list.Content, "qm_row:" .. pid)
+                local btn = row ~= nil and row.FindChild("qm_pin", true) or nil
+                check("BP star button exists for " .. pid, btn ~= nil)
+                GUI.MouseOn = btn
+                row.OnClicked()
+                local res = btn.OnClicked()
+                GUI.MouseOn = nil
+                qm_frame(env)
+                return res
+            end
+
+            local function bp_pin_logs(env)
+                local n = 0
+                for _, line in ipairs(env.logs) do
+                    if line:find("Buy.pins", 1, true) then n = n + 1 end
+                end
+                return n
+            end
+
+            -- How many times the Buy walk looked at a group while fn ran (it asks matches_key once per group it visits).
+            local function bp_walk_calls(fn)
+                local manifest = Quartermaster.tablet.manifest
+                local real_matches = manifest.matches_key
+                local calls = 0
+                local ok, err = pcall(function()
+                    manifest.matches_key = function(...)
+                        calls = calls + 1
+                        return real_matches(...)
+                    end
+                    fn()
+                end)
+                manifest.matches_key = real_matches
+                if not ok then error(err, 0) end
+                return calls
+            end
+
+            -- How many times the pin map was read while fn ran (a rebuild of the Buy order reads it; a cache hit does not).
+            local function bp_pinned_set_calls(fn)
+                local prefs = Quartermaster.tablet.item_prefs
+                local real = prefs.pinned_set
+                local calls = 0
+                local ok, err = pcall(function()
+                    prefs.pinned_set = function()
+                        calls = calls + 1
+                        return real()
+                    end
+                    fn()
+                end)
+                prefs.pinned_set = real
+                if not ok then error(err, 0) end
+                return calls
+            end
+
+            local BP_BASE_HEADS = "antibleeding1,captainscap1,clownmask,divingknife,MixedCase,oxygentank,"
+                .. "geneticmaterial_unresearched,weldingtool"
+
+            run_test("BP1 pinned first: early and late pinned types lead with their store lines in name order, then the rest "
+                .. "in name order, each once; unpinning both restores the read order; no pin control on Buy rows", function()
+                local env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local baseline = bw_list(view)
+                eq("BP1 baseline heads", bp_heads(view), BP_BASE_HEADS)
+                -- No star or pin control on any Buy row.
+                for pid in BP_BASE_HEADS:gmatch("[^,]+") do
+                    eq("BP1 no pin control on " .. pid, bw_head(view, pid).FindChild("qm_pin", true), nil)
+                end
+                local prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("weldingtool")
+                prefs.toggle_pin("antibleeding1")
+                bw_settle(env, view)
+                eq("BP1 heads with two pinned", bp_heads(view),
+                    "antibleeding1,weldingtool,captainscap1,clownmask,divingknife,MixedCase,oxygentank,"
+                    .. "geneticmaterial_unresearched")
+                -- Each pinned head is immediately followed by its own store lines, and every entry appears once.
+                local list = bw_list(view)
+                local want_prefix = "h:antibleeding1,antibleeding1/merchantcity,antibleeding1/merchantoutpost,"
+                    .. "h:weldingtool,weldingtool/merchantcity,weldingtool/merchantoutpost,"
+                eq("BP1 pinned heads carry their store lines", list:sub(1, #want_prefix), want_prefix)
+                local seen, total = {}, 0
+                for entry in list:gmatch("[^,]+") do
+                    local pid = entry:match("^h:(.*)$")
+                    if pid ~= nil then
+                        eq("BP1 unique " .. pid, seen[pid], nil)
+                        seen[pid] = true
+                        total = total + 1
+                    end
+                end
+                eq("BP1 all 8 types present once", total, 8)
+                -- Unpinning both restores the read's exact order.
+                prefs.toggle_pin("weldingtool")
+                prefs.toggle_pin("antibleeding1")
+                bw_settle(env, view)
+                eq("BP1 unpinned restores baseline", bw_list(view), baseline)
+            end)
+
+            run_test("BP2 order by name, not pin order or hash order; same display name keeps pid order; mixed-case pid "
+                .. "matched by lower-case pin", function()
+                local function run_with_order(pin_seq)
+                    local env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                    local prefs = Quartermaster.tablet.item_prefs
+                    for _, pid in ipairs(pin_seq) do prefs.toggle_pin(pid) end
+                    bw_settle(env, view)
+                    return bw_list(view), bp_heads(view)
+                end
+                local list_a, heads_a = run_with_order({ "weldingtool", "MixedCase", "antibleeding1", })
+                local list_b, heads_b = run_with_order({ "antibleeding1", "weldingtool", "MixedCase", })
+                eq("BP2 different pin orders produce identical list", list_a, list_b)
+                eq("BP2 pinned part in name order with MixedCase matched", heads_a,
+                    "antibleeding1,MixedCase,weldingtool,captainscap1,clownmask,divingknife,oxygentank,"
+                    .. "geneticmaterial_unresearched")
+                eq("BP2 second order heads match", heads_b, heads_a)
+
+                -- Same display name, different pids: pid order kept, and pinning only the second moves it first.
+                local env, _, view = bw_ready(nil, { money = 10000, }, function(e, W)
+                    bp_edit(e, W)
+                    local p_b = W.prefab("same_b", "Equal Name", QM_CAT.Misc)
+                    local p_a = W.prefab("same_a", "Equal Name", QM_CAT.Misc)
+                    W.stock("merchantcity", p_b, 2, 20)
+                    W.stock("merchantcity", p_a, 2, 20)
+                end)
+                eq("BP2 unpinned same-name pid order", bp_heads(view),
+                    "antibleeding1,captainscap1,clownmask,divingknife,same_a,same_b,MixedCase,oxygentank,"
+                    .. "geneticmaterial_unresearched,weldingtool")
+                local prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("same_b")
+                prefs.toggle_pin("same_a")
+                bw_settle(env, view)
+                eq("BP2 both pinned keep pid order", bp_heads(view),
+                    "same_a,same_b,antibleeding1,captainscap1,clownmask,divingknife,MixedCase,oxygentank,"
+                    .. "geneticmaterial_unresearched,weldingtool")
+                prefs.toggle_pin("same_a")
+                bw_settle(env, view)
+                eq("BP2 only second pinned puts it first", bp_heads(view),
+                    "same_b,antibleeding1,captainscap1,clownmask,divingknife,same_a,MixedCase,oxygentank,"
+                    .. "geneticmaterial_unresearched,weldingtool")
+            end)
+
+            run_test("BP3 pin set on the Manifest re-orders the Buy list with no new store read and nothing purchased; "
+                .. "unpinning on the Manifest restores order", function()
+                local env, W, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local baseline = bw_list(view)
+                local reads_before = bw_get().reads
+                local t0 = env.now
+                -- Switch to Manifest, refresh once (+1.0 s < READ_INTERVAL 2.0 s), click weldingtool's star.
+                view.tab_buttons.manifest.OnClicked()
+                qm_refresh(env)
+                eq("BP3 star pin handled", bp_manifest_star(env, view, "weldingtool"), true)
+                eq("BP3 weldingtool is pinned", Quartermaster.tablet.item_prefs.is_pinned("weldingtool"), true)
+                -- Return to Buy using qm_frame only (no more env.now advance).
+                view.tab_buttons.buy.OnClicked()
+                bw_settle(env, view)
+                check("BP3 total elapsed under READ_INTERVAL", env.now - t0 < Quartermaster.buy_tab.buy.READ_INTERVAL,
+                    tostring(env.now - t0))
+                eq("BP3 weldingtool moved first", bp_heads(view):match("^[^,]+"), "weldingtool")
+                eq("BP3 no new store read", bw_get().reads, reads_before)
+                eq("BP3 nothing purchased", #W.purchases, 0)
+                -- Unpin from Manifest (no qm_refresh needed; Manifest already has rows) and return to Buy.
+                view.tab_buttons.manifest.OnClicked()
+                qm_frame(env)
+                eq("BP3 star unpin handled", bp_manifest_star(env, view, "weldingtool"), true)
+                eq("BP3 weldingtool is unpinned", Quartermaster.tablet.item_prefs.is_pinned("weldingtool"), false)
+                view.tab_buttons.buy.OnClicked()
+                bw_settle(env, view)
+                check("BP3 still under READ_INTERVAL", env.now - t0 < Quartermaster.buy_tab.buy.READ_INTERVAL,
+                    tostring(env.now - t0))
+                eq("BP3 back to baseline", bw_list(view), baseline)
+                eq("BP3 still no new store read", bw_get().reads, reads_before)
+                eq("BP3 still nothing purchased", #W.purchases, 0)
+            end)
+
+            run_test("BP4 ManifestPins off gives PR 13 order exactly, Buy does not call pinned_set while off, live toggle "
+                .. "on and off keeps saved pins", function()
+                local env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local baseline = bw_list(view)
+                local prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("weldingtool")
+                prefs.toggle_pin("MixedCase")
+                prefs.toggle_pin("clownmask")
+                bw_settle(env, view)
+                eq("BP4 pinned order active", bp_heads(view),
+                    "clownmask,MixedCase,weldingtool,antibleeding1,captainscap1,divingknife,oxygentank,"
+                    .. "geneticmaterial_unresearched")
+                env.settings.ManifestPins.Value = false
+                bw_settle(env, view)
+                eq("BP4 switch off matches baseline exactly", bw_list(view), baseline)
+                -- Spy on pinned_set while on the Buy tab with ManifestPins off (20 frames + a version bump).
+                local real_pinned_set = prefs.pinned_set
+                local calls = 0
+                local ok, err = pcall(function()
+                    prefs.pinned_set = function()
+                        calls = calls + 1
+                        return real_pinned_set()
+                    end
+                    for _ = 1, 20 do qm_frame(env) end
+                    prefs.set_amount("weldingtool", 5)
+                    bw_settle(env, view)
+                end)
+                prefs.pinned_set = real_pinned_set
+                if not ok then error(err, 0) end
+                eq("BP4 pinned_set not called while ManifestPins is off", calls, 0)
+                -- Turned on live: pinned types move first on the next frames.
+                env.settings.ManifestPins.Value = true
+                bw_settle(env, view)
+                eq("BP4 switch back on restores pinned first", bp_heads(view),
+                    "clownmask,MixedCase,weldingtool,antibleeding1,captainscap1,divingknife,oxygentank,"
+                    .. "geneticmaterial_unresearched")
+                -- Off again: baseline returns, saved pins are kept.
+                env.settings.ManifestPins.Value = false
+                bw_settle(env, view)
+                eq("BP4 off again returns baseline", bw_list(view), baseline)
+                eq("BP4 saved pins kept", table.concat(prefs.pinned(), ","), "clownmask,mixedcase,weldingtool")
+            end)
+
+            run_test("BP5 search, category, Suggest narrowed view and Show all with pins; cart and footer unchanged",
+                function()
+                -- First run Suggest unpinned in a clean world to capture reference cart and footer.
+                local env0, _, view0 = bs_ready(nil, { money = 10000, })
+                bs_suggest(env0, view0)
+                local ref_cart = bw_cart()
+                local ref_footer = bw_footer(view0)
+
+                local env, _, view = bs_ready(nil, { money = 10000, })
+                local prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("clownmask")
+                prefs.toggle_pin("steel")
+                bw_settle(env, view)
+                -- Search matching both a pinned (clownmask) and unpinned (captainscap1, plastic, gene) type.
+                view.search.Text = "c"
+                bw_settle(env, view)
+                eq("BP5 search matching pinned and unpinned puts pinned first", bp_heads(view),
+                    "clownmask,captainscap1,plastic,geneticmaterial_unresearched")
+                -- Search matching only an unpinned type.
+                view.search.Text = "captain"
+                bw_settle(env, view)
+                eq("BP5 search matching only unpinned", bp_heads(view), "captainscap1")
+                view.search.Text = ""
+                bw_settle(env, view)
+                -- Category containing both pinned (clownmask) and unpinned (captainscap1).
+                qm_click_cat(env, view, "Equipment")
+                bw_settle(env, view)
+                eq("BP5 category puts pinned first", bp_heads(view), "clownmask,captainscap1")
+                -- Category with only an unpinned type.
+                qm_click_cat(env, view, "Medical")
+                bw_settle(env, view)
+                eq("BP5 category with only unpinned", bp_heads(view), "geneticmaterial_unresearched")
+                qm_click_cat(env, view, "All")
+                bw_settle(env, view)
+                -- Suggest narrowed view: rubber and steel (pinned) before flashpowder and plastic (unpinned), missing
+                -- aluminium last.
+                prefs.toggle_pin("rubber")
+                bw_settle(env, view)
+                bs_suggest(env, view)
+                eq("BP5 Suggest narrowed heads: pinned first in name order", bp_heads(view),
+                    "rubber,steel,flashpowder,plastic")
+                local narrow_list = bw_list(view)
+                eq("BP5 Suggest missing row stays last", narrow_list:match("[^,]+$"), "qm_buy_missing:aluminium")
+                eq("BP5 cart identical to unpinned Suggest", bw_cart(), ref_cart)
+                eq("BP5 footer identical to unpinned Suggest", bw_footer(view), ref_footer)
+                -- Show all: whole list back, pinned first, cart and footer kept.
+                view.buy.suggest.OnClicked()
+                bw_settle(env, view)
+                eq("BP5 Show all puts all pinned types first", bp_heads(view),
+                    "clownmask,rubber,steel,captainscap1,flashpowder,plastic,geneticmaterial_unresearched")
+                eq("BP5 Show all keeps cart", bw_cart(), ref_cart)
+                eq("BP5 Show all keeps footer", bw_footer(view), ref_footer)
+            end)
+
+            run_test("BP6 pinned type no store sells gives no row, no log and no walk; once stocked it shows first",
+                function()
+                local env, W, view = bw_ready(nil, { money = 10000, }, function(e, world)
+                    bp_edit(e, world)
+                    world.bp.unsold = world.prefab("unsold_prefab", "Zebra Unsold", QM_CAT.Misc)
+                    world.sellable(world.bp.unsold, 0)
+                end)
+                local baseline = bw_list(view)
+                local prefs = Quartermaster.tablet.item_prefs
+                local manifest = Quartermaster.tablet.manifest
+                local real_matches = manifest.matches_key
+                local walk_calls = 0
+                local ok, err = pcall(function()
+                    manifest.matches_key = function(...)
+                        walk_calls = walk_calls + 1
+                        return real_matches(...)
+                    end
+                    prefs.toggle_pin("unsold_prefab")
+                    prefs.toggle_pin("unknown_mod_pid")
+                    bw_settle(env, view)
+                    for _ = 1, 10 do qm_frame(env) end
+                end)
+                manifest.matches_key = real_matches
+                if not ok then error(err, 0) end
+                eq("BP6 list unchanged for unsold and unknown pins", bw_list(view), baseline)
+                eq("BP6 no tablet logs", #qm_tablet_logs(env), 0)
+                eq("BP6 no walk started", walk_calls, 0)
+                -- Once a store starts selling it, the next read shows it first.
+                W.stock("merchantcity", W.bp.unsold, 5, 50)
+                env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL
+                bw_settle(env, view)
+                eq("BP6 stocked pinned type appears first", bp_heads(view):match("^[^,]+"), "unsold_prefab")
+                eq("BP6 still no tablet logs", #qm_tablet_logs(env), 0)
+            end)
+
+            run_test("BP7 200 pins (MAX_PINS) over 260 sold types where name order differs from pid order; 201st pin refused",
+                function()
+                local defs = {}
+                local env, _, view = bw_ready(nil, { empty = true, money = 100000, }, function(_, W)
+                    for i = 1, 260 do
+                        local pid = i == 7 and "MixedPin_007" or string.format("bp7_%03d", i)
+                        local rank = ((i * 73) % 260) + 1
+                        local name = string.format("Item %03d", rank)
+                        local p = W.prefab(pid, name, QM_CAT.Misc)
+                        W.stock("merchantcity", p, 5, 10)
+                        defs[i] = { pid = pid, lower_name = string.lower(name), }
+                    end
+                end)
+                local prefs = Quartermaster.tablet.item_prefs
+                local pinned_map = {}
+                for i = 1, prefs.MAX_PINS do
+                    local pid = defs[i].pid
+                    local is_on, capped = prefs.toggle_pin(pid)
+                    assert(is_on and not capped, "failed to pin #" .. i)
+                    pinned_map[pid] = true
+                end
+                local refused_on, refused_cap = prefs.toggle_pin(defs[201].pid)
+                eq("BP7 201st pin refused", tostring(refused_on) .. "|" .. tostring(refused_cap), "false|true")
+                bw_settle(env, view)
+                -- Expected order: 200 pinned in name-then-pid order, then 60 unpinned in name-then-pid order.
+                local exp_pin, exp_rest = {}, {}
+                for i = 1, 260 do
+                    local d = defs[i]
+                    if pinned_map[d.pid] then exp_pin[#exp_pin + 1] = d else exp_rest[#exp_rest + 1] = d end
+                end
+                local function cmp(a, b)
+                    if a.lower_name ~= b.lower_name then return a.lower_name < b.lower_name end
+                    return a.pid < b.pid
+                end
+                table.sort(exp_pin, cmp)
+                table.sort(exp_rest, cmp)
+                local want = {}
+                for _, d in ipairs(exp_pin) do want[#want + 1] = d.pid end
+                for _, d in ipairs(exp_rest) do want[#want + 1] = d.pid end
+                eq("BP7 200 pinned first then 60 unpinned in name order", bp_heads(view), table.concat(want, ","))
+            end)
+
+            run_test("BP8 cost and cache: 1,000 groups, 200 pins timed over 20 rebuilds; table identity kept over idle "
+                .. "frames, unsold pin and desired amount with 0 walk calls; changes on sold pin", function()
+                local defs = {}
+                local env, _, view = bw_ready(nil, { empty = true, money = 100000, }, function(_, W)
+                    for i = 1, 1000 do
+                        local pid = i == 11 and "MixedCost_011" or string.format("bp8_%04d", i)
+                        local rank = ((i * 257) % 1000) + 1
+                        local name = string.format("Goods %04d", rank)
+                        local p = W.prefab(pid, name, QM_CAT.Misc)
+                        W.stock("merchantcity", p, 2, 10)
+                        defs[i] = { pid = pid, lower_name = string.lower(name), }
+                    end
+                end)
+                local prefs = Quartermaster.tablet.item_prefs
+                local tab = Quartermaster.buy_tab
+                local pinned_map = {}
+                for i = 1, 200 do
+                    prefs.toggle_pin(defs[i].pid)
+                    pinned_map[defs[i].pid] = true
+                end
+                -- Verify pinned_order(true) correctness on 1,000 groups and 200 pins.
+                local groups, count = tab.pinned_order(true)
+                eq("BP8 count is 1000", count, 1000)
+                local exp_pin, exp_rest = {}, {}
+                for i = 1, 1000 do
+                    local d = defs[i]
+                    if pinned_map[d.pid] then exp_pin[#exp_pin + 1] = d else exp_rest[#exp_rest + 1] = d end
+                end
+                local function cmp(a, b)
+                    if a.lower_name ~= b.lower_name then return a.lower_name < b.lower_name end
+                    return a.pid < b.pid
+                end
+                table.sort(exp_pin, cmp)
+                table.sort(exp_rest, cmp)
+                local match_ok = true
+                for i = 1, 200 do
+                    if groups[i].pid ~= exp_pin[i].pid then match_ok = false break end
+                end
+                for i = 1, 800 do
+                    if groups[200 + i].pid ~= exp_rest[i].pid then match_ok = false break end
+                end
+                eq("BP8 1000-group order exact", match_ok, true)
+                -- Time 20 rebuilds, toggling a sold type's pin between runs.
+                local clock = os.clock
+                local total_ms = 0
+                for _ = 1, 20 do
+                    prefs.toggle_pin(defs[200].pid)
+                    local t0 = clock()
+                    tab.pinned_order(true)
+                    total_ms = total_ms + (clock() - t0) * 1000
+                end
+                local avg_ms = total_ms / 20
+                real_print(string.format("BP8 timing: 1000 groups, 200 pins: %.3f ms avg over 20 rebuilds (%.3f ms total)",
+                    avg_ms, total_ms))
+                check("BP8 average rebuild under 20 ms", avg_ms < 20, string.format("%.3f ms", avg_ms))
+
+                -- Leave 2 pin slots free (198 pinned) so unsold and sold pin toggles are not capped.
+                prefs.toggle_pin(defs[200].pid)
+                prefs.toggle_pin(defs[199].pid)
+                bw_settle(env, view)
+                local tbl0 = tab.pinned_order(true)
+                for _ = 1, 50 do qm_frame(env) end
+                check("BP8 same table identity over 50 idle frames", tab.pinned_order(true) == tbl0)
+
+                local manifest = Quartermaster.tablet.manifest
+                local real_matches = manifest.matches_key
+                local walk_calls = 0
+                local ok, err = pcall(function()
+                    manifest.matches_key = function(...)
+                        walk_calls = walk_calls + 1
+                        return real_matches(...)
+                    end
+                    -- Pin for a type no store sells: same table, 0 walk calls.
+                    local on1, cap1 = prefs.toggle_pin("bp8_not_sold_anywhere")
+                    eq("BP8 unsold pin accepted", tostring(on1) .. "|" .. tostring(cap1), "true|false")
+                    bw_settle(env, view)
+                    check("BP8 same table identity after unsold pin", tab.pinned_order(true) == tbl0)
+                    eq("BP8 0 walk calls after unsold pin", walk_calls, 0)
+                    -- Desired amount set: same table, 0 walk calls.
+                    prefs.set_amount(defs[1].pid, 15)
+                    bw_settle(env, view)
+                    check("BP8 same table identity after desired amount", tab.pinned_order(true) == tbl0)
+                    eq("BP8 0 walk calls after desired amount", walk_calls, 0)
+                    -- The order is not rebuilt each frame afterwards: a rebuild reads the pin map, a cache hit does not.
+                    eq("BP8 idle frames after a desired amount read no pin map", bp_pinned_set_calls(function()
+                        for _ = 1, 20 do qm_frame(env) end
+                    end), 0)
+                    -- Pin of a sold type: new table identity and ~1,000 walk calls.
+                    local on2, cap2 = prefs.toggle_pin(defs[199].pid)
+                    eq("BP8 sold pin accepted", tostring(on2) .. "|" .. tostring(cap2), "true|false")
+                    bw_settle(env, view)
+                    check("BP8 different table identity after sold pin", tab.pinned_order(true) ~= tbl0)
+                    eq("BP8 walk ran over all 1000 groups after sold pin", walk_calls, 1000)
+                end)
+                manifest.matches_key = real_matches
+                if not ok then error(err, 0) end
+            end)
+
+            run_test("BP9 failure paths (pinned_set and version throwing: plain order, logged once, recovers) and "
+                .. "step_buy_refresh running in pinned-first list order", function()
+                -- (a1) item_prefs.pinned_set throws.
+                local env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local baseline = bw_list(view)
+                local prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("weldingtool")
+                bw_settle(env, view)
+                eq("BP9a1 pinned before failure", bp_heads(view):match("^[^,]+"), "weldingtool")
+                local real_pinned_set = prefs.pinned_set
+                local ok, err = pcall(function()
+                    prefs.pinned_set = function() error("simulated pinned_set failure", 0) end
+                    prefs.toggle_pin("oxygentank")
+                    bw_settle(env, view)
+                    eq("BP9a1 plain order on pinned_set error", bw_list(view), baseline)
+                    eq("BP9a1 logged once", bp_pin_logs(env), 1)
+                    -- The failed order is cached like a good one: later frames neither retry nor walk the list again.
+                    eq("BP9a1 no walk on later frames", bp_walk_calls(function()
+                        for _ = 1, 10 do qm_frame(env) end
+                    end), 0)
+                    eq("BP9a1 still logged once on later frames", bp_pin_logs(env), 1)
+                    eq("BP9a1 still plain order", bw_list(view), baseline)
+                end)
+                prefs.pinned_set = real_pinned_set
+                if not ok then error(err, 0) end
+                prefs.toggle_pin("oxygentank")
+                bw_settle(env, view)
+                eq("BP9a1 recovers at next pin change", bp_heads(view):match("^[^,]+"), "weldingtool")
+
+                -- (a2) item_prefs.version throws.
+                env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                baseline = bw_list(view)
+                prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("weldingtool")
+                bw_settle(env, view)
+                eq("BP9a2 pinned before failure", bp_heads(view):match("^[^,]+"), "weldingtool")
+                local real_version = prefs.version
+                ok, err = pcall(function()
+                    prefs.version = function() error("simulated version failure", 0) end
+                    bw_settle(env, view)
+                    eq("BP9a2 plain order on version error", bw_list(view), baseline)
+                    eq("BP9a2 logged once", bp_pin_logs(env), 1)
+                    eq("BP9a2 no walk on later frames", bp_walk_calls(function()
+                        for _ = 1, 10 do qm_frame(env) end
+                    end), 0)
+                    eq("BP9a2 still logged once on later frames", bp_pin_logs(env), 1)
+                    eq("BP9a2 still plain order", bw_list(view), baseline)
+                end)
+                prefs.version = real_version
+                if not ok then error(err, 0) end
+                prefs.toggle_pin("MixedCase")
+                bw_settle(env, view)
+                local first2 = bp_heads(view):match("^([^,]+,[^,]+)")
+                eq("BP9a2 recovers at next pin change", first2, "MixedCase,weldingtool")
+
+                -- (b) step_buy_refresh runs in the list's pinned-first order: 30 types, alphabetically last pinned,
+                -- stubbed clock so one frame refreshes only the first group.
+                env, _, view = bw_ready(nil, { empty = true, money = 10000, }, function(_, W)
+                    for i = 1, 30 do
+                        local pid = string.format("bp9_%02d", i)
+                        local p = W.prefab(pid, string.format("Item %02d", i), QM_CAT.Misc)
+                        W.stock("merchantcity", p, 5, 10)
+                    end
+                end)
+                ow_wide(env, view)
+                prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("bp9_30")
+                bw_settle(env, view)
+                eq("BP9b last type is pinned first", bp_heads(view):match("^([^,]+,[^,]+)"), "bp9_30,bp9_01")
+                eq("BP9b initial aboard texts", ow_text(view, "bp9_30") .. "|" .. ow_text(view, "bp9_01"), "0|0")
+                local tablet = Quartermaster.tablet
+                local real_clock = tablet.clock
+                ok, err = pcall(function()
+                    local t = 0
+                    -- Each clock read advances by 5 ms (> BUY_FRAME_BUDGET 3 ms), so step_buy_refresh updates 1 group/frame.
+                    tablet.clock = function()
+                        t = t + 0.005
+                        return t
+                    end
+                    prefs.set_amount("bp9_30", 10)
+                    prefs.set_amount("bp9_01", 10)
+                    qm_frame(env)
+                    eq("BP9b no walk started on desired amount", view.buy.walk, nil)
+                    eq("BP9b pinned last type refreshed on frame 1", ow_text(view, "bp9_30"), "0/10")
+                    eq("BP9b first unpinned type still old text on frame 1", ow_text(view, "bp9_01"), "0")
+                    bw_settle(env, view)
+                    eq("BP9b all cells current after settling",
+                        ow_text(view, "bp9_30") .. "|" .. ow_text(view, "bp9_01"), "0/10|0/10")
+                end)
+                tablet.clock = real_clock
+                if not ok then error(err, 0) end
+            end)
+
+            run_test("BP10 a pin swapped while the Buy tab is hidden (one unpinned, another pinned: the same count) shows "
+                .. "the new order when Buy opens again", function()
+                local env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("weldingtool")
+                bw_settle(env, view)
+                eq("BP10 first pin leads", bp_heads(view):match("^[^,]+"), "weldingtool")
+                -- On the Manifest tab the Buy list is not drawn: swap the pin there, one off and one on.
+                view.tab_buttons.manifest.OnClicked()
+                qm_frame(env)
+                eq("BP10 unpinned", (prefs.toggle_pin("weldingtool")), false)
+                eq("BP10 pinned", (prefs.toggle_pin("oxygentank")), true)
+                qm_frame(env)
+                view.tab_buttons.buy.OnClicked()
+                bw_settle(env, view)
+                eq("BP10 the swapped pin leads, the old one is back in name order", bp_heads(view),
+                    "oxygentank,antibleeding1,captainscap1,clownmask,divingknife,MixedCase,"
+                    .. "geneticmaterial_unresearched,weldingtool")
+            end)
+
+            run_test("BP10b with three pinned, one swapped while the Buy tab is hidden in each position (the middle, the "
+                .. "first, the last: the same count every time) shows the new order when Buy opens again", function()
+                local env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local prefs = Quartermaster.tablet.item_prefs
+                for _, pid in ipairs({ "antibleeding1", "divingknife", "weldingtool", }) do prefs.toggle_pin(pid) end
+                bw_settle(env, view)
+                local function first3() return bp_heads(view):match("^([^,]+,[^,]+,[^,]+)") end
+                eq("BP10b three pinned, in name order", first3(), "antibleeding1,divingknife,weldingtool")
+                -- Off and on happen on the Manifest tab, where the Buy list is not drawn; then Buy opens again.
+                local function swap(off, on, want)
+                    view.tab_buttons.manifest.OnClicked()
+                    qm_frame(env)
+                    eq("BP10b " .. off .. " unpinned", (prefs.toggle_pin(off)), false)
+                    eq("BP10b " .. on .. " pinned", (prefs.toggle_pin(on)), true)
+                    qm_frame(env)
+                    view.tab_buttons.buy.OnClicked()
+                    bw_settle(env, view)
+                    eq("BP10b after " .. off .. " off and " .. on .. " on", first3(), want)
+                end
+                swap("divingknife", "oxygentank", "antibleeding1,oxygentank,weldingtool") -- the middle one
+                swap("antibleeding1", "captainscap1", "captainscap1,oxygentank,weldingtool") -- the first one
+                swap("weldingtool", "geneticmaterial_unresearched",
+                    "captainscap1,oxygentank,geneticmaterial_unresearched") -- the last one
+                -- The rest of the list is the unpinned types in name order.
+                eq("BP10b the unpinned types follow in name order", bp_heads(view),
+                    "captainscap1,oxygentank,geneticmaterial_unresearched,antibleeding1,clownmask,divingknife,MixedCase,"
+                    .. "weldingtool")
+            end)
+
+            run_test("BP11 pins saved by an earlier session (item_prefs.version() still 0): first at once, plain order with "
+                .. "the switch off, pinned again with it on", function()
+                local env = new_env({ multiplayer = false, })
+                env.settings.ManifestPinned.Value = "1;weldingtool"
+                env.load_mod()
+                local W = bw_world(env, { money = 10000, })
+                bp_edit(env, W)
+                qm_finder_tablet(env, W, W.tablet)
+                qm_think(env)
+                local view = sl_view(W)
+                bw_open(env, view)
+                local prefs = Quartermaster.tablet.item_prefs
+                eq("BP11 nothing changed since the load: version 0", prefs.version(), 0)
+                eq("BP11 the saved pin leads", bp_heads(view),
+                    "weldingtool,antibleeding1,captainscap1,clownmask,divingknife,MixedCase,oxygentank,"
+                    .. "geneticmaterial_unresearched")
+                env.settings.ManifestPins.Value = false
+                bw_settle(env, view)
+                eq("BP11 switch off gives the plain order", bp_heads(view), BP_BASE_HEADS)
+                env.settings.ManifestPins.Value = true
+                bw_settle(env, view)
+                eq("BP11 switch on gives the pinned order again", bp_heads(view),
+                    "weldingtool,antibleeding1,captainscap1,clownmask,divingknife,MixedCase,oxygentank,"
+                    .. "geneticmaterial_unresearched")
+            end)
+
+            run_test("BP12 a store read of the same content (every 2 s) keeps the order table and starts no walk", function()
+                local env, _, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local prefs = Quartermaster.tablet.item_prefs
+                local tab = Quartermaster.buy_tab
+                prefs.toggle_pin("weldingtool")
+                bw_settle(env, view)
+                local order0 = tab.pinned_order(true)
+                local list0 = bw_list(view)
+                local reads0 = bw_get().reads
+                -- Three refreshes are 3 s of the test clock: more than READ_INTERVAL, so the stores are read again.
+                eq("BP12 no walk over the next read", bp_walk_calls(function()
+                    for _ = 1, 3 do qm_refresh(env) end
+                    bw_settle(env, view)
+                end), 0)
+                check("BP12 a new read ended", bw_get().reads > reads0, tostring(bw_get().reads) .. " reads, " .. reads0 .. " before")
+                check("BP12 the order table is the same one", tab.pinned_order(true) == order0)
+                eq("BP12 the list is unchanged", bw_list(view), list0)
+            end)
+
+            run_test("BP13 a new read that adds a type, with only a type no store sells pinned, lists the new type (the "
+                .. "order is made again for the new read)", function()
+                local env, W, view = bw_ready(nil, { money = 10000, }, bp_edit)
+                local prefs = Quartermaster.tablet.item_prefs
+                prefs.toggle_pin("bp13_unsold_pid")
+                bw_settle(env, view)
+                eq("BP13 the pin for a type no store sells changes nothing", bp_heads(view), BP_BASE_HEADS)
+                -- A store starts selling a type that sorts first by name; the next read has it.
+                local p = W.prefab("bp13_new", "Aardvark New", QM_CAT.Misc)
+                W.stock("merchantcity", p, 3, 25)
+                env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL
+                bw_settle(env, view)
+                eq("BP13 the new type is listed, first by name", bp_heads(view), "bp13_new," .. BP_BASE_HEADS)
+            end)
+        end
+        buy_pins_tests()
     end
     -- The review panel's fixes (a function of its own: the main chunk holds at most 200 locals).
     local function buy_fix_tests()
