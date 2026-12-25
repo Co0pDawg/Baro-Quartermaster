@@ -23014,7 +23014,7 @@ local function buy_tests()
             eq("OW26 after the window opens again", (ow_title(view, "owned")) .. "|" .. (ow_title(view, "store")), "Abordo|Tienda")
         end)
 
-        -- Pinned items first on the Buy list (BP1 to BP9): ManifestPins puts pinned types first in buy_render without
+        -- Pinned items first on the Buy list (the BP tests): ManifestPins puts pinned types first in buy_render without
         -- mutating buy_result.groups or adding any control on Buy rows. Its own function to stay clear of Lua's local limit.
         local function buy_pins_tests()
             -- World edit adding 5 more sold types (8 total with bw_world's cap, mask and gene), varied categories and
@@ -23300,7 +23300,8 @@ local function buy_tests()
                 eq("BP5 category with only unpinned", bp_heads(view), "geneticmaterial_unresearched")
                 qm_click_cat(env, view, "All")
                 bw_settle(env, view)
-                -- Suggest narrowed view: steel (pinned) before plastic and rubber (unpinned), missing aluminium last.
+                -- Suggest narrowed view: rubber and steel (pinned) before flashpowder and plastic (unpinned), missing
+                -- aluminium last.
                 prefs.toggle_pin("rubber")
                 bw_settle(env, view)
                 bs_suggest(env, view)

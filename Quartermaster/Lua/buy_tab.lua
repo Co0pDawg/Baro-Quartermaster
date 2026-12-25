@@ -149,7 +149,8 @@ local owned_request, owned_asked_seq, owned_failed, owned_stale = nil, nil, nil,
 -- so a panel tells a frame it was not shown (its tab or window left), which ends its view and its count request.
 local narrow_epoch, frame_no = 0, 0
 -- Pinned-first display order cache (derived from buy_result.groups without mutating it; reset in reset_buy).
--- order_counter only ever grows and bumps only when the order a walk would show actually changes.
+-- order_counter only ever grows; it advances when buy_result is replaced (a different read) or the pinned prefix
+-- (which types, how many) changes.
 local EMPTY_GROUPS = {}
 local order_cache = nil -- { result, pins_on, version, groups, count, pinned_n, stamp }
 local order_counter = 0
@@ -1474,8 +1475,9 @@ end
 
 -- The Buy list's display order for the shown read (buy_result.groups, never modified): with ManifestPins on, a stable
 -- partition putting pinned item types first (each part keeping the read's name-then-pid order); otherwise the read's
--- own groups table with no copy. Cached by (buy_result, pins_on, item_prefs.version); stamp advances only when the
--- order a walk would show has changed, so a desired-amount change or a pin for an unsold type starts no walk.
+-- own groups table with no copy. Cached by (buy_result, pins_on, item_prefs.version); the stamp advances only when
+-- buy_result is replaced or the pinned prefix (which types, how many) changes, so a desired-amount change or a pin for
+-- an unsold type starts no walk.
 local function buy_order(pins_on)
     if buy_result == nil then return EMPTY_GROUPS, 0, 0 end
     pins_on = pins_on == true
