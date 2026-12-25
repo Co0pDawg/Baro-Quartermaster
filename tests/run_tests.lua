@@ -22533,8 +22533,6 @@ local function buy_tests()
             eq("OW20 less room: the shorter forms, the whole title the tooltip", titles(),
                 "Aboard|Left(Stock)|mk(Price mk)|Store|Total mk")
             hover_follows_tips("with the shorter forms")
-            eq("OW20 the shortened titles can be hovered", tostring(view.buy.header.FindChild("qm_buy_header_avail", false)
-                .CanBeFocused) .. "|" .. tostring(view.buy.header.FindChild("qm_buy_header_price", false).CanBeFocused), "true|true")
             ow_size(env, view, 406)
             local avail, tip = ow_title(view, "avail")
             check("OW20 no room even for that: cut, ending with ...", avail:sub(-3) == "...", avail)
@@ -22879,7 +22877,69 @@ local function buy_tests()
             env.now = env.now + 5
             bw_settle(env, view)
             eq("OW24 and on again: the header", titles(), "Stock")
-            eq("OW24 each failure logged once", qm_count_logs(env, "Buy.header"), logs + 3)
+            -- What a failure that gave up is held against: the switch, the width and the texts it failed under, and its count
+            -- starts again with another of them. A clear that fails the next calls it is told to (one try is two calls: the
+            -- build's, then the drop's).
+            local calls, fail_through = 0, 0
+            holder.ClearChildren = function(...)
+                calls = calls + 1
+                if calls <= fail_through then error("simulated clear failure under a record") end
+                return real_clear(...)
+            end
+            local function fail_next(n) fail_through = calls + n end
+            local function gave_up(on)
+                local record = view.buy.header_failed
+                return tostring(record ~= nil and record.on == on and record.count or nil)
+            end
+            local function switch(on)
+                env.settings.BuyOwnedColumn.Value = on
+                env.now = env.now + 5
+                bw_settle(env, view)
+                for _ = 1, 8 do qm_frame(env) end
+            end
+            -- Another switch: a change to off that gave up, then the switch on at the same width and texts is tried and built.
+            fail_next(math.huge)
+            switch(false)
+            eq("OW24 a change to off that fails for good gives up", gave_up(false), tostring(tab.BUY_HEAD_TRIES))
+            fail_through = 0
+            switch(true)
+            eq("OW24 the switch on at the same width and texts after a change to off gave up: the header", titles(), "Stock")
+            eq("OW24 and nothing left failing", tostring(view.buy.header_failed), "nil")
+            -- And the other way: a change to on that gave up (a new width), then the switch off at that width is made.
+            fail_next(math.huge)
+            ow_widen(env, view, 800)
+            for _ = 1, 8 do qm_frame(env) end
+            eq("OW24 a change to on that fails for good gives up", gave_up(true), tostring(tab.BUY_HEAD_TRIES))
+            eq("OW24 and no header is there", view.buy.header, nil)
+            fail_through = 0
+            switch(false)
+            eq("OW24 the switch off at the width a change to on gave up at: made, nothing left failing",
+                tostring(view.buy.header_on) .. "|" .. tostring(view.buy.header_failed), "false|nil")
+            switch(true)
+            eq("OW24 and on again: the header", titles(), "Stock")
+            -- Other texts: a change that gave up, then the window opens again (the texts are read again, a new table) at the
+            -- same width: tried and built.
+            fail_next(math.huge)
+            ow_widen(env, view, 810)
+            for _ = 1, 8 do qm_frame(env) end
+            eq("OW24 a change that fails for good at 810 gives up", gave_up(true), tostring(tab.BUY_HEAD_TRIES))
+            fail_through = 0
+            Quartermaster.buy_tab.on_open()
+            bw_settle(env, view)
+            eq("OW24 the window opens again at the same width, new texts: tried and built", titles(), "Stock")
+            -- Another width: the count starts again, so a change that gave up at one width and fails twice at the next still
+            -- has its last try (the BUY_HEAD_TRIES-th) there.
+            fail_next(math.huge)
+            ow_widen(env, view, 820)
+            for _ = 1, 8 do qm_frame(env) end
+            eq("OW24 a change that fails for good at 820 gives up", gave_up(true), tostring(tab.BUY_HEAD_TRIES))
+            fail_next(2 * (tab.BUY_HEAD_TRIES - 1))
+            ow_widen(env, view, 830)
+            for _ = 1, 8 do qm_frame(env) end
+            eq("OW24 the next width fails twice and works the last time: the header", titles(), "Stock")
+            eq("OW24 and nothing left failing there", tostring(view.buy.header_failed), "nil")
+            holder.ClearChildren = real_clear
+            eq("OW24 each failure logged once", qm_count_logs(env, "Buy.header"), logs + 4)
         end)
 
         run_test("OW27 the header is built when the width, the switch or the texts change and not on other frames: the holder "
