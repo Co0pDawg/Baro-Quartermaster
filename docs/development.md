@@ -16,16 +16,17 @@ The Buy list's text columns (aboard, left, price, store and total) share 0.42 of
 column, what is left of the row after the icon, the buttons and their gaps, is as wide with the column as without it. The header row
 has a block for each of a row's, at the same shares. This is what each column holds, worked out offline: nothing here has been
 seen in the game except the 3440x1440 screenshot the model was calibrated on (its columns fall within about 5 pixels of the
-model's), and the list's width at each size follows from the same rules.
+model's, the picker's buttons within a pixel), and the list's width at each size follows from the same rules.
 
 - **Row width** `W` = the list's content: 0.3408 of the UI width, less its padding (5 + 5) and its scrollbar,
   `int((25 + 25 x Scale) / 2)` with `Scale = (UI width / 1920 + height / 1080) / 2` (`GUIListBox`). The UI width is the screen's, or
   16/9 of its height on a screen wider than 2.3:1, so 3440x1440 has the list of 2560x1440.
 - **Fonts** come from the tiers of `Content/UI/style.xml` by screen size: Font (names, buttons) 11, 12, 14, 16, 16, then 1.5% of the
-  height; SmallFont (the cells) 9, 10, 12, 14, 14, then 1.2%. So 3440x1440, past the last tier, has Font 22 and SmallFont 17 on a
-  list as wide as 2560x1440's (Font 16, SmallFont 14).
+  height; SmallFont (the cells) 9, 10, 12, 14, 14, then 1.2%, a percentage of the height being cut to a whole number, not rounded
+  (`GUIPrefab.cs`: `(int)(result / 100f * height)`). So 3440x1440, past the last tier, has Font 21 (21.6 cut) and SmallFont 17 on
+  a list as wide as 2560x1440's (Font 16, SmallFont 14), and 3840x2160 has Font 32 and SmallFont 25.
 - **Text widths** are the advances of Exo2-SemiBold (`Content/Fonts/Exo2-SemiBold.otf`) with the widest digit at that size
-  (`0` at 10 and 14 pixels, `4` at 12 and 17).
+  (`0` at 10 and 14 pixels, `4` at 12, 17 and 25).
 - **What a column needs.** The left count, the price and the total are never cut (a number too wide for its column runs left
   into the column before it), and the aboard number is cut to its cell's whole width (its whole text is the tooltip), so each
   needs its text's width: the padding cancels between right-aligned neighbours. A text that is cut to its column less the
@@ -48,8 +49,8 @@ its width less the padding):
 | 1600x900 | 513 | 14 / 12 | 46 px | 4 digits, `10/10` (`99/99` 1 pixel too wide) | 3 digits | 5 digits (total 4) | 40 px | `Left` and `mk` |
 | 1920x1080 | 619 | 14 / 12 | 95 px | 4 digits, `99/99` | 4 digits | 6 digits (`888,888`) | 52 px | `Stock` and `Price mk` |
 | 2560x1440 | 833 | 16 / 14 | 183 px | 5 digits, `99/99` | 5 digits | 7 digits | 77 px | `Stock` and `Price mk` |
-| 3440x1440 | 833 | 22 / 17 | 151 px | 4 digits, `99/99` | 4 digits | 6 digits | 77 px | `Stock`, `Price mk` (on the edge: 67 pixels in 67) |
-| 3840x2160 | 1261 | 32 / 26 | 293 px | 5 digits, `99/99` | 4 digits | 6 digits | 126 px | `Stock` and `Price mk` |
+| 3440x1440 | 833 | 21 / 17 | 156 px | 4 digits, `99/99` | 4 digits | 6 digits | 77 px | `Stock`, `Price mk` (on the edge: 67 pixels in 67) |
+| 3840x2160 | 1261 | 32 / 25 | 293 px | 5 digits, `99/99` | 4 digits | 6 digits | 126 px | `Stock` and `Price mk` |
 
 With **Aboard column on the Buy tab** off (the Buy list as it was before the column: 0.3.0), the same name column and:
 
@@ -70,7 +71,7 @@ off too, though `Medical Supplies` at 2560x1440 is 110 pixels in 105 there, insi
 and the total hold more digits, for the unit is gone. 1366x768 and 1600x900 are the tight sizes.
 
 A desired amount in the aboard cell (`8/10`, orange while short) is wider than a number by its slash and second number. It is
-whole for `99/99` from 1920x1080 up (34 pixels in a cell of 40 there, 74 in 81 at 3840x2160), for `10/10` at 1600x900 (30 in
+whole for `99/99` from 1920x1080 up (34 pixels in a cell of 40 there, 69 in 81 at 3840x2160), for `10/10` at 1600x900 (30 in
 33), and at 1280x720 `8/10` is within a pixel of its cell (21 in 22), at 1366x768 a pixel over (25 in 24). A text the cell is too
 narrow for ends in `...` and its tooltip says it whole (`8 aboard, 10 desired.`).
 

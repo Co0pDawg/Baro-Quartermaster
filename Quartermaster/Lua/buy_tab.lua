@@ -1002,9 +1002,9 @@ local function build_header(bv, texts)
     local holder = bv.holder
     holder.ClearChildren()
     local holder_px = math.max(holder.Rect.Width, 1)
-    local inset = 0
-    local ok, x = pcall(function() return bv.list.Content.Rect.X - bv.panel.Rect.X end)
-    if ok and type(x) == "number" and x > 0 then inset = x end
+    -- Where the list's rows start, from the panel's left edge: the list's padding. A read that fails fails the build (which
+    -- set_header drops and tries again), never a header that sits a padding to the left of its rows.
+    local inset = math.max(bv.list.Content.Rect.X - bv.panel.Rect.X, 0)
     if inset > 0 then ui.block(holder, inset / holder_px, "qm_buy_header_inset") end
     local row = GUI.LayoutGroup(GUI.RectTransform(Vector2(math.min(bv.width / holder_px, 1.0), 1.0), holder.RectTransform,
         GUI.Anchor.CenterLeft), true, GUI.Anchor.CenterLeft)
@@ -1042,15 +1042,24 @@ end
 
 -- The panel's children sized for the header (shown) or as before it, the shares written afresh: the layout group writes
 -- what it stretched over each one's RelativeSize, so an earlier result must not be built on. Hidden, the header is out of
--- the layout, so the list and the footer fill the panel as they did before it.
-local function size_panel(bv, with_header)
+-- the layout, so the list and the footer fill the panel as they did before it. Each write is a step of its own: guarded,
+-- one that fails leaves the others done (drop_header: a write that failed must not leave the list at the header's share
+-- with no header); not guarded, the first failure goes up.
+local function size_panel(bv, with_header, guarded)
     local holder = bv.holder
-    holder.Visible = with_header
-    holder.IgnoreLayoutGroups = not with_header
-    holder.RectTransform.RelativeSize = Vector2(1.0, M.BUY_HEAD_SHARE)
-    bv.list.RectTransform.RelativeSize = Vector2(1.0, with_header and M.BUY_LIST_HEAD_SHARE or M.BUY_LIST_SHARE)
-    bv.footer.RectTransform.RelativeSize = Vector2(1.0, M.BUY_FOOTER_SHARE)
-    bv.panel.Recalculate()
+    local steps = {
+        function() holder.Visible = with_header end,
+        function() holder.IgnoreLayoutGroups = not with_header end,
+        function() holder.RectTransform.RelativeSize = Vector2(1.0, M.BUY_HEAD_SHARE) end,
+        function()
+            bv.list.RectTransform.RelativeSize = Vector2(1.0, with_header and M.BUY_LIST_HEAD_SHARE or M.BUY_LIST_SHARE)
+        end,
+        function() bv.footer.RectTransform.RelativeSize = Vector2(1.0, M.BUY_FOOTER_SHARE) end,
+        function() bv.panel.Recalculate() end,
+    }
+    for _, step in ipairs(steps) do
+        if guarded then pcall(step) else step() end
+    end
 end
 
 -- The panel as it is with no header: the holder emptied, hidden and out of the layout, the list and the footer at their
@@ -1059,17 +1068,22 @@ end
 local function drop_header(bv)
     pcall(function() bv.holder.ClearChildren() end)
     bv.header = nil
-    pcall(size_panel, bv, false)
+    size_panel(bv, false, true)
 end
 
--- The header row for what buy_render has now (bv.width, bv.owned_on, the texts): built with BuyOwnedColumn on, gone
--- with it off; the panel sized for it. Only when one of them changed since (bv.header_key and bv.header_texts, kept once
--- the change has been made). A change that fails leaves no half-built header: it is dropped (drop_header), tried again
--- on the next frames, BUY_HEAD_TRIES in all, and then left alone until the width, the switch or the texts change; the
+-- The header row for what buy_render has now (the switch, bv.width, the texts): built with BuyOwnedColumn on, gone with
+-- it off; the panel sized for it. Only when one of the three changed since the last change that was made
+-- (bv.header_on, header_width and header_texts, kept once it has been made; the off layout is written again at a new
+-- width too, so a change that failed while off is tried again). A change that fails leaves no half-built header and no
+-- list at the header's share: it is dropped (drop_header), tried again on the next frames, BUY_HEAD_TRIES in all
+-- (bv.header_failed counts them for that switch, width and texts), and then left alone until one of them changes; the
 -- error goes on to the caller, which logs it once.
 local function set_header(bv, owned_on, texts)
-    local key = owned_on and bv.width or false
-    if bv.header_key == key and (not owned_on or bv.header_texts == texts) then return end
+    local width = bv.width
+    if bv.header_on == owned_on and bv.header_width == width and bv.header_texts == texts then return end
+    local failed = bv.header_failed
+    local again = failed ~= nil and failed.on == owned_on and failed.width == width and failed.texts == texts
+    if again and failed.count >= M.BUY_HEAD_TRIES then return end
     local ok, err = pcall(function()
         if owned_on then
             build_header(bv, texts)
@@ -1081,20 +1095,13 @@ local function set_header(bv, owned_on, texts)
         end
     end)
     if ok then
-        bv.header_key, bv.header_texts, bv.header_failed = key, texts, nil
+        bv.header_on, bv.header_width, bv.header_texts, bv.header_failed = owned_on, width, texts, nil
         return
     end
     drop_header(bv)
-    local failed = bv.header_failed
-    local count = (failed ~= nil and failed.key == key and failed.texts == texts and failed.count or 0) + 1
-    bv.header_failed = { key = key, texts = texts, count = count, }
-    if count >= M.BUY_HEAD_TRIES then
-        bv.header_key, bv.header_texts = key, texts
-    else
-        -- No header now, whatever the last one was for: the next frame tries again, and so does a return to the width
-        -- it was built for (which would else take the header for still there).
-        bv.header_key, bv.header_texts = nil, nil
-    end
+    -- Nothing made: the next frame tries again, and so does a return to the width an earlier change was made for.
+    bv.header_on, bv.header_width, bv.header_texts = nil, nil, nil
+    bv.header_failed = { on = owned_on, width = width, texts = texts, count = (again and failed.count or 0) + 1, }
     error(err, 0)
 end
 

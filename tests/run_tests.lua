@@ -844,7 +844,8 @@ local function new_env(opts)
             _clr_type = clr_type,
             _children = {},
             RectTransform = rect_t,
-            Rect = { Width = rect_t.NonScaledSize.X, Height = rect_t.NonScaledSize.Y, },
+            -- The game's Rectangle always has its X and Y: a mod that reads where a component sits must find them.
+            Rect = { X = 0, Y = 0, Width = rect_t.NonScaledSize.X, Height = rect_t.NonScaledSize.Y, },
             Padding = { X = 0, Y = 0, Z = 0, W = 0, },
             CanBeFocused = true,
             Visible = true,
@@ -953,7 +954,7 @@ local function new_env(opts)
             rt.resize_calls = rt.resize_calls + 1
             rt.NonScaledSize = { X = pt.X, Y = pt.Y, }
             if rt.GUIComponent ~= nil then
-                rt.GUIComponent.Rect = { Width = pt.X, Height = pt.Y, }
+                rt.GUIComponent.Rect = { X = 0, Y = 0, Width = pt.X, Height = pt.Y, }
             end
         end
         function rt.SetPosition(a)
@@ -21689,8 +21690,9 @@ local function buy_tests()
         -- worked out there only): the row width of the Buy list in pixels (the list is 0.3408 of the UI width, which is the
         -- screen's width or, on a screen wider than 2.3:1, 16/9 of its height, so 3440x1440 has 2560x1440's list, less its 10
         -- pixels of padding and its scrollbar) and the real widths, in pixels, of the picker's labels in GUIStyle.Font at that
-        -- size (12, 14, 16 and 22 pixels high; SmallFont, the cells', is 10, 12, 14 and 17), measured offline in
-        -- Exo2-SemiBold, the game's font. needs: what each column is promised to hold, in pixels, in SmallFont: the widest
+        -- size (12, 14, 16 and 21 pixels high, 21 being 1.5% of 1440 cut to a whole number as the game does,
+        -- GUIPrefab.cs:30; SmallFont, the cells', is 10, 12, 14 and 17), measured offline in Exo2-SemiBold, the game's
+        -- font. needs: what each column is promised to hold, in pixels, in SmallFont: the widest
         -- text of the aboard cell (three digits at 1280x720, then two, four, "99/99", five digits and "99/99") and of the left
         -- count (three digits, two, then the wider of three digits and "Left" at 1600x900, "Stock" at 1920x1080, five digits,
         -- "Stock"), the widest price and row total with no unit ("8,888", "888", "88,888", then 6, 7 and 6 digits; the
@@ -21714,7 +21716,7 @@ local function buy_tests()
             { name = "2560x1440", row = 833, labels = { ["-"] = 7, ["+"] = 9, ALL = 26, NONE = 42, },
                 needs = { owned = 45, avail = 45, price = 69, total = 73, note = 79, },
                 words = { Stock = 36, Left = 27, ["Price mk"] = 55, mk = 19, }, },
-            { name = "3440x1440", row = 833, labels = { ["-"] = 9, ["+"] = 12, ALL = 36, NONE = 59, },
+            { name = "3440x1440", row = 833, labels = { ["-"] = 9, ["+"] = 11, ALL = 35, NONE = 56, },
                 needs = { owned = 53, avail = 50, price = 73, total = 74, note = 92, },
                 words = { Stock = 44, Left = 32, ["Price mk"] = 67, mk = 24, }, },
         }
@@ -21797,6 +21799,9 @@ local function buy_tests()
             for pid, n in pairs(want) do
                 local shown, tip = ow_cell(view, pid)
                 eq("OW1 " .. pid, shown .. "|" .. tip, n .. "|" .. n .. " aboard")
+                -- A tooltip shows only on a block that can be hovered.
+                eq("OW1 " .. pid .. ": hovering shows the number in words",
+                    bw_head(view, pid).FindChild("qm_buy_owned", false).CanBeFocused, true)
             end
             local function at(row, ud)
                 for i, c in ipairs(row._children) do
@@ -22509,14 +22514,27 @@ local function buy_tests()
                 end
                 return table.concat(out, "|")
             end
+            -- A tooltip shows only on a block that can be hovered: each title can be exactly when it has a tooltip.
+            local function hover_follows_tips(where)
+                for _, field in ipairs({ "owned", "avail", "price", "store", "total", }) do
+                    local _, tip = ow_title(view, field)
+                    local block = view.buy.header.FindChild("qm_buy_header_" .. field, false)
+                    eq("OW20 " .. where .. ": the " .. field .. " title can be hovered when it has a tooltip", block.CanBeFocused,
+                        tip ~= "")
+                end
+            end
             -- The stub's characters, 6.8 pixels each: room for all of them at 833, the short forms at 600, no room at 406.
             ow_size(env, view, 833)
             eq("OW20 room for all", titles(), "Aboard|Stock|Price mk|Store|Total mk")
+            hover_follows_tips("with room for all")
             check("OW20 the header shown, in the layout", view.buy.holder.Visible == true
                 and view.buy.holder.IgnoreLayoutGroups == false)
             ow_size(env, view, 600)
             eq("OW20 less room: the shorter forms, the whole title the tooltip", titles(),
                 "Aboard|Left(Stock)|mk(Price mk)|Store|Total mk")
+            hover_follows_tips("with the shorter forms")
+            eq("OW20 the shortened titles can be hovered", tostring(view.buy.header.FindChild("qm_buy_header_avail", false)
+                .CanBeFocused) .. "|" .. tostring(view.buy.header.FindChild("qm_buy_header_price", false).CanBeFocused), "true|true")
             ow_size(env, view, 406)
             local avail, tip = ow_title(view, "avail")
             check("OW20 no room even for that: cut, ending with ...", avail:sub(-3) == "...", avail)
@@ -22540,6 +22558,7 @@ local function buy_tests()
                     ow_size(env, view, screen.row)
                     local fields = screen.name == "3440x1440" and { "owned", "avail", "store", "total", } or nil
                     eq("OW20 at " .. screen.name, titles(fields), want[screen.name])
+                    hover_follows_tips("at " .. screen.name)
                 end)
             end
             -- No room at all (the buttons take the whole row, so the text columns have no width): "..." and the whole title
@@ -22547,6 +22566,7 @@ local function buy_tests()
             ow_size(env, view, 100)
             eq("OW20 a column with no room at all", titles({ "avail", "price", }), "...(Stock)|...(Price mk)")
             eq("OW20 the others as ever", titles({ "owned", "store", "total", }), "Aboard|Store|Total mk")
+            hover_follows_tips("with no room at all")
         end)
 
         run_test("OW21 the header row's blocks are a data row's, column for column: the same shares, so a title sits over its "
@@ -22558,6 +22578,9 @@ local function buy_tests()
             for _, c in ipairs(panel._children) do order[#order + 1] = tostring(c.UserData) end
             eq("OW21 the panel's children: the header first, then the list and the footer", table.concat(order, ","),
                 "qm_buy_header,qm_buy_list,qm_buy_footer")
+            -- Not stretched: a stretching group would share its width among the spacer and the row, and the row would not
+            -- start where the list's rows do.
+            check("OW21 the holder does not stretch", holder.Stretch ~= true)
             local function at(row, ud)
                 for i, c in ipairs(row._children) do
                     if c.UserData == ud then return i end
@@ -22579,6 +22602,10 @@ local function buy_tests()
                         { "store", "qm_buy_store", }, { "total", "qm_buy_row_total", }, }) do
                         eq("OW21" .. where .. ": the " .. pair[1] .. " title in its column", at(header, "qm_buy_header_" .. pair[1]),
                             at(head, pair[2]))
+                        -- Aligned as the column's cells, so a right-aligned number ends under the end of its title.
+                        eq("OW21" .. where .. ": the " .. pair[1] .. " title aligned as its column's cells",
+                            header.FindChild("qm_buy_header_" .. pair[1], false).TextAlignment,
+                            head.FindChild(pair[2], false).TextAlignment)
                     end
                     local spacer = holder.FindChild("qm_buy_header_inset", false)
                     check("OW21" .. where .. ": a spacer of the list's padding (5 pixels) before the row", spacer ~= nil
@@ -22765,7 +22792,7 @@ local function buy_tests()
             -- layout working: no header is there, whatever the key says it gave up on, so it is built.
             list.Content.Rect = { X = 5, Y = 0, Width = 710, Height = 400, }
             qm_frame(env)
-            eq("OW24 one failed try at a new width: nothing is taken for done, the next frame tries again", view.buy.header_key,
+            eq("OW24 one failed try at a new width: nothing is taken for done, the next frame tries again", view.buy.header_on,
                 nil)
             recalc_fails = false
             widen(700)
@@ -22784,7 +22811,75 @@ local function buy_tests()
             bw_settle(env, view)
             eq("OW24 and on again with the layout working: the header", titles(), "Stock")
             panel.Recalculate = real_recalc
-            eq("OW24 each failure logged once", qm_count_logs(env, "Buy.header"), 3)
+            -- The list's padding read failing (panel.Rect.X, read when the row is built): a failed build too, not a header
+            -- that sits a padding to the left of its rows. Once: the next frame builds it, spacer and all. For good: no
+            -- header, the list at its full height, BUY_HEAD_TRIES tries and no more; then a width where the read works.
+            local function inset_reads(px, reader)
+                panel.Rect = setmetatable({ Width = px + 30, Height = 400, }, { __index = reader, })
+                panel.RectTransform.NonScaledSize = { X = px + 30, Y = 400, }
+                holder.Rect = { X = 0, Y = 0, Width = px + 30, Height = 22, }
+                holder.RectTransform.NonScaledSize = { X = px + 30, Y = 22, }
+                list.Content.Rect = { X = 5, Y = 0, Width = px, Height = 400, }
+                for _ = 1, 8 do qm_frame(env) end
+            end
+            local logs, reads = qm_count_logs(env, "Buy.header"), 0
+            inset_reads(740, function(_, key)
+                if key ~= "X" then return nil end
+                reads = reads + 1
+                if reads == 1 then error("simulated inset failure once") end
+                return 0
+            end)
+            check("OW24 the padding read failed once: the next frame builds the header, spacer and all", reads > 1
+                and view.buy.header ~= nil and holder.FindChild("qm_buy_header_inset", false) ~= nil, tostring(reads))
+            eq("OW24 and that failure logged once", qm_count_logs(env, "Buy.header"), logs + 1)
+            inset_reads(750, function(_, key)
+                if key == "X" then error("simulated inset failure for good") end
+            end)
+            eq("OW24 the padding read failing for good: no header, the holder out, the list at its full height", shape(),
+                "false/true/" .. tostring(tab.BUY_LIST_SHARE) .. "/nil")
+            eq("OW24 tried BUY_HEAD_TRIES times and no more", view.buy.header_failed ~= nil and view.buy.header_failed.count,
+                tab.BUY_HEAD_TRIES)
+            eq("OW24 and that failure logged once", qm_count_logs(env, "Buy.header"), logs + 2)
+            inset_reads(760, function() return 0 end)
+            eq("OW24 a width where the read works: the header again", titles(), "Stock")
+            -- The holder's size not writable (a RelativeSize that throws, the first of size_panel's size writes) while the
+            -- column goes off: the list is still at its full height, each write being a step of its own, and once the write
+            -- works the off layout is made again when the width changes (a failed change is not left for good).
+            local rt = holder.RectTransform
+            local mt = getmetatable(rt)
+            local stored, old_index, old_newindex = rawget(rt, "RelativeSize"), mt.__index, mt.__newindex
+            local setter_fails = true
+            rawset(rt, "RelativeSize", nil)
+            mt.__index = function(t, key)
+                if key == "RelativeSize" then return stored end
+                return old_index(t, key)
+            end
+            mt.__newindex = function(t, key, value)
+                if key ~= "RelativeSize" then return old_newindex(t, key, value) end
+                if setter_fails then error("simulated RelativeSize failure") end
+                stored = value
+            end
+            env.settings.BuyOwnedColumn.Value = false
+            env.now = env.now + 5
+            bw_settle(env, view)
+            for _ = 1, 8 do qm_frame(env) end
+            eq("OW24 the holder's size not writable, the column off: the list still at its full height", shape(),
+                "false/true/" .. tostring(tab.BUY_LIST_SHARE) .. "/nil")
+            eq("OW24 the failed change to off tried BUY_HEAD_TRIES times", view.buy.header_failed ~= nil
+                and view.buy.header_failed.count, tab.BUY_HEAD_TRIES)
+            setter_fails = false
+            ow_widen(env, view, 790)
+            for _ = 1, 3 do qm_frame(env) end
+            eq("OW24 the write works and the width changes: the off layout is made, nothing left failing",
+                tostring(view.buy.header_on) .. "|" .. tostring(view.buy.header_width) .. "|" .. tostring(view.buy.header_failed),
+                "false|790|nil")
+            rawset(rt, "RelativeSize", stored)
+            mt.__index, mt.__newindex = old_index, old_newindex
+            env.settings.BuyOwnedColumn.Value = true
+            env.now = env.now + 5
+            bw_settle(env, view)
+            eq("OW24 and on again: the header", titles(), "Stock")
+            eq("OW24 each failure logged once", qm_count_logs(env, "Buy.header"), logs + 3)
         end)
 
         run_test("OW27 the header is built when the width, the switch or the texts change and not on other frames: the holder "
@@ -22819,6 +22914,12 @@ local function buy_tests()
             clears = holder.clear_calls
             for _ = 1, 20 do qm_frame(env) end
             eq("OW27 and not again while it stays off", holder.clear_calls, clears)
+            -- The off layout is written again at a new width, so a change to it that failed is not left for good (OW24).
+            ow_widen(env, view, 760)
+            eq("OW27 a new width while it is off: cleared once", holder.clear_calls, clears + 1)
+            clears = holder.clear_calls
+            for _ = 1, 20 do qm_frame(env) end
+            eq("OW27 and then not again", holder.clear_calls, clears)
         end)
 
         run_test("OW25 a price or a total with no unit is the game's amount without it, as it writes it (\"1,500\"); the plain "
