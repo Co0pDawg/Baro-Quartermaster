@@ -83,3 +83,16 @@ column (more digits than the tables above) runs left into the column before it.
 its text needs, from the numbers in `OW_SCREENS` in `tests/run_tests.lua` (the real widths of the picker's labels at each size,
 and the text widths above); `OW20` checks which titles show at each (`Price mk` at 3440x1440 is left out: it is on the edge).
 A new share set must keep the sum at 0.42, so the name column does not move.
+
+### Pinned-first order
+
+With **Pin buttons on the list** (`ManifestPins`) on, `buy_order(pins_on)` in `Lua/buy_tab.lua` derives the Buy list's display
+order from `buy_result.groups` as a single-pass stable partition (pinned item types first, then the rest, each part preserving the
+read's name-then-pid order; the two parts are filled with counters kept by hand, with no `table.insert` and no `table.sort`, and
+`#` is read once per rebuild, never per group; it returns `buy_result.groups` with no copy when the switch is off or nothing
+sold is pinned). `buy_result.groups` itself is never modified so a pin change is not
+treated as a store change and `same_result` can keep comparing reads position by position. The derived order is cached by the
+key `(buy_result, pins_on, item_prefs.version())` and carries a monotonic `stamp` that only advances when `buy_result` or the
+pinned prefix (`1..pinned_n`) changes; a desired-amount change (which also bumps `item_prefs.version()`) or a pin for a type no
+store sells reuses the previous array and stamp and starts no walk. Both `buy_render`'s walk and `step_buy_refresh` walk this
+derived order.

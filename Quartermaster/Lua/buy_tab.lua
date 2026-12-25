@@ -9,8 +9,10 @@
 -- aboard afresh (window.request_count), then fills the cart with the item types below the player's desired amount and the
 -- common crafting materials below their recommended level (materials.lua's target, shared with the Sell tab's Suggest)
 -- within BuySuggestSpend percent of the player's money, and shows only the types below their target, the cart's other
--- types, and the ones to fill that no store here sells. The list
--- is built and brought up to date as the Sell list is:
+-- types, and the ones to fill that no store here sells. With ManifestPins on ("Pin buttons on the list", shared with
+-- the Manifest), item types pinned on the Manifest come first on the Buy list (each part in the read's name-then-pid
+-- order, derived in buy_render without changing buy_result.groups or adding a control to Buy rows; pinned types no
+-- store here sells get no row). The list is built and brought up to date as the Sell list is:
 -- rows built once and kept, at most the window's ROWS_PER_FRAME built and WALK_PER_FRAME item types walked a frame and
 -- BUY_FRAME_BUDGET of work done, only changed texts written. BuyingEnabled (off by default) is the master switch, read
 -- live; nothing here needs selling or the store feature. The aboard column (BuyOwnedColumn, on by default), after the
@@ -60,7 +62,10 @@ M.SUGGEST_SETTING = "BuySuggest"
 -- BuyOwnedColumn (on by default; one not found counts as on) shows the aboard column on each row, and the header row
 -- that names the columns above the list.
 M.OWNED_SETTING = "BuyOwnedColumn"
-M.SWITCHES = { M.BUYING_SETTING, M.BUY_MERCHANT_SETTING, M.SUGGEST_SETTING, M.OWNED_SETTING, }
+-- ManifestPins (the Manifest's own switch, on by default; one not found counts as on): when on, item types pinned on
+-- the Manifest also come first on the Buy list (no star button is added to Buy rows).
+M.PINS_SETTING = "ManifestPins"
+M.SWITCHES = { M.BUYING_SETTING, M.BUY_MERCHANT_SETTING, M.SUGGEST_SETTING, M.OWNED_SETTING, M.PINS_SETTING, }
 M.SWITCH_DEFAULTS = { [M.BUYING_SETTING] = false, [M.BUY_MERCHANT_SETTING] = false, }
 -- The share of the player's money Suggest may spend (a range setting, percent, 10 to 100), read live; SPEND_DEFAULT when
 -- not found, unreadable or not a number (said once in the console).
@@ -126,6 +131,7 @@ local buy_box = nil -- the open yes/no box ({ box, cart, close }), one at a time
 local frame_on = false -- the BuyingEnabled switch as this frame's state check read it
 local frame_suggest = false -- BuySuggest (with buying on) as this frame's state check read it
 local frame_owned = false -- BuyOwnedColumn (with buying on) as this frame's state check read it
+local frame_pins = false -- ManifestPins (with buying on) as this frame's state check read it
 local spend_setting = nil -- the BuySuggestSpend setting, when found
 -- Reads that ended done and that threw, counted: Suggest waits for one after its count.
 local reads_done, reads_failed = 0, 0
@@ -142,6 +148,11 @@ local owned_request, owned_asked_seq, owned_failed, owned_stale = nil, nil, nil,
 -- panel's (Clear, a purchase that bought something, round end). frame_no counts the frames a window is open (M.state),
 -- so a panel tells a frame it was not shown (its tab or window left), which ends its view and its count request.
 local narrow_epoch, frame_no = 0, 0
+-- Pinned-first display order cache (derived from buy_result.groups without mutating it; reset in reset_buy).
+-- order_counter only ever grows and bumps only when the order a walk would show actually changes.
+local EMPTY_GROUPS = {}
+local order_cache = nil -- { result, pins_on, version, groups, count, pinned_n, stamp }
+local order_counter = 0
 
 -- Helpers ---------------------------------------------------------------------------------------------------------
 
@@ -1461,12 +1472,78 @@ local function refresh_buy_group(bv, group, texts)
     end
 end
 
+-- The Buy list's display order for the shown read (buy_result.groups, never modified): with ManifestPins on, a stable
+-- partition putting pinned item types first (each part keeping the read's name-then-pid order); otherwise the read's
+-- own groups table with no copy. Cached by (buy_result, pins_on, item_prefs.version); stamp advances only when the
+-- order a walk would show has changed, so a desired-amount change or a pin for an unsold type starts no walk.
+local function buy_order(pins_on)
+    if buy_result == nil then return EMPTY_GROUPS, 0, 0 end
+    pins_on = pins_on == true
+    local pver = 0
+    if pins_on and win.item_prefs ~= nil then
+        local v = win.try("Buy.pins", win.item_prefs.version)
+        pver = type(v) == "number" and v or false
+    end
+    local prev = order_cache
+    if prev ~= nil and prev.result == buy_result and prev.pins_on == pins_on and prev.version == pver then
+        return prev.groups, prev.count, prev.stamp
+    end
+    local raw = buy_result.groups
+    local groups, count, pinned_n = raw, #raw, 0
+    if pins_on and pver ~= false and win.item_prefs ~= nil then
+        local ok, built, built_n, built_pinned = pcall(function()
+            local pinned = win.item_prefs.pinned_set()
+            if pinned == nil or next(pinned) == nil then return raw, count, 0 end
+            -- Counted by hand, not by #: MoonSharp counts a list again after each append (tablet.lua:841).
+            local pinned_list, pn = {}, 0
+            local other_list, on = {}, 0
+            for i = 1, count do
+                local group = raw[i]
+                if pinned[string.lower(tostring(group.pid))] then
+                    pn = pn + 1
+                    pinned_list[pn] = group
+                else
+                    on = on + 1
+                    other_list[on] = group
+                end
+            end
+            if pn == 0 then return raw, count, 0 end
+            for i = 1, on do pinned_list[pn + i] = other_list[i] end
+            return pinned_list, pn + on, pn
+        end)
+        if ok then
+            groups, count, pinned_n = built, built_n, built_pinned
+        else
+            log_error_once("Buy.pins", built)
+            groups, count, pinned_n = raw, count, 0
+        end
+    end
+    local same = prev ~= nil and prev.result == buy_result and prev.pinned_n == pinned_n
+    if same then
+        local prev_groups = prev.groups
+        for i = 1, pinned_n do
+            if prev_groups[i] ~= groups[i] then
+                same = false
+                break
+            end
+        end
+    end
+    if same then
+        order_cache = { result = buy_result, pins_on = pins_on, version = pver,
+            groups = prev.groups, count = prev.count, pinned_n = pinned_n, stamp = prev.stamp, }
+    else
+        order_counter = order_counter + 1
+        order_cache = { result = buy_result, pins_on = pins_on, version = pver,
+            groups = groups, count = count, pinned_n = pinned_n, stamp = order_counter, }
+    end
+    return order_cache.groups, order_cache.count, order_cache.stamp
+end
+
 -- One frame of bringing the rows' texts up to date after the cart changed, or a new count or desired amount did (the
--- aboard column): the item types a click changed first, then every other in the list's order, until the frame's budget
--- has passed. Returns whether it is done.
-local function step_buy_refresh(bv, texts, deadline)
+-- aboard column): the item types a click changed first, then every other in the list's order (pinned first when
+-- ManifestPins is on), until the frame's budget has passed. Returns whether it is done.
+local function step_buy_refresh(bv, texts, deadline, groups, count)
     local r = bv.refresh
-    local groups = buy_result ~= nil and buy_result.groups or {}
     local by_pid = buy_result ~= nil and buy_result.by_pid or {}
     local did = false
     while r.ti <= #r.touched do
@@ -1480,7 +1557,7 @@ local function step_buy_refresh(bv, texts, deadline)
             did = true
         end
     end
-    while r.next <= #groups do
+    while r.next <= count do
         if did and win.clock() >= deadline then return false end
         local group = groups[r.next]
         r.next = r.next + 1
@@ -1492,12 +1569,14 @@ local function step_buy_refresh(bv, texts, deadline)
     return true
 end
 
--- Brings the Buy list up to date with the last read, the cart, the search text and the category, as the Sell list
--- is; and the footer with the cart's count and total and the player's money. A new read, search or category starts a
--- walk over the list; a cart change alone, or a new count or desired amount, only brings the texts up to date, the item
--- types clicked first. Both are spread over frames by BUY_FRAME_BUDGET. The Suggest button is shown with suggest_on,
--- live; a click waiting goes on here (suggest_step).
-local function buy_render(view, bv, suggest_on, owned_on)
+-- Brings the Buy list up to date with the last read, the cart, the search text, the category and the pinned-first
+-- order (buy_order, when ManifestPins is on), as the Sell list is; and the footer with the cart's count and total and
+-- the player's money. A new read, search, category, narrowed view or changed pinned order (a sold type pinned or
+-- unpinned, or ManifestPins toggled with something sold pinned) starts a walk over the list; a cart change alone, or a
+-- new count or desired amount (or a pin for an unsold type), starts no walk and only brings the texts up to date when
+-- needed, the item types clicked first. Both are spread over frames by BUY_FRAME_BUDGET. The Suggest button is shown
+-- with suggest_on, live; a click waiting goes on here (suggest_step).
+local function buy_render(view, bv, suggest_on, owned_on, pins_on)
     local texts = get_texts()
     local deadline = win.clock() + M.BUY_FRAME_BUDGET
     local width = bv.list.Content.Rect.Width
@@ -1510,6 +1589,7 @@ local function buy_render(view, bv, suggest_on, owned_on)
         bv.layout, bv.layout_full, bv.walk, bv.refresh, bv.shown_version = nil, false, nil, nil, nil
         bv.cart_fit, bv.footer_version = nil, nil
     end
+    local order_groups, order_count, order_stamp = buy_order(pins_on)
     -- The header row (BuyOwnedColumn on) over the columns just worked out, and the panel sized for it; a failure is logged
     -- once and leaves the list as it is.
     win.try("Buy.header", function() set_header(bv, owned_on, texts) end)
@@ -1603,7 +1683,7 @@ local function buy_render(view, bv, suggest_on, owned_on)
         bv.footer_version, bv.footer_cart, bv.footer_balance = buy_version, cart_version, balance_version
     end
     if bv.shown_version ~= buy_version or bv.shown_query ~= view.query or bv.shown_category ~= view.category
-        or bv.shown_narrow ~= (narrow or false) then
+        or bv.shown_narrow ~= (narrow or false) or bv.shown_pins ~= order_stamp then
         -- Narrowed or widened only (Suggest's click, or Show all): the rows the click changed are still brought up to
         -- date first, then the list is walked again.
         local touched_first = bv.shown_version == buy_version and bv.shown_query == view.query
@@ -1611,7 +1691,7 @@ local function buy_render(view, bv, suggest_on, owned_on)
         bv.shown_version, bv.shown_query, bv.shown_category, bv.shown_cart = buy_version, view.query, view.category,
             cart_version
         bv.shown_narrow = narrow or false
-        bv.shown_owned = owned_version
+        bv.shown_owned, bv.shown_pins = owned_version, order_stamp
         bv.walk, bv.refresh, bv.need_walk = nil, nil, true
         if touched_first then bv.refresh = { touched = buy_touched, ti = 1, next = 1, done = {}, } end
         buy_touched = {}
@@ -1625,11 +1705,11 @@ local function buy_render(view, bv, suggest_on, owned_on)
     elseif not bv.dirty then
         return
     end
-    if bv.refresh ~= nil and step_buy_refresh(bv, texts, deadline) then bv.refresh = nil end
+    if bv.refresh ~= nil and step_buy_refresh(bv, texts, deadline, order_groups, order_count) then bv.refresh = nil end
     local walk = bv.walk
     if walk == nil and bv.need_walk then
         walk = { next = 1, shown = 0, placed = {}, keys = {}, n = 0, q = win.manifest.query_key(view.query),
-            cat = view.category, mi = 1, }
+            cat = view.category, mi = 1, groups = order_groups, count = order_count, }
         -- Narrowed, an empty search shows only the view's item types, with Suggest's lines and the ones to fill
         -- no store here sells; a search covers the whole list.
         if narrow ~= nil and walk.q == "" then walk.narrow, walk.info, walk.missing = narrow.pids, narrow.info, narrow.missing end
@@ -1639,9 +1719,9 @@ local function buy_render(view, bv, suggest_on, owned_on)
     end
     if walk ~= nil then
         walk.built = 0
-        local groups = buy_result ~= nil and buy_result.groups or {}
+        local groups, count = walk.groups, walk.count
         local walked = 0
-        while walk.next <= #groups do
+        while walk.next <= count do
             if walked >= win.WALK_PER_FRAME then break end
             if walked > 0 and win.clock() >= deadline then break end
             walked = walked + 1
@@ -1653,7 +1733,7 @@ local function buy_render(view, bv, suggest_on, owned_on)
             end
             walk.next = walk.next + 1
         end
-        local missing = walk.next > #groups and walk.missing or nil
+        local missing = walk.next > count and walk.missing or nil
         while missing ~= nil and walk.mi <= #missing do
             local m = missing[walk.mi]
             if win.manifest.matches_category(m, walk.cat) then
@@ -1674,7 +1754,7 @@ local function buy_render(view, bv, suggest_on, owned_on)
             end
             walk.mi = walk.mi + 1
         end
-        if walk.next <= #groups or (missing ~= nil and walk.mi <= #missing) then
+        if walk.next <= count or (missing ~= nil and walk.mi <= #missing) then
             if not bv.layout_full and walk.n > (walk.applied or 0) then ui.append_layout(bv, walk) end
             bv.dirty = true
             return
@@ -1758,6 +1838,7 @@ local function reset_buy()
     narrow_epoch = narrow_epoch + 1
     owned_ask_reads, owned_data, owned_request, owned_failed = nil, nil, nil, nil
     owned_version = owned_version + 1
+    order_cache = nil
 end
 
 -- Whether a purchase may be made now (buy.status), the player's money and the delivery the setting gives, checked at
@@ -1910,6 +1991,7 @@ function M.state(now)
     frame_on = buying_on()
     frame_suggest = frame_on and switch_on(M.SUGGEST_SETTING)
     frame_owned = frame_on and switch_on(M.OWNED_SETTING)
+    frame_pins = frame_on and switch_on(M.PINS_SETTING)
     if frame_on then
         step_buy_status(now)
     elseif buy_state ~= "off" then
@@ -1934,7 +2016,7 @@ function M.build(view)
 end
 
 function M.render(view, bv)
-    buy_render(view, bv, frame_suggest, frame_owned)
+    buy_render(view, bv, frame_suggest, frame_owned, frame_pins)
     return bv.dirty
 end
 
@@ -1977,12 +2059,14 @@ function M.get_buy()
         reads = reads_done, }
 end
 
+M.pinned_order = buy_order
+
 -- window: the window's module (tablet.lua), loaded and installed. Resets the tab, reaches the purchase's types and
 -- statics (a failure is logged once and greys the tab), finds the settings and adds the tab to the window.
 function M.install(window)
     win, ui = window, window.ui
     texts_cache = nil
-    frame_on, frame_suggest, frame_owned = false, false, false
+    frame_on, frame_suggest, frame_owned, frame_pins = false, false, false, false
     owned_rows, owned_amounts, owned_stale = nil, nil, false
     reset_buy()
     reads_done, reads_failed = 0, 0
