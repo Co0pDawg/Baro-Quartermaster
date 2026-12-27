@@ -26,6 +26,8 @@ return {
     { name = "sell_tab", parent = "tablet", },
     -- The window's Buy tab (off until BuyingEnabled is turned on).
     { name = "buy_tab", parent = "tablet", },
+    -- The window's Heal tab (shown only at an outpost).
+    { name = "heal_tab", parent = "tablet", },
     -- Organize buttons on storage cabinets.
     { name = "organize", },
 }

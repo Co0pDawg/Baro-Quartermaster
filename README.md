@@ -22,11 +22,12 @@ Requirements:
 Three features in one package:
 
 - **Sell by quality.** On the store's **Sell** and **Submarine** tabs, an item with copies of different qualities gets one line per quality under its row, with `[-]` and `[+]` to choose how many copies of each quality to sell. Selling removes exactly the copies you chose, and prices are the game's own. The owned text shows the quality split (for example `Owned: 7 (5 Normal, 2 Masterwork)`). Genetic material is split the same way, by taint instead of quality. The store's **Buy** tab is never changed.
-- **Quartermaster Tablet.** A handheld item you craft at the fabricator from 1 Handheld Itemfinder and 1 FPGA circuit (no store sells it, and it needs no battery). Its window has four tabs, one of them off until you turn it on:
+- **Quartermaster Tablet.** A handheld item you craft at the fabricator from 1 Handheld Itemfinder and 1 FPGA circuit (no store sells it, and it needs no battery). Its window has five tabs, one of them off until you turn it on:
   - **Manifest:** a searchable list of the items aboard your sub and in your crew's inventories, split by quality and by condition (empty, low, partly used), with category icons, a line for each holder (crew member, container and room, or loose in a room), a **Locate** button, a **Pin** star on each row (pinned item types stay at the top of the Manifest and the Buy list, and stay listed at 0 on the Manifest when none are left), and a **Desired amount** on each expanded row (shown as `usable/desired`, orange when short; types with a number above 0 stay listed at 0 when none are left).
   - **Item Finder:** the tablet's own item finder.
   - **Sell:** sells your sub's items to the stores of a docked outpost without opening the store, with a **Suggest** button that fills the cart with surplus crafting materials and anything above its desired amount. It asks before it sells.
   - **Buy** (off by default): buys from every store at a docked outpost without opening them, cheapest store first, delivered to your sub's cargo room at once in single player and with the next round in multiplayer. Item types pinned on the Manifest also show first on the Buy list while **Pin buttons on the list** is on (by name, above the unpinned ones; no star button on Buy rows, and pinned types no store here sells get no row). A header row names the columns, and each row shows how many of that item are **aboard** (the Manifest's count, `12`; with a desired amount, `8/10`, orange while short), so you can see what you are low on. Its **Suggest** button fills the cart with the common crafting materials you are low on and anything below its desired amount, within a share of your money. It asks before it buys.
+  - **Heal** (single player): at an outpost with a doctor, one button heals the whole crew for the doctor's own price, without walking there. Hidden away from outposts; greyed with why when there is no doctor or the outpost is hostile.
 
   Hold the tablet to open its window, or press the **Manifest hotkey** (`F5` by default) to open it without holding one. By default the hotkey needs a tablet aboard your sub.
 - **Organize.** Two buttons on storage cabinets that have bottom slots for containers. **Organize** keeps one stack of each item in the cabinet, puts the extras in the containers in its bottom slots, and sorts it. The **sort order** button cycles the cabinet's sort order (name, category, quantity, quality, condition) and each cabinet remembers its own. Organize is built never to drop items: a move the game refuses is retried in another slot, and if anything would be left out, every moved item goes back.
@@ -70,12 +71,14 @@ A container picked by hand (a crate, a toolbox) moves with what is in it and cou
 
 - The Lua logic has offline tests run under MoonSharp, the Lua engine LuaCs uses.
 - In game: played in a single-player campaign for several days, with the Outpost add-on's terminal, outpost list and Transfer, Trade and Manager tabs (taxes collected, an expedition sent, the catalogs issued). The checklist is in [TESTING.md](TESTING.md).
+- The Heal tab has not been tried in the game yet.
 - Multiplayer is not yet confirmed.
 
 ## Compatibility and known limits
 
 - The **Where is my items** mod ([Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3823602077)) also shows the marks when you press **Locate**; it is not needed.
 - Sell prices ignore quality (vanilla pricing).
+- The Heal tab works in single player only; in multiplayer it is greyed.
 - In multiplayer, two players selling the same submarine item at the same moment can both be paid for it, and if a crewmate picks up the chosen submarine item before the server processes your sale, the server still removes that item and pays you.
 - If any patch or game member fails to register on a future game version, the mod rolls back all its patches, logs one line to the console and leaves the store vanilla.
 - More limits and multiplayer details are in [docs/features.md](docs/features.md).
