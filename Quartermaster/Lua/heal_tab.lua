@@ -7,8 +7,8 @@
 -- money or touches an affliction.
 --
 -- Shown only at an outpost: hidden while HealTab is off or the crew's sub is not docked at one; greyed with why with no
--- living doctor there, a hostile one, or in multiplayer. Live otherwise; what stops the healing then (nobody hurt, too
--- little money, a doctor who is busy) is said on the panel.
+-- living doctor there, a hostile one, or in multiplayer (and anywhere once it is off for the load). Live otherwise; what
+-- stops the healing then (nobody hurt, too little money, a doctor who is busy) is said on the panel.
 --
 -- Multiplayer is off on purpose. The clinic's requests to the server (TreatAllButtonAction, HealAllButtonAction) need C#
 -- callbacks LuaCs cannot make from a Lua function (Action<CallbackOnlyRequest>, Action<HealRequest>), the server heals and
@@ -32,7 +32,7 @@ M.HEAL_SETTING = "HealTab"
 -- Seconds between looks at the outpost and its doctor (state, while a window is open) and between reads of what the
 -- crew's healing costs (read, while the tab is shown).
 M.STATUS_INTERVAL = 0.5
-M.QUOTE_INTERVAL = 0.5
+M.QUOTE_INTERVAL = 0.2 -- short: bleeding raises the price, and a click on an old one is refused
 -- Seconds the button does nothing after a click. One treatment can leave wounds behind (the game spreads an affliction's
 -- largest strength over every limb that has it, CharacterHealth.ReduceMatchingAfflictions), which a double click would
 -- pay for again.
@@ -41,7 +41,8 @@ M.MESSAGE_COLOR = { 117, 211, 86, 255, }
 
 M.CLINIC_CLASS = "Barotrauma.MedicalClinic"
 -- The clinic's private methods used here.
-M.CLINIC_METHODS = { "GetAllAfflictions", "ClearPendingHeals", "AddEverythingToPending", "HealAllPending", }
+M.CLINIC_METHODS = { "GetAllAfflictions", "ClearPendingHeals", "AddEverythingToPending", "HealAllPending",
+    "IsOutpostInCombat", }
 M.TYPES = { "Barotrauma.CharacterInfo", "Barotrauma.CharacterHealth", "Barotrauma.MedicalClinic+NetAffliction",
     "Barotrauma.MedicalClinic+NetCrewMember", }
 
@@ -81,9 +82,9 @@ local function get_texts()
             button = text("quartermaster.healbutton", "Heal crew"),
             button_price = text("quartermaster.healbuttonprice", "Heal crew for [money]"),
             done = text("quartermaster.healdone", "Healed [count] crew for [money]."),
-            changed = text("quartermaster.healchanged",
-                "The price went up to [money], so nobody was healed. Click again to pay it."),
-            failed = text("quartermaster.healfailed", "The healing went wrong. See the console (F3)."),
+            changed = text("quartermaster.healchanged", "The price went up, so nobody was healed."),
+            failed = text("quartermaster.healfailed",
+                "The healing went wrong, and your money may have been taken. See the console (F3)."),
             -- The game's own words for its refusal (MedicalClinicUI.cs).
             refused = text("medicalclinic.healrefused",
                 "Due to an ongoing incident at the outpost the medics are currently too busy to help your crew."),
@@ -94,7 +95,7 @@ end
 
 -- The game's clinic ------------------------------------------------------------------------------------------------
 
--- Whether the outpost's doctor would open the clinic now: "ok"; "busy" (hurt, stunned, fighting, fleeing or fixing);
+-- Whether the outpost's doctor would open the clinic now: "ok"; "busy" (unconscious, stunned, fighting, fleeing or fixing);
 -- "hostile" (the outpost's faction is); "nodoctor". A doctor is whoever has the clinic as its interaction, whatever the
 -- NPC. Character.ShouldShowCustomInteractText holds the game's own two tests for it (Character.cs:835-838; NPCInteract,
 -- CampaignMode.cs:1352-1355), without the distance.
@@ -144,19 +145,21 @@ local function read_quote(c)
     return { total = total, hurt = hurt, balance = c.GetBalance(), }
 end
 
--- Heals everyone for at most offered, the price the player saw. The doctor and the price are read again first, so a click
--- that will not heal leaves the clinic's list (the picks made at the doctor) alone; then the list is filled, checked and
--- paid within this one call, so nothing can change in between. It is emptied first: a pick left in it for wounds healed
--- since would be charged too (AddEverythingToPending replaces only crew who are hurt now). Returns what happened
--- ("done", "changed", "short", "healthy", "refused", or a find_status answer) and the count and the total it is about.
--- Raises when the clinic does, its list left empty.
+-- Heals everyone for at most offered, the price the player saw. The doctor, the price, the money and the game's reason to
+-- refuse are read again first, so a click they stop leaves the clinic's list (the picks made at the doctor) alone; then
+-- the list is filled, checked and paid within this one call, so nothing can change in between. It is emptied first: a
+-- pick left in it for wounds healed since would be charged too (AddEverythingToPending replaces only crew who are hurt
+-- now). Returns what happened ("done", "changed", "short", "healthy", "refused", "read_failed", or a find_status answer)
+-- and, for "done", how many were healed and for how much. Raises when the clinic does, its list left empty.
 local function treat(offered)
     local state, c = find_status()
     if state ~= "ok" then return state end
-    local now = read_quote(c)
+    local now = win.try("Heal.quote", function() return read_quote(c) end)
+    if now == nil then return "read_failed" end
     if now.hurt == 0 then return "healthy" end
-    if now.total > offered then return "changed", now.hurt, now.total end
     if now.balance < now.total then return "short" end
+    if now.total > offered then return "changed" end
+    if c.IsOutpostInCombat() then return "refused" end
     local outcome
     local count, total = 0, 0
     local ok, err = pcall(function()
@@ -186,8 +189,8 @@ local function treat(offered)
         local on_update = c.OnUpdate
         if on_update ~= nil then on_update() end
     end)
-    if not ok then error(err, 0) end
     if not ok_clear then win.log_error_once("Heal.refresh", err_clear) end
+    if not ok then error(err, 0) end
     return outcome, count, total
 end
 
@@ -218,8 +221,8 @@ local function heal_click(offered)
         win.log_error_once("Heal.treat (the tab is now off until cl_reloadlua)", outcome)
         available = false
         tell(texts.failed)
-    elseif outcome == "done" or outcome == "changed" then
-        tell(ui.fill(texts[outcome], count, ui.format_money(total)))
+    elseif outcome == "done" then
+        tell(ui.fill(texts.done, count, ui.format_money(total)))
     elseif outcome ~= "away" then -- away: undocked meanwhile, and the tab goes with it
         tell(texts[outcome] or texts.tip[outcome])
     end

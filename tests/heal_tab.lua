@@ -11,7 +11,8 @@ return function(h)
     local qm_frame, qm_think, md_look = h.qm_frame, h.qm_think, h.md_look
     local MEDICAL, NONE = 8, 0 -- CampaignMode.InteractionType
 
-    -- opts: multiplayer; money (1000); no_doctor; missing (a clinic method the game no longer has).
+    -- opts: multiplayer; money (1000); no_doctor; missing (a clinic method the game no longer has);
+    -- no_success (the answer Success gone).
     -- W.hurt(character, { { price, left = price of what one treatment leaves behind }, ... }) wounds a crew member.
     -- W.clinic, W.doctor, W.wallet (the bank), W.paid (each sum taken), W.updates (the clinic list's length at each
     -- OnUpdate), W.pending (the clinic's own list), W.fighting (the outpost fights the crew), W.fail (a clinic call that
@@ -20,6 +21,7 @@ return function(h)
     local function heal_world(opts)
         opts = opts or {}
         local env = h.new_env({ multiplayer = opts.multiplayer == true, })
+        if opts.no_success then env.enums["Barotrauma.MedicalClinic+HealRequestResult"].Success = nil end
         if opts.missing ~= nil then env.missing_member = "Barotrauma.MedicalClinic." .. opts.missing end
         env.load_mod()
         local W = h.sl_world(env)
@@ -67,6 +69,7 @@ return function(h)
             if W.fail == "quote" then error("simulated quote failure", 0) end
             return wounds_of(health)
         end
+        function private.IsOutpostInCombat() return W.fighting == true end
         function private.ClearPendingHeals() W.pending = {} end
         -- InsertPendingCrewMember: a hurt crew member's entry replaces the one in the list; a healthy one's is left.
         function private.AddEverythingToPending()
@@ -86,7 +89,7 @@ return function(h)
         local results = env.enums["Barotrauma.MedicalClinic+HealRequestResult"]
         function private.HealAllPending(force, client)
             assert(force == nil and client == nil, "HealAllPending called with arguments")
-            if W.fighting then return results.Refused end
+            if W.fighting or W.answer_refused then return results.Refused end
             if W.before_pay ~= nil then W.before_pay() end
             local cost = clinic.GetTotalCost()
             if cost > W.wallet then return results.InsufficientFunds end
@@ -291,7 +294,7 @@ return function(h)
         W.hurt(W.captain, { { 100, }, { 25, }, })
         W.view.heal.button.OnClicked()
         eq("HT6 up: not paid", paid(W), "")
-        eq("HT6 up: said", message(W), "The price went up to 125 mk, so nobody was healed. Click again to pay it.")
+        eq("HT6 up: said", message(W), "The price went up, so nobody was healed.")
         step(W, 1.1)
         eq("HT6 the new price", button(W), "Heal crew for 125 mk/true")
         W.hurt(W.captain, { { 60, }, })
@@ -303,7 +306,14 @@ return function(h)
         local real = W.clinic.GetTotalCost
         W.clinic.GetTotalCost = function() return real() + 1 end
         W.view.heal.button.OnClicked()
-        eq("HT6 the clinic's total higher", paid(W) .. "/" .. #W.pending, "60/0")
+        eq("HT6 the clinic's total higher", paid(W) .. "/" .. #W.pending .. "/" .. message(W),
+            "60/0/The price went up, so nobody was healed.")
+        W.clinic.GetTotalCost = real
+        -- Up and past the money: the money is what is said.
+        step(W, 1.1)
+        W.hurt(W.captain, { { 5000, }, })
+        W.view.heal.button.OnClicked()
+        eq("HT6 up past the money", paid(W) .. "/" .. message(W), "60/Not enough money to heal the crew.")
     end)
 
     run_test("HT7 the clinic's list: a pick made at the doctor is left alone while the tab is shown, and one for wounds "
@@ -340,11 +350,18 @@ return function(h)
         W.hurt(W.captain, { { 100, }, })
         open_tab(W)
         W.fighting = true
+        W.pending = { { CharacterInfoID = 2, Afflictions = { { Price = 500, }, }, }, }
         W.view.heal.button.OnClicked()
-        eq("HT8 refused: nothing paid, the list empty", paid(W) .. "/" .. #W.pending, "/0")
+        eq("HT8 refused: nothing paid, the picks at the doctor kept", paid(W) .. "/" .. #W.pending, "/1")
         eq("HT8 refused: the game's words", message(W),
             "Due to an ongoing incident at the outpost the medics are currently too busy to help your crew.")
         W.fighting = false
+        step(W, 1.1)
+        W.answer_refused = true
+        W.view.heal.button.OnClicked()
+        eq("HT8 refused by the clinic alone: nothing paid, the list empty", paid(W) .. "/" .. #W.pending, "/0")
+        check("HT8 refused by the clinic alone: said", message(W):find("ongoing incident", 1, true) ~= nil)
+        W.answer_refused = nil
         -- Busy: the tab stays, with no price.
         W.doctor.ShouldShowCustomInteractText = false
         step(W, 1.1)
@@ -378,6 +395,16 @@ return function(h)
             ShouldShowCustomInteractText = true, }
         step(W)
         eq("HT8 a second doctor", md_look(W.view.tab_buttons.heal), "visible/true")
+        -- A busy one and then one who will not talk: busy, in either order.
+        local list = Character.CharacterList
+        local busy = { ID = 52, CampaignInteractionType = MEDICAL, AllowCustomInteract = true, }
+        local hostile = { ID = 53, CampaignInteractionType = MEDICAL, AllowCustomInteract = false, }
+        for _, two in ipairs({ { busy, hostile, }, { hostile, busy, }, }) do
+            Character.CharacterList = two
+            step(W)
+            eq("HT8 busy and hostile", Quartermaster.heal_tab.get_heal().status, "busy")
+        end
+        Character.CharacterList = list
     end)
 
     run_test("HT9 undocked, multiplayer or switched off between the price and the click: nothing paid", function()
@@ -418,10 +445,17 @@ return function(h)
         W.fail = nil
         step(W)
         eq("HT10 read again", button(W), "Heal crew for 100 mk/true")
+        -- The price unreadable at the click: said, nothing paid, the tab still on.
+        W.fail = "quote"
+        W.view.heal.button.OnClicked()
+        eq("HT10 unread at the click", paid(W) .. "/" .. message(W), "/Could not read the price. See the console (F3).")
+        W.fail = nil
+        step(W, 1.1)
+        eq("HT10 unread at the click: still on", button(W), "Heal crew for 100 mk/true")
         W.fail = "heal"
         local click = W.view.heal.button.OnClicked
         click()
-        eq("HT10 the heal raised", message(W), "The healing went wrong. See the console (F3).")
+        eq("HT10 the heal raised", message(W), "The healing went wrong, and your money may have been taken. See the console (F3).")
         eq("HT10 logged once", h.qm_count_logs(env, "Heal.treat", "simulated heal failure"), 1)
         eq("HT10 paid once, the list empty", paid(W) .. "/" .. #W.pending, "100/0")
         W.fail = nil
@@ -439,7 +473,7 @@ return function(h)
         A.fail = "add"
         A.view.heal.button.OnClicked()
         eq("HT10 the add raised", paid(A) .. "/" .. #A.pending .. "/" .. message(A),
-            "/0/The healing went wrong. See the console (F3).")
+            "/0/The healing went wrong, and your money may have been taken. See the console (F3).")
         local U = heal_world()
         U.hurt(U.captain, { { 100, }, })
         open_tab(U)
@@ -459,7 +493,7 @@ return function(h)
         K.view.heal.button.OnClicked()
         step(K)
         eq("HT10 an unknown answer: said and off", message(K) .. "/" .. md_look(K.view.tab_buttons.heal),
-            "The healing went wrong. See the console (F3)./visible/false")
+            "The healing went wrong, and your money may have been taken. See the console (F3)./visible/false")
         -- The window turned the tab off (its state raised): a button left on screen does nothing.
         local B = heal_world()
         B.hurt(B.captain, { { 100, }, })
@@ -493,6 +527,9 @@ return function(h)
         eq("HT11 greyed", md_look(W.view.tab_buttons.heal) .. "/" .. W.view.tab_buttons.heal.ToolTip.SanitizedValue,
             "visible/false/Healing from the window is not available. See the console (F3).")
         eq("HT11 said once", h.qm_count_logs(env, "Heal setup", "HealAllPending"), 1)
+        local E = heal_world({ no_success = true, })
+        eq("HT11 an answer renamed: greyed", md_look(E.view.tab_buttons.heal), "visible/false")
+        eq("HT11 an answer renamed: said once", h.qm_count_logs(E.env, "Heal setup", "an enum has changed"), 1)
         W.view.tab_buttons.sell.OnClicked()
         qm_frame(env)
         eq("HT11 Sell works", W.view.tab, "sell")
@@ -513,6 +550,18 @@ return function(h)
         check("HT12 left and back: gone", said(W):find("Healed", 1, true) == nil)
         Quartermaster.tablet.round_end()
         eq("HT12 the round's end", Quartermaster.heal_tab.get_heal().status, "away")
+        -- A click just before the round's end does not lock the next round's.
+        W.hurt(W.captain, { { 100, }, })
+        step(W, 1.1)
+        W.view.heal.button.OnClicked()
+        Quartermaster.tablet.round_end()
+        W.hurt(W.captain, { { 100, }, })
+        W.env.now = W.env.now + 0.1
+        qm_frame(env)
+        if W.view.tab ~= "heal" then open_tab(W) end
+        qm_frame(env)
+        eq("HT12 no lock left", button(W), "Heal crew for 100 mk/true")
+        check("HT12 no message left", said(W):find("Healed", 1, true) == nil)
     end)
 
     run_test("HT13 English.xml has the Heal tab's texts as the code says them when the file has none", function()

@@ -168,8 +168,8 @@
   <quartermaster.healbutton>Heal crew</quartermaster.healbutton>
   <quartermaster.healbuttonprice>Heal crew for [money]</quartermaster.healbuttonprice>
   <quartermaster.healdone>Healed [count] crew for [money].</quartermaster.healdone>
-  <quartermaster.healchanged>The price went up to [money], so nobody was healed. Click again to pay it.</quartermaster.healchanged>
-  <quartermaster.healfailed>The healing went wrong. See the console (F3).</quartermaster.healfailed>
+  <quartermaster.healchanged>The price went up, so nobody was healed.</quartermaster.healchanged>
+  <quartermaster.healfailed>The healing went wrong, and your money may have been taken. See the console (F3).</quartermaster.healfailed>
   <Quartermaster.BuyingEnabled.DisplayName>Buy tab in the window</Quartermaster.BuyingEnabled.DisplayName>
   <Quartermaster.BuyingEnabled.Description>Adds a Buy tab that buys from every store at the docked outpost without opening the store.</Quartermaster.BuyingEnabled.Description>
   <Quartermaster.BuyingEnabled.Tooltip>When on, the window has a Buy tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what every store there sells, cheapest store first, with how many are left and the price; pick how many and click Buy once. The game's own purchase is used, so prices, stock and reputation are the store's. When off, the tab is gone and a purchase waiting for Yes or No is cancelled. Off by default.</Quartermaster.BuyingEnabled.Tooltip>

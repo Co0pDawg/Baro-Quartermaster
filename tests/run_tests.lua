@@ -504,7 +504,7 @@ local function new_env(opts)
         ["Barotrauma.CrewManager"] = { GetCharacters = true, },
         -- The Heal tab's types (heal_tab.lua): the clinic's private methods (MedicalClinic.cs), the rest public.
         ["Barotrauma.MedicalClinic"] = { GetAllAfflictions = true, ClearPendingHeals = true, AddEverythingToPending = true,
-            HealAllPending = true, },
+            HealAllPending = true, IsOutpostInCombat = true, },
         ["Barotrauma.MedicalClinic+NetAffliction"] = {},
         ["Barotrauma.MedicalClinic+NetCrewMember"] = {},
         ["Barotrauma.CharacterInfo"] = {},
