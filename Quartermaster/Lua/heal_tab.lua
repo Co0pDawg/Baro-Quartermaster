@@ -52,9 +52,9 @@ local Level, InteractionType, HealResult = nil, nil, nil
 local available = false -- the types and the clinic's methods were reached, and no treatment has raised
 local texts_cache = nil
 local status, clinic, checked = "away", nil, nil -- find_status's answer, and when it was asked
-local quote, quoted = nil, nil -- the last read of the price ({ total, hurt, balance }, or { failed = true }), and when
+local quote, quoted = nil, nil -- the last read of the price ({ total, hurt, balance, fighting }, or { failed = true }), and when
 local locked_until = nil
-local last_message = nil -- what the last click did, when that stays true, kept on the panel until the tab is left
+local last_message = nil -- what the last click healed, kept on the panel until the next click or the tab is left
 
 local function text(tag, fallback)
     return shared.text(win.try, tag, fallback)
@@ -126,8 +126,9 @@ local function find_status()
     return "ok", campaign.MedicalClinic
 end
 
--- What the doctor would charge to heal everyone now: { total, hurt (how many crew), balance }. Read only: the clinic's
--- list, which the doctor's own window shows, is left alone.
+-- What the doctor would charge to heal everyone now: { total, hurt (how many crew), balance, fighting (the outpost fights
+-- the crew, which the clinic refuses to heal) }. Read only: the clinic's list, which the doctor's own window shows, is
+-- left alone.
 local function read_quote(c)
     local total, hurt = 0, 0
     for info in iter_clr(c.GetCrewCharacters()) do
@@ -142,7 +143,7 @@ local function read_quote(c)
             if n > 0 then hurt = hurt + 1 end
         end
     end
-    return { total = total, hurt = hurt, balance = c.GetBalance(), }
+    return { total = total, hurt = hurt, balance = c.GetBalance(), fighting = c.IsOutpostInCombat(), }
 end
 
 -- Heals everyone for at most offered, the price the player saw. The doctor, the price, the money and the game's reason to
@@ -150,16 +151,17 @@ end
 -- the list is filled, checked and paid within this one call, so nothing can change in between. It is emptied first: a
 -- pick left in it for wounds healed since would be charged too (AddEverythingToPending replaces only crew who are hurt
 -- now). Returns what happened ("done", "changed", "short", "healthy", "refused", "read_failed", or a find_status answer)
--- and, for "done", how many were healed and for how much. Raises when the clinic does, its list left empty.
+-- and, for "done", how many were healed and for how much. Raises when the clinic does once its list is touched, which is
+-- left empty.
 local function treat(offered)
     local state, c = find_status()
     if state ~= "ok" then return state end
     local now = win.try("Heal.quote", function() return read_quote(c) end)
     if now == nil then return "read_failed" end
     if now.hurt == 0 then return "healthy" end
+    if now.fighting then return "refused" end
     if now.balance < now.total then return "short" end
     if now.total > offered then return "changed" end
-    if c.IsOutpostInCombat() then return "refused" end
     local outcome
     local count, total = 0, 0
     local ok, err = pcall(function()
@@ -196,8 +198,8 @@ end
 
 -- The tab ----------------------------------------------------------------------------------------------------------
 
--- Says what a click did. keep: also on the panel; not a reason such as too little money, which the panel itself shows as
--- long as it holds.
+-- Says what a click did. keep: also on the panel; not why nobody was healed, which could outlive its reason (the panel
+-- shows the ones that last for as long as they hold).
 local function tell(message, keep)
     last_message = keep and message or nil
     ui.say(message, M.MESSAGE_COLOR)
@@ -207,11 +209,11 @@ local function is_locked(now)
     return locked_until ~= nil and now < locked_until
 end
 
--- The button clicked, with offered the price it showed when it was pressed (nil: it showed none). A treatment that raises may already have
--- been paid for, so it turns the tab off for this load rather than offer to charge again.
+-- The button clicked, with offered the price it showed when it was pressed. A treatment that raises
+-- may already have been paid for, so it turns the tab off for this load rather than offer to charge again.
 local function heal_click(offered)
     local now = shared.get_time()
-    if offered == nil or is_locked(now) or not available or win.is_tab_broken(M.id)
+    if is_locked(now) or not available or win.is_tab_broken(M.id)
         or not win.read_switch(switches, {}, M.HEAL_SETTING) then
         return
     end
@@ -226,7 +228,7 @@ local function heal_click(offered)
     elseif outcome == "done" then
         tell(ui.fill(texts.done, count, ui.format_money(total)), true)
     elseif outcome ~= "away" then -- away: undocked meanwhile, and the tab goes with it
-        tell(texts[outcome] or texts.tip[outcome], outcome == "changed")
+        tell(texts[outcome] or texts.tip[outcome])
     end
 end
 
@@ -297,10 +299,10 @@ function M.build(view)
         "Heal.click", function()
             local offered = hv.pressed
             hv.pressed = nil
-            heal_click(offered)
+            if offered ~= nil then heal_click(math.min(offered, hv.offered or offered)) end
         end, win.try)
     -- The game clicks on release (GUIButton.cs:270-304), and the label's price can change while the button is held: the
-    -- price agreed to is the one shown at the press.
+    -- price agreed to is the one shown at the press (or a lower one shown since).
     hv.button.OnButtonDown = function()
         hv.pressed = hv.offered
         return true
@@ -326,6 +328,8 @@ function M.render(_view, hv)
         message = texts.read_failed
     elseif quote.hurt == 0 then
         message = texts.healthy
+    elseif quote.fighting then
+        message = texts.refused
     else
         message = ui.fill(texts.offer, quote.hurt, ui.format_money(quote.total))
         message = message:gsub("%[balance%]", (ui.format_money(quote.balance):gsub("%%", "%%%%")))

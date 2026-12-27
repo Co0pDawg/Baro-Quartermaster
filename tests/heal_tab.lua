@@ -308,6 +308,7 @@ return function(h)
         eq("HT6 up: said", message(W), "The price went up, so nobody was healed.")
         step(W, 1.1)
         eq("HT6 the new price", button(W), "Heal crew for 125 mk/true")
+        eq("HT6 up: not kept on the panel", said(W), "Crew to heal: 1\nPrice: 125 mk\nYou have: 1000 mk")
         W.hurt(W.captain, { { 60, }, })
         click(W)
         eq("HT6 down: the lower price", paid(W) .. "/" .. message(W), "60/Healed 1 crew for 60 mk.")
@@ -324,6 +325,13 @@ return function(h)
         step(W, 1.1)
         W.view.heal.button.OnClicked()
         eq("HT6 released with no press: nothing", paid(W), "60")
+        -- Pressed at 90 and let go elsewhere; the price falls, then the button gets a release with no press of its own.
+        W.view.heal.button.OnButtonDown()
+        W.hurt(W.captain, { { 80, }, })
+        step(W)
+        W.hurt(W.captain, { { 85, }, })
+        W.view.heal.button.OnClicked()
+        eq("HT6 an old press: at most the price now shown", paid(W), "60")
         -- The clinic's own total above the price shown, whatever the reason: not paid either.
         W.hurt(W.captain, { { 100, }, })
         step(W, 1.1)
@@ -379,8 +387,12 @@ return function(h)
         eq("HT8 refused: nothing paid, the picks at the doctor kept", paid(W) .. "/" .. #W.pending, "/1")
         eq("HT8 refused: the game's words", message(W),
             "Due to an ongoing incident at the outpost the medics are currently too busy to help your crew.")
-        W.fighting = false
         step(W, 1.1)
+        eq("HT8 refused: the panel and the button", said(W) .. "/" .. button(W), "Due to an ongoing incident at the outpost "
+            .. "the medics are currently too busy to help your crew./Heal crew/false")
+        W.fighting = false
+        step(W)
+        eq("HT8 the fight over", said(W), "Crew to heal: 1\nPrice: 100 mk\nYou have: 1000 mk")
         W.answer_refused = true
         click(W)
         eq("HT8 refused by the clinic alone: nothing paid, the list empty", paid(W) .. "/" .. #W.pending, "/0")
