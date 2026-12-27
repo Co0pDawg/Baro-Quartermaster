@@ -42,8 +42,8 @@ M.MESSAGE_COLOR = { 117, 211, 86, 255, }
 M.CLINIC_CLASS = "Barotrauma.MedicalClinic"
 -- The clinic's private methods used here.
 M.CLINIC_METHODS = { "GetAllAfflictions", "ClearPendingHeals", "AddEverythingToPending", "HealAllPending", }
-M.TYPES = { "Barotrauma.CampaignMode", "Barotrauma.CharacterInfo", "Barotrauma.CharacterHealth",
-    "Barotrauma.MedicalClinic+NetAffliction", "Barotrauma.MedicalClinic+NetCrewMember", }
+M.TYPES = { "Barotrauma.CharacterInfo", "Barotrauma.CharacterHealth", "Barotrauma.MedicalClinic+NetAffliction",
+    "Barotrauma.MedicalClinic+NetCrewMember", }
 
 local win, ui, outpost = nil, nil, nil
 local switches = {}
@@ -144,22 +144,28 @@ local function read_quote(c)
     return { total = total, hurt = hurt, balance = c.GetBalance(), }
 end
 
--- Heals everyone for at most offered, the price the player saw. The doctor is looked for again, and the clinic's list is
--- filled, checked and paid within this one call, so nothing can change in between. The list is emptied first: a pick
--- left in it at the doctor for wounds healed since would be charged too (AddEverythingToPending replaces only crew who
--- are hurt now). Returns what happened ("done", "changed", "short", "healthy", "refused", or a find_status answer) and
--- the count and the total it is about. Raises when the clinic does, its list left empty.
+-- Heals everyone for at most offered, the price the player saw. The doctor and the price are read again first, so a click
+-- that will not heal leaves the clinic's list (the picks made at the doctor) alone; then the list is filled, checked and
+-- paid within this one call, so nothing can change in between. It is emptied first: a pick left in it for wounds healed
+-- since would be charged too (AddEverythingToPending replaces only crew who are hurt now). Returns what happened
+-- ("done", "changed", "short", "healthy", "refused", or a find_status answer) and the count and the total it is about.
+-- Raises when the clinic does, its list left empty.
 local function treat(offered)
     local state, c = find_status()
     if state ~= "ok" then return state end
-    local outcome, count, total = nil, 0, 0
+    local now = read_quote(c)
+    if now.hurt == 0 then return "healthy" end
+    if now.total > offered then return "changed", now.hurt, now.total end
+    if now.balance < now.total then return "short" end
+    local outcome
+    local count, total = 0, 0
     local ok, err = pcall(function()
         c.ClearPendingHeals()
         c.AddEverythingToPending()
         for _ in iter_clr(c.PendingHeals) do count = count + 1 end
         total = c.GetTotalCost()
-        if count == 0 or total > offered then
-            outcome = count == 0 and "healthy" or "changed"
+        if total > offered then
+            outcome = "changed"
             return
         end
         local result = c.HealAllPending()
