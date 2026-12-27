@@ -54,7 +54,7 @@ local texts_cache = nil
 local status, clinic, checked = "away", nil, nil -- find_status's answer, and when it was asked
 local quote, quoted = nil, nil -- the last read of the price ({ total, hurt, balance }, or { failed = true }), and when
 local locked_until = nil
-local last_message = nil -- what the last click did, kept on the panel until the tab is left
+local last_message = nil -- what the last click did, when that stays true, kept on the panel until the tab is left
 
 local function text(tag, fallback)
     return shared.text(win.try, tag, fallback)
@@ -196,8 +196,10 @@ end
 
 -- The tab ----------------------------------------------------------------------------------------------------------
 
-local function tell(message)
-    last_message = message
+-- Says what a click did. keep: also on the panel; not a reason such as too little money, which the panel itself shows as
+-- long as it holds.
+local function tell(message, keep)
+    last_message = keep and message or nil
     ui.say(message, M.MESSAGE_COLOR)
 end
 
@@ -205,7 +207,7 @@ local function is_locked(now)
     return locked_until ~= nil and now < locked_until
 end
 
--- The button clicked, with offered the price it showed (nil: it showed none). A treatment that raises may already have
+-- The button clicked, with offered the price it showed when it was pressed (nil: it showed none). A treatment that raises may already have
 -- been paid for, so it turns the tab off for this load rather than offer to charge again.
 local function heal_click(offered)
     local now = shared.get_time()
@@ -222,9 +224,9 @@ local function heal_click(offered)
         available = false
         tell(texts.failed)
     elseif outcome == "done" then
-        tell(ui.fill(texts.done, count, ui.format_money(total)))
+        tell(ui.fill(texts.done, count, ui.format_money(total)), true)
     elseif outcome ~= "away" then -- away: undocked meanwhile, and the tab goes with it
-        tell(texts[outcome] or texts.tip[outcome])
+        tell(texts[outcome] or texts.tip[outcome], outcome == "changed")
     end
 end
 
@@ -292,7 +294,17 @@ function M.build(view)
     block.UserData = "qm_heal_text"
     local hv = { panel = panel, block = block, offered = nil, }
     hv.button = ui.footer_button(ui.footer(panel.RectTransform, "qm_heal_footer"), 1.0, get_texts().button, "qm_heal_button",
-        "Heal.click", function() heal_click(hv.offered) end, win.try)
+        "Heal.click", function()
+            local offered = hv.pressed
+            hv.pressed = nil
+            heal_click(offered)
+        end, win.try)
+    -- The game clicks on release (GUIButton.cs:270-304), and the label's price can change while the button is held: the
+    -- price agreed to is the one shown at the press.
+    hv.button.OnButtonDown = function()
+        hv.pressed = hv.offered
+        return true
+    end
     -- Its label changes, and one set after the button is built would be drawn in capitals (buy_tab.lua, Suggest's).
     win.try("Heal.button label", function()
         hv.button.ForceUpperCase = LuaUserData.CreateEnumTable("Barotrauma.ForceUpperCase").No
@@ -323,7 +335,7 @@ function M.render(_view, hv)
             offered = quote.total
         end
     end
-    if last_message ~= nil and last_message ~= message then message = message .. "\n\n" .. last_message end
+    if last_message ~= nil then message = message .. "\n\n" .. last_message end
     ui.set_text(hv, "message", hv.block, message)
     hv.offered = offered
     local label = offered ~= nil and ui.fill(texts.button_price, "", ui.format_money(offered)) or texts.button
