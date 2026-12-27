@@ -198,8 +198,8 @@
   <Quartermaster.LocateButton.Tooltip>When on, each row has a Locate button that shows where those items are on the Item Finder. When off, the column is gone and the quality split gets its width.</Quartermaster.LocateButton.Tooltip>
   <Quartermaster.LocateButton.DisplayCategory>Features</Quartermaster.LocateButton.DisplayCategory>
   <Quartermaster.ManifestPins.DisplayName>Pin buttons on the list</Quartermaster.ManifestPins.DisplayName>
-  <Quartermaster.ManifestPins.Description>Adds a pin star to each row of the Manifest so pinned items stay at the top.</Quartermaster.ManifestPins.Description>
-  <Quartermaster.ManifestPins.Tooltip>When on, each row of the Manifest ends with a star button that pins that item type to the top, and pinned types with none left still show at 0. When off, the star column and the 0 rows of pinned items are gone, rows show in plain name order and the split gets the column's width; saved pins are kept for when it is turned on again.</Quartermaster.ManifestPins.Tooltip>
+  <Quartermaster.ManifestPins.Description>Adds a pin star to each row of the Manifest so pinned items stay at the top of the Manifest and the Buy list.</Quartermaster.ManifestPins.Description>
+  <Quartermaster.ManifestPins.Tooltip>When on, each row of the Manifest ends with a star button that pins that item type to the top of the Manifest and the Buy list, and pinned types with none left still show at 0 on the Manifest. When off, the star column and the 0 rows of pinned items are gone, both lists show in plain name order and the Manifest's split gets the column's width; saved pins are kept for when it is turned on again.</Quartermaster.ManifestPins.Tooltip>
   <Quartermaster.ManifestPins.DisplayCategory>Features</Quartermaster.ManifestPins.DisplayCategory>
   <Quartermaster.DesiredAmountsEnabled.DisplayName>Desired amounts on the list</Quartermaster.DesiredAmountsEnabled.DisplayName>
   <Quartermaster.DesiredAmountsEnabled.Description>Lets you type a desired amount on each Manifest row so Suggest buys up to it and sells above it.</Quartermaster.DesiredAmountsEnabled.Description>
@@ -269,9 +269,9 @@
   <Quartermaster.OrganizeSortByCabinet.Description>The sort orders chosen with each cabinet's sort-order button, kept between rounds and restarts.</Quartermaster.OrganizeSortByCabinet.Description>
   <Quartermaster.OrganizeSortByCabinet.Tooltip>Set by the sort-order buttons on the cabinets, not by hand. Up to 100 cabinets are kept; the one changed longest ago is dropped first and goes back to the cabinet sort order.</Quartermaster.OrganizeSortByCabinet.Tooltip>
   <Quartermaster.OrganizeSortByCabinet.DisplayCategory>Quartermaster</Quartermaster.OrganizeSortByCabinet.DisplayCategory>
-  <Quartermaster.ManifestPinned.DisplayName>Pinned items on the Manifest</Quartermaster.ManifestPinned.DisplayName>
-  <Quartermaster.ManifestPinned.Description>The item types pinned on the Manifest, kept between rounds and restarts.</Quartermaster.ManifestPinned.Description>
-  <Quartermaster.ManifestPinned.Tooltip>Set by the star buttons on the Manifest, not by hand. Up to 200 item types are kept.</Quartermaster.ManifestPinned.Tooltip>
+  <Quartermaster.ManifestPinned.DisplayName>Pinned items</Quartermaster.ManifestPinned.DisplayName>
+  <Quartermaster.ManifestPinned.Description>The item types pinned on the Manifest (also shown first on the Buy list), kept between rounds and restarts.</Quartermaster.ManifestPinned.Description>
+  <Quartermaster.ManifestPinned.Tooltip>Set by the star buttons on the Manifest, not by hand. Up to 200 item types are kept; they stay at the top of the Manifest and the Buy list.</Quartermaster.ManifestPinned.Tooltip>
   <Quartermaster.ManifestPinned.DisplayCategory>Quartermaster</Quartermaster.ManifestPinned.DisplayCategory>
   <Quartermaster.DesiredAmounts.DisplayName>Desired amounts on the Manifest</Quartermaster.DesiredAmounts.DisplayName>
   <Quartermaster.DesiredAmounts.Description>The desired amounts typed on the Manifest, kept between rounds and restarts.</Quartermaster.DesiredAmounts.Description>
