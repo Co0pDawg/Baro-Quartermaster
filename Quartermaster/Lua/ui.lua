@@ -362,6 +362,14 @@ function M.format_money(amount)
     return tostring(amount) .. " mk"
 end
 
+-- An amount of money without its currency ("1,500"; TextManager.FormatCurrency's second argument, includeCurrencySymbol),
+-- for a column whose title says the unit. The amount alone when the game cannot format it.
+function M.format_amount(amount)
+    local ok, value = pcall(function() return shared.localized_value(TextManager.FormatCurrency(amount, false)) end)
+    if ok and type(value) == "string" and value ~= "" then return value end
+    return tostring(amount)
+end
+
 -- template with [count] and [money] filled in.
 function M.fill(template, count, money)
     local s = template:gsub("%[count%]", tostring(count))

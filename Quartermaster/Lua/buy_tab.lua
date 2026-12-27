@@ -13,8 +13,17 @@
 -- is built and brought up to date as the Sell list is:
 -- rows built once and kept, at most the window's ROWS_PER_FRAME built and WALK_PER_FRAME item types walked a frame and
 -- BUY_FRAME_BUDGET of work done, only changed texts written. BuyingEnabled (off by default) is the master switch, read
--- live; nothing here needs selling or the store feature. Loaded by Lua/Autorun/init.lua from the module list
--- (modules.lua) once the window has loaded; its install adds the tab to the window. Client-side only.
+-- live; nothing here needs selling or the store feature. The aboard column (BuyOwnedColumn, on by default), after the
+-- name, shows how many of the type are aboard as the Manifest counts them (the window's last complete count,
+-- window.counted: its total, empty copies included) as a number alone ("12", its tooltip "12 aboard"), and for a type with
+-- a desired amount of the player's own (DesiredAmountsEnabled on) what counts toward it, as the Manifest's total column
+-- does ("8/10", orange while short: item_prefs.have_text, the one rule they share). The same switch gives the list a
+-- header row (build_header) that names the columns, so the prices and the totals show their numbers without " mk". Goods
+-- bought for a later round are not aboard until they arrive. The
+-- Manifest counts only while it is shown, so the tab asks for a count itself (window.request_count, never over one
+-- still counting) once a store read has ended after the panel is shown, and after a purchase that put goods aboard at
+-- once. Loaded by Lua/Autorun/init.lua from the module list (modules.lua) once the window has loaded; its install adds
+-- the tab to the window. Client-side only.
 -- luacheck: read globals Quartermaster GUI Vector2 LuaUserData ConfigService SettingBase SettingRangeBase SettingList
 
 local SBQ = Quartermaster
@@ -48,7 +57,10 @@ M.BUYING_SETTING = "BuyingEnabled"
 M.BUY_MERCHANT_SETTING = "BuyNeedsMerchant"
 -- BuySuggest (on by default; one not found counts as on) shows the Suggest button.
 M.SUGGEST_SETTING = "BuySuggest"
-M.SWITCHES = { M.BUYING_SETTING, M.BUY_MERCHANT_SETTING, M.SUGGEST_SETTING, }
+-- BuyOwnedColumn (on by default; one not found counts as on) shows the aboard column on each row, and the header row
+-- that names the columns above the list.
+M.OWNED_SETTING = "BuyOwnedColumn"
+M.SWITCHES = { M.BUYING_SETTING, M.BUY_MERCHANT_SETTING, M.SUGGEST_SETTING, M.OWNED_SETTING, }
 M.SWITCH_DEFAULTS = { [M.BUYING_SETTING] = false, [M.BUY_MERCHANT_SETTING] = false, }
 -- The share of the player's money Suggest may spend (a range setting, percent, 10 to 100), read live; SPEND_DEFAULT when
 -- not found, unreadable or not a number (said once in the console).
@@ -69,6 +81,19 @@ M.BUY_BUTTON_PAD = 10
 M.BUY_GAP = 6
 M.BUY_QTY_WIDTH = 0.05
 M.BUY_NAME_MIN = 0.08
+-- The panel's heights, as shares of it before its layout group stretches them to fill it: the list and the footer (ui.footer's
+-- 0.08) as they were before the header row. With BuyOwnedColumn on, the header row takes BUY_HEAD_SHARE and the list gives
+-- up that and the 0.01 gap the header adds, so the footer and the stretch factor stay as they were.
+M.BUY_LIST_SHARE = 0.9
+M.BUY_FOOTER_SHARE = 0.08
+M.BUY_HEAD_SHARE = 0.055
+M.BUY_LIST_HEAD_SHARE = 0.835
+-- The least pixels between a title that must fit its column and the title before it (the ones beside others).
+M.BUY_HEAD_GAP = 6
+-- How many frames in a row a header change that fails is tried again (the failure is logged once) before it is left until
+-- the width, the switch or the texts change: one that is not gone in a few frames will not go by building eighteen
+-- blocks every frame.
+M.BUY_HEAD_TRIES = 3
 -- The purchase messages' colour: Sell's green.
 M.BUY_MESSAGE_COLOR = { 117, 211, 86, 255, }
 
@@ -100,9 +125,19 @@ local buy_where = nil -- the stores the last status check may buy from
 local buy_box = nil -- the open yes/no box ({ box, cart, close }), one at a time
 local frame_on = false -- the BuyingEnabled switch as this frame's state check read it
 local frame_suggest = false -- BuySuggest (with buying on) as this frame's state check read it
+local frame_owned = false -- BuyOwnedColumn (with buying on) as this frame's state check read it
 local spend_setting = nil -- the BuySuggestSpend setting, when found
 -- Reads that ended done and that threw, counted: Suggest waits for one after its count.
 local reads_done, reads_failed = 0, 0
+-- The aboard column: owned_version changes when what its cells show may have (the window's count was replaced, the
+-- desired amounts or their switch changed, or a count asked for failed), owned_rows, owned_amounts and owned_stale are
+-- what it was last made for, and owned_data the count's rows, how many items it left out and the desired amounts, read
+-- once for the version (owned_cells). owned_ask_reads: a count is asked for (window.request_count) once reads_done has
+-- reached it and no read is in progress; nil: none is wanted. owned_request: the request made, until it ends, and
+-- owned_asked_seq the count_seq it was made at; owned_failed the count_seq a count that failed left standing: the cells
+-- are empty (owned_stale) until a newer count.
+local owned_version, owned_rows, owned_amounts, owned_data, owned_ask_reads = 0, nil, nil, nil, nil
+local owned_request, owned_asked_seq, owned_failed, owned_stale = nil, nil, nil, false
 -- Suggest's narrowed view (a panel's bv.narrow: { pids, info, missing, epoch, cart }): bumping narrow_epoch ends every
 -- panel's (Clear, a purchase that bought something, round end). frame_no counts the frames a window is open (M.state),
 -- so a panel tells a frame it was not shown (its tab or window left), which ends its view and its count request.
@@ -228,10 +263,20 @@ local function get_texts()
                 "Suggested up to [money], what the rest of the cart leaves; some are still short."),
             buy_suggest_info = text("quartermaster.buysuggestinfo", "[count] aboard, [keep] recommended."),
             buy_suggest_desired = text("quartermaster.buysuggestdesired", "[count] aboard, [keep] desired."),
+            buy_owned = text("quartermaster.buyowned", "[count] aboard"),
+            -- The header row's titles; a list is the title's forms, longest first (the next one when the first does not fit).
+            head = {
+                owned = text("quartermaster.buyheadowned", "Aboard"),
+                avail = { text("quartermaster.buyheadavail", "Stock"), text("quartermaster.buyheadavailshort", "Left"), },
+                price = { text("quartermaster.buyheadprice", "Price mk"), text("quartermaster.buyheadpriceshort", "mk"), },
+                store = text("quartermaster.buyheadstore", "Store"),
+                total = text("quartermaster.buyheadtotal", "Total mk"),
+            },
             buy_not_sold = text("quartermaster.buynotsold", "None to buy here now."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
             partial = win.get_texts().partial,
+            desired_empty = win.get_texts().desired_empty,
         }
     end
     return texts_cache
@@ -443,6 +488,12 @@ local function do_buy(sale_cart, quote)
         cart_version = cart_version + 1
         -- Bought something: Suggest's narrowed view ends.
         narrow_epoch = narrow_epoch + 1
+        -- Goods that came aboard now (the cargo room or the player's inventory; not those for the next round) change the
+        -- aboard column: it counts again once the stores were read after the purchase, and in multiplayer once one read
+        -- more has passed, for the server makes the items and the client sees them a little later.
+        if summary.delivery ~= nil and summary.delivery.immediate then
+            owned_ask_reads = math.max(owned_ask_reads or 0, reads_done + (summary.multiplayer and 2 or 1))
+        end
     end
     if summary.error ~= nil then
         log_error_once("Buy", summary.error)
@@ -805,7 +856,15 @@ local function build_buy_panel(view)
     panel.Stretch = true
     panel.Visible = false
     panel.IgnoreLayoutGroups = true
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.9), panel.RectTransform))
+    -- The header row's holder, the panel's first child: out of the layout and hidden until BuyOwnedColumn is on
+    -- (buy_render's set_header), so the panel is laid out as it was before the header. A layout group that does not
+    -- stretch (a spacer, then the row), so the row can start where the list's rows do.
+    local holder = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, M.BUY_HEAD_SHARE), panel.RectTransform), true,
+        GUI.Anchor.CenterLeft)
+    holder.UserData = "qm_buy_header"
+    holder.Visible = false
+    holder.IgnoreLayoutGroups = true
+    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, M.BUY_LIST_SHARE), panel.RectTransform))
     list.UserData = "qm_buy_list"
     ui.keep_bar_space(list)
     local footer = ui.footer(panel.RectTransform, "qm_buy_footer")
@@ -835,16 +894,33 @@ local function build_buy_panel(view)
         confirm_buy, win.try)
     footer.Recalculate()
     panel.Recalculate()
-    bv = { panel = panel, list = list, footer = footer, cart_block = cart_block, suggest = suggest_button, clear = clear,
-        confirm = confirm, entries = {}, placeholders = {}, layout = nil, layout_full = false, width = nil, walk = nil,
-        refresh = nil, need_walk = false, dirty = false, narrow = nil, pending = nil, }
+    bv = { panel = panel, holder = holder, list = list, footer = footer, cart_block = cart_block, suggest = suggest_button,
+        clear = clear, confirm = confirm, entries = {}, placeholders = {}, layout = nil, layout_full = false, width = nil,
+        walk = nil, refresh = nil, need_walk = false, dirty = false, narrow = nil, pending = nil, }
     return bv
 end
 
 -- The columns of a row and of a line, each a share of its width, so a line's sit under its row's: the icon (the
--- row) or an indent (a line), the name or the store, how many are left, the price, the store or why it is greyed, the
--- picker (buy_columns) and the total.
-local AVAIL_WIDTH, PRICE_WIDTH, NOTE_WIDTH, TOTAL_WIDTH = 0.07, 0.1, 0.15, 0.1
+-- row) or an indent (a line), the name or the store, how many are aboard (BuyOwnedColumn on; a line has an empty
+-- space there), how many are left, the price, the store or why it is greyed, the picker (buy_columns) and the total.
+-- The text columns' shares add up to the same 0.42 with the aboard column as without it, so the name column is as wide
+-- either way (OW3): the others give up what they had to spare. The header row (build_header) has these columns too, one
+-- block for each of a row's, so its titles sit over them. With the column on, the aboard cell holds its number alone
+-- and the price and the total hold theirs without " mk": the header's titles ("Aboard", "Stock", "Price mk", "Store",
+-- "Total mk") carry the words. What each column holds at each screen size, in the game's font (Exo2-SemiBold) and its
+-- text blocks' padding (10 pixels each side; a right-aligned text ends that far from its block's right edge,
+-- GUITextBlock.SetTextPos), is the table in docs/development.md, "Buy list columns", which OW14 and OW20 check at six
+-- screens (3840x2160 is worked out only). The rules it uses: the left count, the price and the total are never cut (a
+-- number too wide for its column runs left into the one before it) and the aboard number is cut to its cell's whole
+-- width (its whole text is the tooltip), so each of them needs its text's width, for the padding cancels between
+-- right-aligned neighbours; the store is cut to its column less the padding, so it needs its text's width and 20; and the
+-- row's total has the None button to its left, BUY_GAP away, so its text has the width less 4. Of the titles only
+-- "Stock" and "Price mk" sit beside another title (a right-aligned one on their left), so only they must fit their
+-- column, less BUY_HEAD_GAP; "Aboard", "Store" and "Total mk" spill over blank blocks. A title that does not fit is its
+-- shorter form ("Left", "mk") or "..." alone (head_title), the whole title its tooltip.
+local PLAIN_SHARES = { avail = 0.07, price = 0.1, note = 0.15, total = 0.1, owned = 0, }
+local OWNED_SHARES = { avail = 0.062, price = 0.088, note = 0.116, total = 0.09, owned = 0.064, }
+M.BUY_OWNED_SHARES = OWNED_SHARES
 
 -- A label's width in pixels on a GUIButtonSmall (ui.button_px), BUY_BUTTON_PAD each side.
 local function button_px(label)
@@ -852,20 +928,23 @@ local function button_px(label)
 end
 
 -- The columns' shares of a row width pixels wide (the same for a row and a line, so their columns line up): { name,
--- avail, price, note, total, less, qty, more, all, none, gap }. The buttons keep their widths: the name column takes
--- what is left; when that is less than BUY_NAME_MIN, the text columns (left, price, store, total) give up the rest in
--- proportion, so the row is never stretched below its buttons' widths.
-local function buy_columns(width, texts)
+-- owned (nil without the aboard column), avail, price, note, total, less, qty, more, all, none, gap }. The buttons keep
+-- their widths: the name column takes what is left; when that is less than BUY_NAME_MIN, the text columns (aboard,
+-- left, price, store, total) give up the rest in proportion, so the row is never stretched below its buttons' widths.
+local function buy_columns(width, texts, owned_on)
     local px = math.max(width, 1)
+    local shares = owned_on and OWNED_SHARES or PLAIN_SHARES
     local cols = { qty = M.BUY_QTY_WIDTH, gap = M.BUY_GAP / px, less = button_px("-") / px, more = button_px("+") / px,
-        all = button_px(texts.buy_all) / px, none = button_px(texts.buy_none) / px, avail = AVAIL_WIDTH,
-        price = PRICE_WIDTH, note = NOTE_WIDTH, total = TOTAL_WIDTH, }
+        all = button_px(texts.buy_all) / px, none = button_px(texts.buy_none) / px, avail = shares.avail,
+        price = shares.price, note = shares.note, total = shares.total, owned = owned_on and shares.owned or nil, }
     local fixed = win.ROW_ICON_SIZE[1] + cols.less + cols.qty + cols.more + cols.all + cols.none + 6 * cols.gap
-    local texts_share = AVAIL_WIDTH + PRICE_WIDTH + NOTE_WIDTH + TOTAL_WIDTH
+    local texts_share = shares.avail + shares.price + shares.note + shares.total + shares.owned
     local room = 1 - fixed - M.BUY_NAME_MIN
     if room < texts_share then
         local k = math.max(room, 0) / texts_share
-        cols.avail, cols.price, cols.note, cols.total = AVAIL_WIDTH * k, PRICE_WIDTH * k, NOTE_WIDTH * k, TOTAL_WIDTH * k
+        cols.avail, cols.price, cols.note, cols.total = shares.avail * k, shares.price * k, shares.note * k,
+            shares.total * k
+        if owned_on then cols.owned = shares.owned * k end
         cols.name = M.BUY_NAME_MIN
     else
         cols.name = 1 - fixed - texts_share
@@ -892,19 +971,159 @@ local function buy_picker(layout, prefix, cols, texts, on)
 end
 
 local function columns_of(bv, texts)
-    if bv.cols == nil then bv.cols = buy_columns(bv.width, texts) end
+    if bv.cols == nil then bv.cols = buy_columns(bv.width, texts, bv.owned_on == true) end
     return bv.cols
 end
 
--- An item type's row: its icon, name, how many are left in all, the lowest price, its store (one store) or how many
--- stores, its picker for the type as a whole (set_row) and the total of its lines.
+-- The header row ---------------------------------------------------------------------------------------------------
+
+-- A title as it fits fit.width pixels: the first of its forms (longest first) that fits whole, else "..." alone, not the
+-- start of the last form ("L..." for "Left" says nothing, and which start fits depends on the font to the pixel). Returns
+-- the text and, when it is not the first form whole, that form for the tooltip (nil otherwise). A column with no room at
+-- all (a width of 0 or less, which ui.cut_text takes for a text it has no width for and leaves whole) shows "..." too.
+local function head_title(fit, forms)
+    if type(forms) ~= "table" then forms = { forms, } end
+    if fit.width > 0 then
+        for i, form in ipairs(forms) do
+            local shown, cut = ui.cut_text(fit, form)
+            if not cut then return shown, i > 1 and forms[1] or nil end
+        end
+    end
+    return "...", forms[1]
+end
+
+-- The header row's blocks, one for each of a data row's, in its order and at its shares (the same rounding), with the
+-- titles in the aboard, left, price, store and total columns; the rest are blank, which a title that is wider than its
+-- column spills over ("Aboard" to the left over the name, "Store" to the right and "Total mk" to the left over the
+-- picker). The row is as wide as the list's rows (bv.width) and starts where they do, the list's padding in: a spacer of
+-- that width before it. Made again when the width or the texts change.
+local function build_header(bv, texts)
+    local cols = columns_of(bv, texts)
+    local holder = bv.holder
+    holder.ClearChildren()
+    local holder_px = math.max(holder.Rect.Width, 1)
+    -- Where the list's rows start, from the panel's left edge: the list's padding. A read that fails fails the build (which
+    -- set_header drops and tries again), never a header that sits a padding to the left of its rows.
+    local inset = math.max(bv.list.Content.Rect.X - bv.panel.Rect.X, 0)
+    if inset > 0 then ui.block(holder, inset / holder_px, "qm_buy_header_inset") end
+    local row = GUI.LayoutGroup(GUI.RectTransform(Vector2(math.min(bv.width / holder_px, 1.0), 1.0), holder.RectTransform,
+        GUI.Anchor.CenterLeft), true, GUI.Anchor.CenterLeft)
+    row.Stretch = true
+    row.CanBeFocused = false
+    row.UserData = "qm_buy_header_row"
+    ui.block(row, win.ROW_ICON_SIZE[1], nil)
+    ui.block(row, cols.name, nil)
+    local titles = {
+        owned = ui.block(row, cols.owned, "qm_buy_header_owned", GUI.Alignment.CenterRight),
+        avail = ui.block(row, cols.avail, "qm_buy_header_avail", GUI.Alignment.CenterRight),
+        price = ui.block(row, cols.price, "qm_buy_header_price", GUI.Alignment.CenterRight),
+        store = ui.block(row, cols.note, "qm_buy_header_store"),
+    }
+    -- The picker's gap, buttons and quantity as a row has them (buy_picker), blank.
+    for _, share in ipairs({ cols.gap, cols.less, cols.gap, cols.qty, cols.gap, cols.more, cols.gap, cols.all, cols.gap,
+        cols.none, cols.gap, }) do
+        ui.block(row, share, nil)
+    end
+    titles.total = ui.block(row, cols.total, "qm_buy_header_total", GUI.Alignment.CenterRight)
+    row.Recalculate()
+    for field, block in pairs(titles) do
+        local fit = ui.fit_of(block)
+        -- Only a title beside another one must fit its column (less the gap); the rest spill over blank blocks.
+        fit.width = (field == "avail" or field == "price") and (block.Rect.Width - M.BUY_HEAD_GAP) or math.huge
+        local shown, whole = head_title(fit, texts.head[field])
+        block.Text = make_rich_string(shown, false)
+        if whole ~= nil then
+            block.ToolTip = make_rich_string(whole, false)
+            block.CanBeFocused = true
+        end
+    end
+    bv.header = row
+end
+
+-- The panel's children sized for the header (shown) or as before it, the shares written afresh: the layout group writes
+-- what it stretched over each one's RelativeSize, so an earlier result must not be built on. Hidden, the header is out of
+-- the layout, so the list and the footer fill the panel as they did before it. Each write is a step of its own: guarded,
+-- one that fails leaves the others done (drop_header: a write that failed must not leave the list at the header's share
+-- with no header); not guarded, the first failure goes up.
+local function size_panel(bv, with_header, guarded)
+    local holder = bv.holder
+    local steps = {
+        function() holder.Visible = with_header end,
+        function() holder.IgnoreLayoutGroups = not with_header end,
+        function() holder.RectTransform.RelativeSize = Vector2(1.0, M.BUY_HEAD_SHARE) end,
+        function()
+            bv.list.RectTransform.RelativeSize = Vector2(1.0, with_header and M.BUY_LIST_HEAD_SHARE or M.BUY_LIST_SHARE)
+        end,
+        function() bv.footer.RectTransform.RelativeSize = Vector2(1.0, M.BUY_FOOTER_SHARE) end,
+        function() bv.panel.Recalculate() end,
+    }
+    for _, step in ipairs(steps) do
+        if guarded then pcall(step) else step() end
+    end
+end
+
+-- The panel as it is with no header: the holder emptied, hidden and out of the layout, the list and the footer at their
+-- own shares. Each step on its own, so one that fails leaves the others done: a header that failed half way must not stay
+-- over the rows, nor keep the list short.
+local function drop_header(bv)
+    pcall(function() bv.holder.ClearChildren() end)
+    bv.header = nil
+    size_panel(bv, false, true)
+end
+
+-- The header row for what buy_render has now (the switch, bv.width, the texts): built with BuyOwnedColumn on, gone with
+-- it off; the panel sized for it. Only when one of the three changed since the last change that was made
+-- (bv.header_on, header_width and header_texts, kept once it has been made; the off layout is written again at a new
+-- width too, so a change that failed while off is tried again). A change that fails leaves no half-built header and no
+-- list at the header's share: it is dropped (drop_header), tried again on the next frames, BUY_HEAD_TRIES in all
+-- (bv.header_failed counts them for that switch, width and texts), and then left alone until one of them changes; the
+-- error goes on to the caller, which logs it once.
+local function set_header(bv, owned_on, texts)
+    local width = bv.width
+    if bv.header_on == owned_on and bv.header_width == width and bv.header_texts == texts then return end
+    local failed = bv.header_failed
+    local again = failed ~= nil and failed.on == owned_on and failed.width == width and failed.texts == texts
+    if again and failed.count >= M.BUY_HEAD_TRIES then return end
+    local ok, err = pcall(function()
+        if owned_on then
+            build_header(bv, texts)
+            size_panel(bv, true)
+        else
+            bv.holder.ClearChildren()
+            bv.header = nil
+            size_panel(bv, false)
+        end
+    end)
+    if ok then
+        bv.header_on, bv.header_width, bv.header_texts, bv.header_failed = owned_on, width, texts, nil
+        return
+    end
+    drop_header(bv)
+    -- Nothing made: the next frame tries again, and so does a return to the width an earlier change was made for.
+    bv.header_on, bv.header_width, bv.header_texts = nil, nil, nil
+    bv.header_failed = { on = owned_on, width = width, texts = texts, count = (again and failed.count or 0) + 1, }
+    error(err, 0)
+end
+
+-- The text a price or a total shows: the number alone with BuyOwnedColumn on (the header's titles say "mk"), as the game
+-- writes an amount of money with it off.
+local function money_writer(bv)
+    return bv.owned_on == true and ui.format_amount or format_money
+end
+
+-- An item type's row: its icon, name, how many are aboard (BuyOwnedColumn), how many are left in all, the lowest price,
+-- its store (one store) or how many stores, its picker for the type as a whole (set_row) and the total of its lines.
 local function add_buy_head(bv, pid, icon, texts)
     local cols = columns_of(bv, texts)
     local layout = ui.row(bv.list, bv.width, ui.row_height(), "qm_buy_head:" .. pid)
-    local entry = { comp = layout, }
+    local entry = { comp = layout, money = money_writer(bv), }
     local icon_size = win.ROW_ICON_SIZE
     if not ui.icon(layout, icon, icon_size, "qm_buy_icon") then ui.block(layout, icon_size[1], "qm_buy_no_icon") end
     entry.name = ui.block(layout, cols.name, "qm_buy_name", GUI.Alignment.CenterLeft, GUI.Style.Font)
+    if cols.owned ~= nil then
+        entry.owned = ui.block(layout, cols.owned, "qm_buy_owned", GUI.Alignment.CenterRight)
+        entry.owned_colors = win.text_colors(entry.owned)
+    end
     entry.avail = ui.block(layout, cols.avail, "qm_buy_avail", GUI.Alignment.CenterRight)
     entry.price = ui.block(layout, cols.price, "qm_buy_price", GUI.Alignment.CenterRight)
     entry.store = ui.block(layout, cols.note, "qm_buy_store")
@@ -931,6 +1150,12 @@ local function add_buy_head(bv, pid, icon, texts)
     layout.Recalculate()
     entry.name_fit = ui.fit_of(entry.name)
     entry.store_fit = ui.fit_of(entry.store)
+    if entry.owned ~= nil then
+        -- The number has the whole cell, not the cell less its padding: right-aligned, it reaches only as far left as the
+        -- name's own padding, which the name's text (cut to its fit) never uses.
+        local fit = ui.fit_of(entry.owned)
+        entry.owned_whole = { width = entry.owned.Rect.Width, font = fit.font, scale = fit.scale, }
+    end
     return entry
 end
 
@@ -939,9 +1164,10 @@ local function add_buy_line(bv, line, texts)
     local key = line.key
     local cols = columns_of(bv, texts)
     local layout = ui.row(bv.list, bv.width, ui.line_height(), "qm_buy_line:" .. key)
-    local entry = { comp = layout, }
+    local entry = { comp = layout, money = money_writer(bv), }
     ui.block(layout, win.ROW_ICON_SIZE[1], nil)
     entry.label = ui.block(layout, cols.name, "qm_buy_label")
+    if cols.owned ~= nil then ui.block(layout, cols.owned, nil) end -- under its row's aboard column
     entry.avail = ui.block(layout, cols.avail, "qm_buy_avail", GUI.Alignment.CenterRight)
     entry.price = ui.block(layout, cols.price, "qm_buy_price", GUI.Alignment.CenterRight)
     entry.note = ui.block(layout, cols.note, "qm_buy_note")
@@ -962,9 +1188,119 @@ local function add_buy_line(bv, line, texts)
     return entry
 end
 
+-- The aboard column ---------------------------------------------------------------------------------------------------
+
+-- What the cells read, taken once for each owned_version: the window's last count (nil rows: none yet, or the count asked
+-- for failed), its rows by identifier, how many items it could not read, and the desired amounts ({ [lower-case pid] =
+-- n }; empty with the numbers off).
+local function owned_cells()
+    if owned_data == nil then
+        local rows, rows_by_pid, _, skipped = win.counted()
+        if owned_stale then rows, rows_by_pid, skipped = nil, nil, nil end
+        owned_data = { rows = rows, by_pid = rows_by_pid or {}, by_lower = nil, skipped = tonumber(skipped) or 0,
+            desired = materials.desired_amounts(), }
+    end
+    return owned_data
+end
+
+-- The Manifest's row of an item type, by its identifier or, failing that, by lower-case (as Suggest finds it); nil when
+-- none of it is aboard.
+local function owned_row(data, pid)
+    local row = data.by_pid[pid]
+    if row ~= nil then return row end
+    if data.by_lower == nil then
+        local by_lower = {}
+        for _, r in ipairs(data.rows) do by_lower[string.lower(r.pid)] = r end
+        data.by_lower = by_lower
+    end
+    return data.by_lower[string.lower(pid)]
+end
+
+-- An item type's aboard cell: its number ("12"; the header says Aboard), whether the type is short of the player's own
+-- number, and its tooltip, the number in words ("12 aboard"; nil: none). With the player's number the text is the
+-- Manifest's own ("8/10"), item_prefs.have_text's, and its tooltip says what counts and what does not. A count that could
+-- not read some items still shows, its tooltip saying how many, as Suggest's message does: one broken modded item must
+-- not blank the column for good. No count (none yet, or the one asked for failed): an empty cell, never a false 0.
+local function owned_text(group, texts)
+    local data = owned_cells()
+    if data.rows == nil then return "", false, nil end
+    local row = owned_row(data, group.pid)
+    local total = row ~= nil and row.total or 0
+    local empty = row ~= nil and win.manifest.empty_count(row) or 0
+    local desired = data.desired[string.lower(group.pid)]
+    local value, short, usable = win.item_prefs.have_text(total, empty, desired)
+    local note = data.skipped > 0 and fill(texts.buy_suggest_skipped, data.skipped) or nil
+    if desired == nil then
+        local label = fill(texts.buy_owned, value)
+        return value, false, note ~= nil and (label .. ". " .. note) or label
+    end
+    local tip = fill_tag(fill(texts.buy_suggest_desired, usable), "keep", desired)
+    if empty > 0 then tip = tip .. " " .. fill(texts.desired_empty, empty) end
+    if note ~= nil then tip = tip .. " " .. note end
+    return value, short, tip
+end
+
+-- Writes a row's aboard cell, only what changed: the number, cut to the whole cell (owned_whole) when it is wider, with
+-- its tooltip; orange while short, as the Manifest's total column.
+local function show_owned(entry, value, short, tip)
+    local key = value .. "\1" .. (tip or "")
+    if entry.owned_key ~= key then
+        entry.owned_key = key
+        ui.set_text(entry, "owned_text", entry.owned, (ui.cut_text(entry.owned_whole, value)))
+        if entry.owned_tip ~= tip then
+            entry.owned.ToolTip = make_rich_string(tip or "", false)
+            entry.owned.CanBeFocused = tip ~= nil
+            entry.owned_tip = tip
+        end
+    end
+    if entry.owned_short ~= short then
+        win.apply_short_color(entry.owned, entry.owned_colors, short)
+        entry.owned_short = short
+    end
+end
+
+-- A row's aboard cell brought up to date when the count, the numbers or the texts changed since it last showed. A cell
+-- that cannot be worked out is empty and logged once; the rest of the row is not held back.
+local function update_owned(entry, group, texts)
+    if entry.owned == nil then return end
+    if entry.shown_owned == owned_version and entry.shown_owned_texts == texts then return end
+    local ok, value, short, tip = pcall(owned_text, group, texts)
+    if not ok then
+        log_error_once("Buy.owned", value)
+        value, short, tip = "", false, nil
+    end
+    show_owned(entry, value, short, tip)
+    entry.shown_owned, entry.shown_owned_texts = owned_version, texts
+end
+
+-- owned_version brought up to date: it changes when the window's count was replaced (a pass that finds the same
+-- Manifest keeps its rows), a desired amount or their switch changed, or the count this tab asked for failed: the
+-- Manifest keeps the rows of the count before it, which what called for a new one (a purchase, or goods sold) made out of
+-- date, so the cells are empty until a newer count comes (count_seq moves), as when there is none.
+local function owned_check()
+    local rows, _, seq = win.counted()
+    local request = owned_request
+    if request ~= nil and request.state ~= "counting" then
+        owned_request = nil
+        -- Only while no newer count has been made since it was asked for: the column off, this is not called, and a
+        -- count made meanwhile has replaced the rows the failure left out of date.
+        if request.state == "failed" and seq == owned_asked_seq then owned_failed = seq end
+    end
+    if owned_failed ~= nil and owned_failed ~= seq then owned_failed = nil end
+    local amounts = materials.amounts_key()
+    local stale = owned_failed ~= nil
+    if rows ~= owned_rows or amounts ~= owned_amounts or stale ~= owned_stale then
+        owned_rows, owned_amounts, owned_stale = rows, amounts, stale
+        owned_version = owned_version + 1
+        owned_data = nil
+    end
+end
+
 -- A row's texts and buttons; nothing is formatted or written when the read, the texts, the cart and the cap are the
--- ones it last showed. One store: the row carries its line (its store, or why it is greyed, and its text greyed).
+-- ones it last showed (the aboard cell has its own check, update_owned). One store: the row carries its line (its store,
+-- or why it is greyed, and its text greyed).
 local function update_buy_head(entry, group, texts)
+    update_owned(entry, group, texts)
     local qty, money = 0, 0
     for i = 1, group.n_lines do
         local line = group.lines[i]
@@ -979,7 +1315,7 @@ local function update_buy_head(entry, group, texts)
     local max = row_max(group)
     ui.set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
     ui.set_text(entry, "avail_text", entry.avail, tostring(group.total))
-    ui.set_text(entry, "price_text", entry.price, format_money(group.best or group.lowest))
+    ui.set_text(entry, "price_text", entry.price, entry.money(group.best or group.lowest))
     local store_text = fill(texts.buy_stores, group.n_lines)
     local greyed = false
     if group.n_lines == 1 then
@@ -993,7 +1329,7 @@ local function update_buy_head(entry, group, texts)
         ui.set_enabled(entry, field .. "_on", entry[field], not greyed)
     end
     ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
-    ui.set_text(entry, "total_text", entry.total, format_money(money))
+    ui.set_text(entry, "total_text", entry.total, entry.money(money))
     ui.set_enabled(entry, "less_on", entry.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.more, qty < max)
@@ -1009,13 +1345,13 @@ local function update_buy_line(entry, line, texts)
     local greyed = line.rep ~= nil
     ui.set_fit(entry, "label_text", entry.label, entry.label_fit, line.store_name)
     ui.set_text(entry, "avail_text", entry.avail, tostring(line.available))
-    ui.set_text(entry, "price_text", entry.price, format_money(line.price))
+    ui.set_text(entry, "price_text", entry.price, entry.money(line.price))
     ui.set_fit(entry, "note_text", entry.note, entry.note_fit, rep_text(line, texts) or "")
     for _, field in ipairs({ "label", "avail", "price", "note", }) do
         ui.set_enabled(entry, field .. "_on", entry[field], not greyed)
     end
     ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
-    ui.set_text(entry, "total_text", entry.total, format_money(qty * line.price))
+    ui.set_text(entry, "total_text", entry.total, entry.money(qty * line.price))
     ui.set_enabled(entry, "less_on", entry.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.more, qty < max)
@@ -1125,8 +1461,9 @@ local function refresh_buy_group(bv, group, texts)
     end
 end
 
--- One frame of bringing the rows' texts up to date after the cart changed: the item types a click changed first, then
--- every other in the list's order, until the frame's budget has passed. Returns whether it is done.
+-- One frame of bringing the rows' texts up to date after the cart changed, or a new count or desired amount did (the
+-- aboard column): the item types a click changed first, then every other in the list's order, until the frame's budget
+-- has passed. Returns whether it is done.
 local function step_buy_refresh(bv, texts, deadline)
     local r = bv.refresh
     local groups = buy_result ~= nil and buy_result.groups or {}
@@ -1157,20 +1494,26 @@ end
 
 -- Brings the Buy list up to date with the last read, the cart, the search text and the category, as the Sell list
 -- is; and the footer with the cart's count and total and the player's money. A new read, search or category starts a
--- walk over the list; a cart change alone only brings the texts up to date, the item types clicked first. Both are
--- spread over frames by BUY_FRAME_BUDGET. The Suggest button is shown with suggest_on, live; a click waiting goes on
--- here (suggest_step).
-local function buy_render(view, bv, suggest_on)
+-- walk over the list; a cart change alone, or a new count or desired amount, only brings the texts up to date, the item
+-- types clicked first. Both are spread over frames by BUY_FRAME_BUDGET. The Suggest button is shown with suggest_on,
+-- live; a click waiting goes on here (suggest_step).
+local function buy_render(view, bv, suggest_on, owned_on)
     local texts = get_texts()
     local deadline = win.clock() + M.BUY_FRAME_BUDGET
     local width = bv.list.Content.Rect.Width
     if width <= 0 then width = math.floor(view.frame.Rect.Width * 0.8) end
-    if bv.width ~= width then
-        bv.width = width
+    if bv.width ~= width or bv.owned_on ~= owned_on then
+        -- The aboard column switched on while shown: a count is wanted (one that shows the panel again asks below).
+        if owned_on and bv.owned_on == false then owned_ask_reads = math.max(owned_ask_reads or 0, reads_done + 1) end
+        bv.width, bv.owned_on = width, owned_on
         bv.entries, bv.placeholders, bv.note, bv.cols = {}, {}, nil, nil
         bv.layout, bv.layout_full, bv.walk, bv.refresh, bv.shown_version = nil, false, nil, nil, nil
         bv.cart_fit, bv.footer_version = nil, nil
     end
+    -- The header row (BuyOwnedColumn on) over the columns just worked out, and the panel sized for it; a failure is logged
+    -- once and leaves the list as it is.
+    win.try("Buy.header", function() set_header(bv, owned_on, texts) end)
+    if owned_on then owned_check() end
     -- Suggest's narrowed view ends with narrow_epoch, the BuySuggest switch off, or a frame this panel was not shown
     -- (its tab or its window left), and so does a click waiting; while it lasts, a cart change adds the cart's item
     -- types to it (one added from another window is shown at once).
@@ -1179,6 +1522,22 @@ local function buy_render(view, bv, suggest_on)
     if bv.narrow ~= nil and (bv.narrow.epoch ~= narrow_epoch or not suggest_on or left) then bv.narrow = nil end
     if bv.pending ~= nil and (bv.pending.epoch ~= narrow_epoch or not suggest_on or left) then bv.pending = nil end
     if bv.pending ~= nil then suggest_step(view, bv) end
+    -- The aboard column's count: asked for once a store read has ended after the panel was shown (the Manifest counts
+    -- only while it is shown, and a sale may have changed what is aboard) or after a purchase that put goods aboard.
+    -- Once, whatever becomes of it (a failed one empties the cells, owned_check). Never over a request still counting (a
+    -- click's, in any window) nor with a click of this panel waiting for its count or its fill (bv.pending): the request
+    -- replaces the one before, which would end that click quietly, or change the count its fill works from. Nor while
+    -- another window lists another place (an add-on's): asking would list the submarine again under that window. The
+    -- read comes first, so the list is as quick as without the column.
+    if owned_on then
+        if left then owned_ask_reads = math.max(owned_ask_reads or 0, reads_done + 1) end
+        if owned_ask_reads ~= nil and reads_done >= owned_ask_reads and buy_read == nil and buy_read_at ~= nil
+            and bv.pending == nil and not win.count_busy() and win.place() == win.PLACE_SUB then
+            owned_ask_reads = nil
+            owned_request = win.request_count(M.id, view)
+            owned_asked_seq = select(3, win.counted())
+        end
+    end
     local narrow = bv.narrow
     if narrow ~= nil and buy_result ~= nil and narrow.cart ~= cart_version then
         for key in pairs(cart) do
@@ -1252,11 +1611,14 @@ local function buy_render(view, bv, suggest_on)
         bv.shown_version, bv.shown_query, bv.shown_category, bv.shown_cart = buy_version, view.query, view.category,
             cart_version
         bv.shown_narrow = narrow or false
+        bv.shown_owned = owned_version
         bv.walk, bv.refresh, bv.need_walk = nil, nil, true
         if touched_first then bv.refresh = { touched = buy_touched, ti = 1, next = 1, done = {}, } end
         buy_touched = {}
-    elseif bv.shown_cart ~= cart_version then
-        bv.shown_cart = cart_version
+    elseif bv.shown_cart ~= cart_version or bv.shown_owned ~= owned_version then
+        -- A cart change brings the rows' texts up to date (the item types clicked first); so does a new count or new
+        -- desired amounts, for the aboard column (an owned_version that changed is the only thing then).
+        bv.shown_cart, bv.shown_owned = cart_version, owned_version
         bv.refresh = { touched = buy_touched, ti = 1, next = 1, done = {}, }
         buy_touched = {}
         bv.dirty = true
@@ -1394,6 +1756,8 @@ local function reset_buy()
     buy_where = nil
     buy_box = nil
     narrow_epoch = narrow_epoch + 1
+    owned_ask_reads, owned_data, owned_request, owned_failed = nil, nil, nil, nil
+    owned_version = owned_version + 1
 end
 
 -- Whether a purchase may be made now (buy.status), the player's money and the delivery the setting gives, checked at
@@ -1531,6 +1895,12 @@ function M.on_open()
     texts_cache = nil
     buy_result, buy_read_at, buy_checked = nil, nil, nil
     buy_version = buy_version + 1
+    -- The window counts afresh (its rows are dropped), so a count is asked for once the stores have been read again.
+    -- Set here, not left to buy_render's "left": a window the game hid for a moment (its store or map, the HUD off, a
+    -- stun) and shows again is still on this tab, and frame_no stood still meanwhile, so the panel never sees itself leave.
+    -- Not before a later one waiting: a multiplayer purchase has the server's round trip to wait for (do_buy).
+    owned_ask_reads = math.max(owned_ask_reads or 0, reads_done + 1)
+    owned_request, owned_failed = nil, nil
 end
 
 -- Once a frame while a window is open: hidden while BuyingEnabled is off; greyed with why when no purchase may be made
@@ -1539,6 +1909,7 @@ function M.state(now)
     frame_no = frame_no + 1
     frame_on = buying_on()
     frame_suggest = frame_on and switch_on(M.SUGGEST_SETTING)
+    frame_owned = frame_on and switch_on(M.OWNED_SETTING)
     if frame_on then
         step_buy_status(now)
     elseif buy_state ~= "off" then
@@ -1563,7 +1934,7 @@ function M.build(view)
 end
 
 function M.render(view, bv)
-    buy_render(view, bv, frame_suggest)
+    buy_render(view, bv, frame_suggest, frame_owned)
     return bv.dirty
 end
 
@@ -1597,10 +1968,13 @@ function M.close_box()
     return false
 end
 
--- The Buy tab's state for tests and the console: { state, result, cart, reading, balance, delivery (buy.delivery's) }.
+-- The Buy tab's state for tests and the console: { state, result, cart, reading, balance, delivery (buy.delivery's),
+-- suggest (the recipes' state), spend (Suggest's share of the money), owned_ask (the reads_done the aboard column's
+-- count waits for; nil: none wanted), reads (reads_done) }.
 function M.get_buy()
     return { state = buy_state, result = buy_result, cart = cart, reading = buy_read ~= nil, balance = balance,
-        delivery = plan, suggest = materials.state(), spend = spend_percent(), }
+        delivery = plan, suggest = materials.state(), spend = spend_percent(), owned_ask = owned_ask_reads,
+        reads = reads_done, }
 end
 
 -- window: the window's module (tablet.lua), loaded and installed. Resets the tab, reaches the purchase's types and
@@ -1608,7 +1982,8 @@ end
 function M.install(window)
     win, ui = window, window.ui
     texts_cache = nil
-    frame_on, frame_suggest = false, false
+    frame_on, frame_suggest, frame_owned = false, false, false
+    owned_rows, owned_amounts, owned_stale = nil, nil, false
     reset_buy()
     reads_done, reads_failed = 0, 0
     materials.install(win)
