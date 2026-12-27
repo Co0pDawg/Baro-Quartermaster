@@ -25,7 +25,7 @@
 --   name          string: the context its errors are logged under ("<name>.render", ...).
 --   label()       its button's text, read when a window's buttons are built.
 --   state(now)    once a frame while a window is open, the tab's only cost while it is not shown: "hidden" (its
---                 switch off: the button hidden and its row laid out again), "greyed" (on but not usable now: the
+--                 switch off, or nothing to show here: the button hidden and its row laid out again), "greyed" (on but not usable now: the
 --                 button greyed) or "ok", and the button's tooltip (why, when greyed).
 --   unavailable() the tooltip once the window has turned the tab off.
 --   build(view)   its panel, built the first time view shows it: a table whose panel is a GUI component in
@@ -184,7 +184,9 @@ M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
 -- Buy and the add-on's Transfer, Trade and Manager) it stretches by 1 / 1.72: a tab of mean weight is 0.18 / 1.72 * 0.92
 -- = 0.096 of the frame, 74 pixels at 1920x1080 (a 768-pixel frame); at about 8 pixels a capital and 10 pixels of padding
 -- each side the weights run from 44 (Buy) to 108 (Item Finder), mean 73, so Buy gets 45 pixels and Item Finder 110: every
--- label whole. The window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
+-- label whole. Heal, the eighth, shows only while docked at an outpost: it stretches the row by 1 / 1.9, which gives Item
+-- Finder 103 pixels of its 108, so with every tab on the labels are drawn slightly smaller there
+-- (AutoScaleHorizontal). The window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
 M.ROOT_SIZE = { 0.92, 0.9, }
 M.HEADER_TITLE_WIDTH = 0.36
 M.HEADER_TAB_WIDTH = 0.18

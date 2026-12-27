@@ -1028,7 +1028,7 @@ return function(h)
         W.load_addon()
         eq("OA1 missing point: off", QuartermasterOutpost.installed, false)
         eq("OA1 missing point: the line names it",
-            #logs_with(W.env, "(found 0.4.0; missing: sell_tab.use_marks); the add-on is off."), 1)
+            #logs_with(W.env, "(found 0.5.0; missing: sell_tab.use_marks); the add-on is off."), 1)
 
         -- Without Quartermaster: nothing happens, nothing throws, nothing is said.
         W = ox_world({ order = "none", })
@@ -4853,7 +4853,7 @@ return function(h)
     end)
 
     run_test("MG12 the window's plug-in points: show_tab shows a tab as its button does and says whether it is shown; "
-        .. "close_view closes the window; seven tab buttons share the row by their labels", function()
+        .. "close_view closes the window; seven tab buttons (eight with Heal) share the row by their labels", function()
         local W = mg_world()
         ox_settle(W)
         local view = h.qm_tablet_view(W)
@@ -4874,6 +4874,21 @@ return function(h)
             end
         end
         eq("MG12 seven labels whole", shown .. " " .. string.format("%.2f", least), "7 1.00")
+        -- Docked at an outpost level Heal shows too: eight, the labels drawn a little smaller.
+        W.env.level.IsLoadedOutpost = true
+        W.env.now = W.env.now + 1
+        mg_frames(W, 2)
+        least, shown = 1, 0
+        for _, part in ipairs(set.row) do
+            if part.is_tab and part[1].Visible then
+                shown = shown + 1
+                least = math.min(least, part[1].TextBlock.TextScale)
+            end
+        end
+        eq("MG12 with Heal, eight", shown .. " " .. tostring(least > 0.9), "8 true")
+        W.env.level.IsLoadedOutpost = nil
+        W.env.now = W.env.now + 1
+        mg_frames(W, 2)
         check("MG12 Item Finder wider than Buy", set.finder.RectTransform.RelativeSize.X
             > set.buy.RectTransform.RelativeSize.X * 1.5)
         eq("MG12 the Manifest, and back", tostring(win.show_tab(view, "manifest")) .. " " .. view.tab .. " "

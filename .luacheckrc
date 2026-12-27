@@ -157,3 +157,13 @@ files["tests/outpost_trade.lua"] = {
     globals = trade_test_writes,
     read_globals = trade_test_reads,
 }
+
+-- The Heal tab's tests change the stub world's Game (multiplayer, the campaign) and Character.
+local heal_test_reads = {}
+for _, name in ipairs(luacs_globals) do
+    if name ~= "Game" and name ~= "Character" then heal_test_reads[#heal_test_reads + 1] = name end
+end
+files["tests/heal_tab.lua"] = {
+    globals = { "Quartermaster", "Game", "Character", },
+    read_globals = heal_test_reads,
+}

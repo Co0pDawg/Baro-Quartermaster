@@ -384,6 +384,10 @@ local function new_env(opts)
     env.SellOrigin = SellOrigin
     env.SellStatus = SellStatus
     env.InteractionType = InteractionType
+    -- An enum nested in a class reaches Lua as userdata, equal only to the same value (here tables).
+    env.enums = {
+        ["Barotrauma.MedicalClinic+HealRequestResult"] = { Unknown = {}, Success = {}, InsufficientFunds = {}, Refused = {}, },
+    }
     -- Barotrauma.Networking.ClientPermissions (a [Flags] enum; only the one the Sell tab asks for, as a number).
     env.ClientPermissions = { None = 0, SellSubItems = 0x2000, }
 
@@ -498,6 +502,13 @@ local function new_env(opts)
         ["Barotrauma.CampaignUI"] = { Campaign = true, SelectedTab = true, Store = true, },
         ["Barotrauma.CampaignMode"] = { CrewManager = true, CampaignUI = true, ShowCampaignUI = true, },
         ["Barotrauma.CrewManager"] = { GetCharacters = true, },
+        -- The Heal tab's types (heal_tab.lua): the clinic's private methods (MedicalClinic.cs), the rest public.
+        ["Barotrauma.MedicalClinic"] = { GetAllAfflictions = true, ClearPendingHeals = true, AddEverythingToPending = true,
+            HealAllPending = true, IsOutpostInCombat = true, },
+        ["Barotrauma.MedicalClinic+NetAffliction"] = {},
+        ["Barotrauma.MedicalClinic+NetCrewMember"] = {},
+        ["Barotrauma.CharacterInfo"] = {},
+        ["Barotrauma.CharacterHealth"] = {},
         -- The Sell tab's types (sell.TYPES): public members only, nothing made accessible.
         ["Barotrauma.Level"] = {},
         ["Barotrauma.Map"] = {},
@@ -668,6 +679,7 @@ local function new_env(opts)
             if type_name == "Barotrauma.CampaignMode+InteractionType" then return InteractionType end
             if type_name == "Barotrauma.Networking.ClientPermissions" then return env.ClientPermissions end
             if type_name == "Barotrauma.ForceUpperCase" then return { Inherit = 0, No = 1, Yes = 2, } end
+            if env.enums[type_name] ~= nil then return env.enums[type_name] end
             error("unknown enum " .. tostring(type_name))
         end,
         -- LuaUserDataService.CreateStatic (UserData.CreateStatic of the type): the Sell tab's statics, from env.statics;
@@ -1512,6 +1524,7 @@ local function new_env(opts)
         BuySuggest = { _kind = "bool", Value = true, },
         BuySuggestSpend = { _kind = "rangeInt", Value = 50, },
         BuyOwnedColumn = { _kind = "bool", Value = true, },
+        HealTab = { _kind = "bool", Value = true, },
         OrganizeEnabled = { _kind = "bool", Value = true, },
         OrganizeKeepStacks = { _kind = "rangeInt", Value = 1, },
         OrganizePackSmall = { _kind = "bool", Value = true, },
@@ -2548,7 +2561,7 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
         "Quartermaster.organize.roundEnd,Quartermaster.tablet.roundEnd")
     eq("one clear log line, then the tablet-only load line", #env.logs, 2)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
-    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.4.0): tablet, organize; disabled: store.")
+    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.5.0): tablet, organize; disabled: store.")
 end)
 
 run_test("S4: missing StoreInfo.Identifier rolls back cleanly to pure vanilla", function()
@@ -6006,7 +6019,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     -- (Enum.TryParse<Keys>, ignoring case): "F5" is Keys.F5.
     eq("QM20 the switches: selling on; store lines on; the hotkey on, key F5, needs a tablet; the Item Finder tab and Locate "
         .. "on; the Sell tab on, quick selling and the merchant rule off; the Buy tab off, its merchant rule off, to the cargo "
-        .. "room, its Suggest on, spending up to 50%, its aboard column on; then Organize's: on, 1 stack, by name",
+        .. "room, its Suggest on, spending up to 50%, its aboard column on; the Heal tab on; then Organize's: on, 1 stack, by name",
         table.concat(declared, ","),
         "SellingEnabled:bool=true,StoreQualityLines:bool=true,HotkeyEnabled:bool=true,Hotkey:control=F5,"
         .. "HotkeyNeedsTablet:bool=true,FinderTab:bool=true,LocateButton:bool=true,ManifestPins:bool=true,"
@@ -6014,7 +6027,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         .. "SellFromWindow:bool=true,QuickSell:bool=false,"
         .. "SellNeedsMerchant:bool=false,SellSuggest:bool=true,SellSuggestKeep:listString=Normal,"
         .. "BuyingEnabled:bool=false,BuyNeedsMerchant:bool=false,BuyDelivery:listString=Cargo,"
-        .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,BuyOwnedColumn:bool=true,"
+        .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,BuyOwnedColumn:bool=true,HealTab:bool=true,"
         .. "OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
         .. "OrganizeSort:listString=Name,OrganizePackSmall:bool=true,OrganizeOnClose:bool=false,"
         .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=,ManifestPinned:string=,DesiredAmounts:string=")
@@ -6061,6 +6074,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         "SellNeedsMerchant", "SellSuggest",
         "SellSuggestKeep",
         "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery", "BuySuggest", "BuySuggestSpend", "BuyOwnedColumn",
+        "HealTab",
         "OrganizeEnabled",
         "OrganizeKeepStacks", "OrganizeSort",
         "OrganizePackSmall", "OrganizeOnClose", "OrganizeFreeSlots", "OrganizeSortByCabinet", "ManifestPinned",
@@ -6463,7 +6477,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store.lua fails: logged", qm_count_logs(env, "store disabled", "simulated error loading store.lua"), 1)
     eq("QM30 store.lua fails: no store", Quartermaster.store, nil)
     eq("QM30 store.lua fails: no store patch", env.count_patches(), 0)
-    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0): tablet, organize; disabled: store.")
+    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0): tablet, organize; disabled: store.")
     local W = qm_world(env)
     qm_think(env)
     eq("QM30 store.lua fails: the tablet works",
@@ -6477,7 +6491,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 tablet.lua fails: logged", qm_count_logs(env, "tablet disabled", "simulated error loading tablet.lua"), 1)
     eq("QM30 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
     eq("QM30 tablet.lua fails: no tablet think hook", env.hooks.think["Quartermaster.tablet"], nil)
-    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0): store, organize; disabled: tablet.")
+    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0): store, organize; disabled: tablet.")
 
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6491,11 +6505,11 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store install throws: no store roundEnd hook", env.hooks.roundEnd["Quartermaster.roundEnd"], nil)
     eq("QM30 store install throws: the tablet on", Quartermaster.tablet.is_active(), true)
     eq("QM30 store install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): tablet, organize; disabled: store.")
+        "[Quartermaster] loaded (v0.5.0): tablet, organize; disabled: store.")
 
     env = new_env({ multiplayer = false, })
     env.load_mod()
-    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0).")
+    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0).")
 
     -- Organize's file fails to load, or its install throws (finding 28): logged, the others work, the line names it.
     env = new_env({ multiplayer = false, })
@@ -6509,7 +6523,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize.lua fails: the store and the tablet on", tostring(Quartermaster.store.is_active()) .. "/"
         .. tostring(Quartermaster.tablet.is_active()), "true/true")
     eq("QM30 organize.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.5.0): store, tablet; disabled: organize.")
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
         local feature = real_dofile(path)
@@ -6521,7 +6535,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize install throws: logged", qm_count_logs(env, "organize disabled",
         "simulated organize install failure"), 1)
     eq("QM30 organize install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.5.0): store, tablet; disabled: organize.")
     -- Only organize loads: still a load line.
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6529,7 +6543,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
         return real_dofile(path)
     end)
     eq("QM30 organize only: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): organize; disabled: store, tablet.")
+        "[Quartermaster] loaded (v0.5.0): organize; disabled: store, tablet.")
 end)
 
 run_test("QM31 a new list width builds the rows again at that width; a zero width uses the window's", function()
@@ -18019,21 +18033,21 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local env = load({ { name = "qm_stub", }, }, { qm_stub = "simulated error loading qm_stub.lua", })
     eq("MD1 file fails: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated error loading"), 1)
     eq("MD1 file fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 file fails", env, true)
 
     -- Its install throws.
     env = load({ { name = "qm_stub", }, }, { qm_stub = { install = function() error("simulated stub install failure", 0) end, }, })
     eq("MD1 install throws: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated stub install"), 1)
     eq("MD1 install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 install throws", env, true)
 
     -- Its install returns false, saying nothing itself: the load line names it, once.
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return false end, reset = function() end, }, })
     eq("MD1 install returns false: named once, in the load line", lines(env, "qm_stub"),
-        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: qm_stub.")
     eq("MD1 install returns false: its roundEnd hook not added", env.hooks.roundEnd["Quartermaster.stub.roundEnd"], nil)
     works("MD1 install returns false", env, true)
 
@@ -18041,7 +18055,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local resets = 0
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return true end, reset = function() resets = resets + 1 end, }, })
-    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0).")
+    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0).")
     eq("MD1 installed: the module at Quartermaster.qm_stub", type(Quartermaster.qm_stub), "table")
     env.hooks.roundEnd["Quartermaster.stub.roundEnd"]()
     eq("MD1 installed: its roundEnd call", resets, 1)
@@ -18050,7 +18064,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     env = load(nil, { sell_tab = "simulated error loading sell_tab.lua", })
     eq("MD1 sell_tab.lua fails: logged", qm_count_logs(env, "sell_tab disabled", "simulated error loading sell_tab.lua"), 1)
     eq("MD1 sell_tab.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab.lua fails", env, false)
     env = load(nil, { sell_tab = function(real_dofile)
         local m = real_dofile(mod_dir .. "/Lua/sell_tab.lua")
@@ -18059,13 +18073,13 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     end, })
     eq("MD1 sell_tab install throws: logged", qm_count_logs(env, "sell_tab disabled", "simulated sell_tab install"), 1)
     eq("MD1 sell_tab install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab install throws", env, false)
 
     -- The window fails: its tab modules are skipped and not named (the window is).
     env = load({ { name = "qm_stub_tab", parent = "tablet", }, }, { tablet = "simulated error loading tablet.lua", })
     eq("MD1 tablet.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.4.0): store, organize; disabled: tablet.")
+        "[Quartermaster] loaded (v0.5.0): store, organize; disabled: tablet.")
     eq("MD1 tablet.lua fails: its tabs not named", lines(env, "sell_tab") .. lines(env, "qm_stub_tab"), "")
     eq("MD1 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
 end)
@@ -18076,7 +18090,7 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     local env = new_env({ multiplayer = false, })
     local stub = md_stub_tab(env)
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
-    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0).")
+    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0).")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18087,9 +18101,10 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     eq("MD2 its label", button.Text.Value, "Buy")
     local header = button.Parent
     eq("MD2 after Sell in the header", header._children[#header._children - 1], button)
-    -- The shipped tab modules come first, in the list's order: Sell, then Buy (hidden while BuyingEnabled is off).
-    eq("MD2 the header's Buy before it", header._children[#header._children - 2], view.tab_buttons.buy)
-    eq("MD2 the header's Sell before that", header._children[#header._children - 3], view.tab_buttons.sell)
+    -- The shipped tab modules come first, in the list's order: Sell, Buy (hidden while BuyingEnabled is off), Heal.
+    eq("MD2 the header's Heal before it", header._children[#header._children - 2], view.tab_buttons.heal)
+    eq("MD2 the header's Buy before that", header._children[#header._children - 3], view.tab_buttons.buy)
+    eq("MD2 the header's Sell before that", header._children[#header._children - 4], view.tab_buttons.sell)
     eq("MD2 live", md_look(button), "visible/true")
     eq("MD2 its tooltip", button.ToolTip.SanitizedValue, "Stub tip")
     eq("MD2 on the finder's frame too", md_look(md_finder_button(mm, "stub")), "visible/true")
@@ -18176,7 +18191,7 @@ run_test("MD3 a tab module needs nothing of selling: with the store not loaded a
     local stub = md_stub_tab(env, { outpost = true, })
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, },
         { qm_stub_tab = stub, store = "simulated error loading store.lua", })
-    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.4.0): tablet, organize; disabled: store.")
+    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0): tablet, organize; disabled: store.")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18606,7 +18621,7 @@ run_test("MD10 a module file that gives no module table (true, a number) is logg
         local label = "MD10 " .. type(value)
         eq(label .. ": logged with its name", qm_count_logs(env, "qm_stub disabled", "its file gave " .. type(value)), 1)
         eq(label .. ": the load line", env.logs[#env.logs],
-            "[Quartermaster] loaded (v0.4.0): store, tablet, organize; disabled: qm_stub.")
+            "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: qm_stub.")
         eq(label .. ": nothing at Quartermaster.qm_stub", Quartermaster.qm_stub, nil)
         eq(label .. ": the store works", Quartermaster.store.is_active(), true)
         eq(label .. ": the window works", Quartermaster.tablet.is_active(), true)
@@ -24075,8 +24090,8 @@ buy_tests()
 
 -- The review panel's fixes outside the Buy tab (a function of its own: the main chunk holds at most 200 locals).
 local function panel_fix_tests()
-    run_test("QM20b the Features category holds exactly the five master switches (Sell, Buy, the Item Finder tab, Locate, "
-        .. "Organize)", function()
+    run_test("QM20b the Features category holds exactly the master switches (Sell, Buy, Desired amounts, the Item Finder "
+        .. "tab, Heal, Locate, pins, Organize)", function()
         local f = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
         local english = f:read("*a")
         f:close()
@@ -24086,7 +24101,7 @@ local function panel_fix_tests()
         end
         table.sort(features)
         eq("QM20b the Features category", table.concat(features, ","),
-            "BuyingEnabled,DesiredAmountsEnabled,FinderTab,LocateButton,ManifestPins,OrganizeEnabled,SellingEnabled")
+            "BuyingEnabled,DesiredAmountsEnabled,FinderTab,HealTab,LocateButton,ManifestPins,OrganizeEnabled,SellingEnabled")
     end)
 
     run_test("QM79 the module list could not be read: one line says so, nothing is loaded, no hook or patch is added",
@@ -24375,7 +24390,7 @@ local function outpost_tests()
             and works_seen:find("tablet=true", 1, true) ~= nil and works_seen:find("sell_tab=true", 1, true) ~= nil,
             tostring(works_seen))
         eq("OP1 the hook once, after the load line, the window there", table.concat(seen, " | "),
-            "true/true/[Quartermaster] loaded (v0.4.0).")
+            "true/true/[Quartermaster] loaded (v0.5.0).")
         eq("OP1 called once", env.hook_calls["Quartermaster.loaded"], 1)
 
         env = new_env({ server = true, })
@@ -26920,6 +26935,13 @@ local function desired_amount_tests()
     end)
 end
 desired_amount_tests()
+
+-- The Heal tab (tests/heal_tab.lua), given this harness.
+dofile(script_dir .. "/heal_tab.lua")({
+    run_test = run_test, check = check, eq = eq, new_env = new_env, sl_world = sl_world, sl_view = sl_view,
+    qm_frame = qm_frame, qm_think = qm_think, qm_block_text = qm_block_text, qm_count_logs = qm_count_logs,
+    md_look = md_look, mod_dir = mod_dir,
+})
 
 -- The add-on Quartermaster H&H - Outpost (tests/outpost_addon.lua), given this harness.
 dofile(script_dir .. "/outpost_addon.lua")({
