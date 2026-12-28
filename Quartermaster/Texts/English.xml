@@ -42,13 +42,41 @@
   <quartermaster.needtablet>A Quartermaster Tablet is needed aboard.</quartermaster.needtablet>
   <quartermaster.tabletlookupfailed>Could not look for a Quartermaster Tablet. See the console (F3).</quartermaster.tabletlookupfailed>
   <quartermaster.tabunavailable>Not available. See the console (F3).</quartermaster.tabunavailable>
+  <quartermaster.stripback>&lt; OUTPOST</quartermaster.stripback>
+  <quartermaster.stripbackkey>&lt; [0] OUTPOST</quartermaster.stripbackkey>
+  <quartermaster.taboutpost>Outpost</quartermaster.taboutpost>
+  <quartermaster.outposttab>Open the Outpost terminal.</quartermaster.outposttab>
+  <quartermaster.outpostunavailable>The Outpost menu is off until the next load after an error. See the console (F3).</quartermaster.outpostunavailable>
+  <quartermaster.outposttitle>OUTPOST TERMINAL</quartermaster.outposttitle>
+  <quartermaster.outpostdocked>DOCKED AT</quartermaster.outpostdocked>
+  <quartermaster.outpostnotdocked>NOT DOCKED</quartermaster.outpostnotdocked>
+  <quartermaster.outpostdockedunknown>DOCKED ?</quartermaster.outpostdockedunknown>
+  <quartermaster.outpostbalance>BALANCE</quartermaster.outpostbalance>
+  <quartermaster.outpostunknown>?</quartermaster.outpostunknown>
+  <quartermaster.outpostnumbered>[[n]] [command]</quartermaster.outpostnumbered>
+  <quartermaster.outpostdimmed>[command]: [reason].</quartermaster.outpostdimmed>
+  <quartermaster.outpostyes>[Y] YES</quartermaster.outpostyes>
+  <quartermaster.outpostno>[N] NO</quartermaster.outpostno>
+  <quartermaster.outpostcancelled>Cancelled.</quartermaster.outpostcancelled>
+  <quartermaster.outpostnotshown>[command] could not be opened.</quartermaster.outpostnotshown>
+  <quartermaster.outpostkeysoff>The number keys may not work (F3): click the commands instead.</quartermaster.outpostkeysoff>
+  <quartermaster.outpostnotavailable>not available</quartermaster.outpostnotavailable>
   <quartermaster.tabsell>Sell</quartermaster.tabsell>
+  <quartermaster.menusell>SELL</quartermaster.menusell>
+  <quartermaster.stripsell>SELL</quartermaster.stripsell>
   <quartermaster.selltab>Sell items from the sub to this outpost's stores.</quartermaster.selltab>
   <quartermaster.sellunavailable>Selling from the window is not available. See the console (F3).</quartermaster.sellunavailable>
   <quartermaster.sellcampaign>Selling works only in a campaign.</quartermaster.sellcampaign>
   <quartermaster.selloutpost>Selling works only while the sub is docked at a friendly outpost with a store.</quartermaster.selloutpost>
   <quartermaster.sellpermission>You do not have permission to sell the sub's items.</quartermaster.sellpermission>
   <quartermaster.sellmerchant>Stand next to a merchant to sell.</quartermaster.sellmerchant>
+  <quartermaster.sellnoteok>sell to this outpost's stores</quartermaster.sellnoteok>
+  <quartermaster.sellnoteunavailable>not available</quartermaster.sellnoteunavailable>
+  <quartermaster.sellnotecampaign>campaign only</quartermaster.sellnotecampaign>
+  <quartermaster.sellnoteoutpost>not docked</quartermaster.sellnoteoutpost>
+  <quartermaster.sellnotenostore>no friendly store here</quartermaster.sellnotenostore>
+  <quartermaster.sellnotepermission>no permission</quartermaster.sellnotepermission>
+  <quartermaster.sellnotemerchant>stand by a merchant</quartermaster.sellnotemerchant>
   <quartermaster.sellreading>Reading what can be sold...</quartermaster.sellreading>
   <quartermaster.sellreadfailed>Could not read what can be sold. See the console (F3).</quartermaster.sellreadfailed>
   <quartermaster.sellempty>Nothing aboard can be sold here.</quartermaster.sellempty>
@@ -89,16 +117,24 @@
   <quartermaster.sellsuggesttipdesiredonly>Desired amount [keep].</quartermaster.sellsuggesttipdesiredonly>
   <quartermaster.sellmarkedtip>[count] marked for sale.</quartermaster.sellmarkedtip>
   <quartermaster.tabbuy>Buy</quartermaster.tabbuy>
+  <quartermaster.menubuy>BUY</quartermaster.menubuy>
+  <quartermaster.stripbuy>BUY</quartermaster.stripbuy>
   <quartermaster.buytab>Buy from this outpost's stores; the goods go where the settings say.</quartermaster.buytab>
   <quartermaster.buyunavailable>Buying from the window is not available. See the console (F3).</quartermaster.buyunavailable>
   <quartermaster.buycampaign>Buying works only in a campaign.</quartermaster.buycampaign>
   <quartermaster.buyoutpost>Buying works only while the sub is docked at a friendly outpost with a store.</quartermaster.buyoutpost>
   <quartermaster.buymerchant>Stand next to a merchant to buy.</quartermaster.buymerchant>
   <quartermaster.buycharacter>You control no character.</quartermaster.buycharacter>
+  <quartermaster.buynoteshort>[count] below desired</quartermaster.buynoteshort>
+  <quartermaster.buynoteunavailable>not available</quartermaster.buynoteunavailable>
+  <quartermaster.buynotecampaign>campaign only</quartermaster.buynotecampaign>
+  <quartermaster.buynoteoutpost>not docked</quartermaster.buynoteoutpost>
+  <quartermaster.buynotenostore>no friendly store here</quartermaster.buynotenostore>
+  <quartermaster.buynotemerchant>stand by a merchant</quartermaster.buynotemerchant>
+  <quartermaster.buynotecharacter>no character</quartermaster.buynotecharacter>
   <quartermaster.buyreading>Reading what the stores sell...</quartermaster.buyreading>
   <quartermaster.buyreadfailed>Could not read what the stores sell. See the console (F3).</quartermaster.buyreadfailed>
   <quartermaster.buyempty>The stores here have nothing for sale.</quartermaster.buyempty>
-  <quartermaster.buystores>[count] stores</quartermaster.buystores>
   <quartermaster.buyreputation>Needs [count] reputation with [faction].</quartermaster.buyreputation>
   <quartermaster.buyreputationunknown>Your reputation is too low here.</quartermaster.buyreputationunknown>
   <quartermaster.buyall>All</quartermaster.buyall>
@@ -150,29 +186,42 @@
   <quartermaster.buyheadavailshort>Left</quartermaster.buyheadavailshort>
   <quartermaster.buyheadprice>Price mk</quartermaster.buyheadprice>
   <quartermaster.buyheadpriceshort>mk</quartermaster.buyheadpriceshort>
-  <quartermaster.buyheadstore>Store</quartermaster.buyheadstore>
   <quartermaster.buyheadtotal>Total mk</quartermaster.buyheadtotal>
   <quartermaster.buynotsold>None to buy here now.</quartermaster.buynotsold>
   <quartermaster.tabheal>Heal</quartermaster.tabheal>
+  <quartermaster.menuheal>HEAL CREW</quartermaster.menuheal>
   <quartermaster.healtab>Have this outpost's doctor heal the whole crew from here.</quartermaster.healtab>
+  <quartermaster.healaway>Healing works only while docked at an outpost.</quartermaster.healaway>
   <quartermaster.healunavailable>Healing from the window is not available. See the console (F3).</quartermaster.healunavailable>
   <quartermaster.healmultiplayer>Healing from the window works only in single player. Visit the doctor.</quartermaster.healmultiplayer>
   <quartermaster.healnodoctor>This outpost has no doctor to heal your crew.</quartermaster.healnodoctor>
   <quartermaster.healhostile>This outpost is hostile, so its doctor will not heal your crew.</quartermaster.healhostile>
+  <quartermaster.healnoteaway>not docked</quartermaster.healnoteaway>
+  <quartermaster.healnoteunavailable>not available</quartermaster.healnoteunavailable>
+  <quartermaster.healnotemultiplayer>single player only</quartermaster.healnotemultiplayer>
+  <quartermaster.healnotenodoctor>no doctor</quartermaster.healnotenodoctor>
+  <quartermaster.healnotehostile>outpost is hostile</quartermaster.healnotehostile>
+  <quartermaster.healnotebusy>doctor is busy</quartermaster.healnotebusy>
+  <quartermaster.healnotereading>asking the doctor...</quartermaster.healnotereading>
+  <quartermaster.healnotereadfailed>could not read price</quartermaster.healnotereadfailed>
+  <quartermaster.healnotehealthy>nobody is hurt</quartermaster.healnotehealthy>
+  <quartermaster.healnotefighting>ongoing incident</quartermaster.healnotefighting>
+  <quartermaster.healnotelocked>one moment</quartermaster.healnotelocked>
+  <quartermaster.healnoteshort>[count] hurt, [money]: not enough</quartermaster.healnoteshort>
+  <quartermaster.healnoteoffer>[count] hurt, [money]</quartermaster.healnoteoffer>
   <quartermaster.healbusy>The doctor cannot see anyone right now.</quartermaster.healbusy>
   <quartermaster.healreading>Asking the doctor...</quartermaster.healreading>
   <quartermaster.healreadfailed>Could not read the price. See the console (F3).</quartermaster.healreadfailed>
   <quartermaster.healhealthy>Nobody in the crew needs healing.</quartermaster.healhealthy>
-  <quartermaster.healoffer>Crew to heal: [count]\nPrice: [money]\nYou have: [balance]</quartermaster.healoffer>
   <quartermaster.healshort>Not enough money to heal the crew.</quartermaster.healshort>
-  <quartermaster.healbutton>Heal crew</quartermaster.healbutton>
-  <quartermaster.healbuttonprice>Heal crew for [money]</quartermaster.healbuttonprice>
+  <quartermaster.healquestion>HEAL [count] CREW FOR [money]?</quartermaster.healquestion>
+  <quartermaster.healcancelled>Nobody was healed.</quartermaster.healcancelled>
   <quartermaster.healdone>Healed [count] crew for [money].</quartermaster.healdone>
   <quartermaster.healchanged>The price went up, so nobody was healed.</quartermaster.healchanged>
   <quartermaster.healfailed>The healing went wrong, and your money may have been taken. See the console (F3).</quartermaster.healfailed>
   <Quartermaster.BuyingEnabled.DisplayName>Buy tab in the window</Quartermaster.BuyingEnabled.DisplayName>
-  <Quartermaster.BuyingEnabled.Description>Adds a Buy tab that buys from every store at the docked outpost without opening the store.</Quartermaster.BuyingEnabled.Description>
-  <Quartermaster.BuyingEnabled.Tooltip>When on, the window has a Buy tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what every store there sells, cheapest store first, with how many are left and the price; pick how many and click Buy once. The game's own purchase is used, so prices, stock and reputation are the store's. When off, the tab is gone and a purchase waiting for Yes or No is cancelled. Off by default.</Quartermaster.BuyingEnabled.Tooltip>
+  <Quartermaster.BuyingEnabled.Description>Adds a Buy screen that buys from every store at the docked outpost without opening the store.</Quartermaster.BuyingEnabled.Description>
+  <Quartermaster.BuyingEnabled.Tooltip>When on, the Outpost menu has a Buy line, live in a campaign while the sub is docked at a friendly outpost with a store, and dimmed elsewhere. It lists what every store there sells, cheapest store first, with how many are left and the price; pick how many and click Buy once. The game's own purchase is used, so prices, stock and reputation are the store's. When off, the line is gone and a purchase waiting for Yes or No is cancelled. Off by default.</Quartermaster.BuyingEnabled.Tooltip>
   <Quartermaster.BuyingEnabled.DisplayCategory>Features</Quartermaster.BuyingEnabled.DisplayCategory>
   <Quartermaster.BuyNeedsMerchant.DisplayName>Buying needs a merchant</Quartermaster.BuyNeedsMerchant.DisplayName>
   <Quartermaster.BuyNeedsMerchant.Description>The Buy tab works only next to a merchant, and buys only from that merchant's store.</Quartermaster.BuyNeedsMerchant.Description>
@@ -194,9 +243,9 @@
   <Quartermaster.BuyOwnedColumn.Description>Shows how many of each item you have aboard on every row of the Buy tab, under a header row that names the columns, so you can see what you are low on.</Quartermaster.BuyOwnedColumn.Description>
   <Quartermaster.BuyOwnedColumn.Tooltip>When on, the Buy tab has a header row above its list (Aboard, Stock, Price mk, Store, Total mk) and each row shows how many of that item are aboard, as the Manifest counts them (the sub, docked ships of your crew and the crew, crates included), as a number under Aboard; hover the number to read it in words. An item with a desired amount of your own shows what counts toward it, as the Manifest does ("8/10", orange while short; empty copies are not counted). The prices and totals show the number alone, as the header gives the unit. The count is the Manifest's last one: it is made again after a purchase that put goods aboard, and each time the Buy tab is shown. Goods bought for the next round are not counted until they arrive. When off, the header and the column are gone, the prices and totals read "78 mk" again and the other columns take the width back.</Quartermaster.BuyOwnedColumn.Tooltip>
   <Quartermaster.BuyOwnedColumn.DisplayCategory>Quartermaster</Quartermaster.BuyOwnedColumn.DisplayCategory>
-  <Quartermaster.HealTab.DisplayName>Heal tab in the window</Quartermaster.HealTab.DisplayName>
-  <Quartermaster.HealTab.Description>Adds a Heal tab at outposts that has the outpost's doctor heal your whole crew, without walking there.</Quartermaster.HealTab.Description>
-  <Quartermaster.HealTab.Tooltip>When on, the window has a Heal tab while your sub is docked at an outpost in a campaign. It shows what the outpost's doctor would charge to heal the whole crew, and one button pays it and heals them. The game's own clinic is used, so who is healed, of what and at what price is the doctor's. Greyed where there is no doctor, at a hostile outpost and in multiplayer. When off, the tab is gone.</Quartermaster.HealTab.Tooltip>
+  <Quartermaster.HealTab.DisplayName>Heal crew in the window</Quartermaster.HealTab.DisplayName>
+  <Quartermaster.HealTab.Description>Adds a Heal Crew line to the Outpost menu that has the outpost's doctor heal your whole crew, without walking there.</Quartermaster.HealTab.Description>
+  <Quartermaster.HealTab.Tooltip>When on, the Outpost menu includes a Heal Crew line showing how many crew are hurt and what the outpost's doctor would charge; picking it asks Y/N and heals the whole crew. The game's own clinic is used, so who is healed, of what and at what price is the doctor's. Dimmed while undocked, where there is no doctor, at a hostile outpost, when nobody is hurt and in multiplayer. When off, the line is gone.</Quartermaster.HealTab.Tooltip>
   <Quartermaster.HealTab.DisplayCategory>Features</Quartermaster.HealTab.DisplayCategory>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>
@@ -227,8 +276,8 @@
   <Quartermaster.DesiredAmountsEnabled.Tooltip>When on, each expanded Manifest row starts with a Desired amount line (0 to 9999), the row's total shows usable/desired (in orange while short), items with a number above 0 keep a 0 row when none are aboard, and Suggest on the Buy and Sell tabs (and the Outpost add-on's Transfer tab) follow the numbers instead of the recipe keep levels. When off, the line and 0 rows from numbers are gone, totals are plain and Suggest works as before; saved numbers are kept for when it is turned on again.</Quartermaster.DesiredAmountsEnabled.Tooltip>
   <Quartermaster.DesiredAmountsEnabled.DisplayCategory>Features</Quartermaster.DesiredAmountsEnabled.DisplayCategory>
   <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
-  <Quartermaster.SellFromWindow.Description>Adds a Sell tab that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
-  <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
+  <Quartermaster.SellFromWindow.Description>Adds a Sell screen that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
+  <Quartermaster.SellFromWindow.Tooltip>When on, the Outpost menu has a Sell line, live in a campaign while the sub is docked at a friendly outpost with a store, and dimmed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the line is gone.</Quartermaster.SellFromWindow.Tooltip>
   <Quartermaster.SellFromWindow.DisplayCategory>Quartermaster</Quartermaster.SellFromWindow.DisplayCategory>
   <Quartermaster.QuickSell.DisplayName>Quick sell buttons</Quartermaster.QuickSell.DisplayName>
   <Quartermaster.QuickSell.Description>Adds Sell 1 and Sell all buttons to each line of the Sell tab.</Quartermaster.QuickSell.Description>
@@ -247,8 +296,8 @@
   <Quartermaster.SellSuggestKeep.Tooltip>Serves both tabs: the Sell tab's Suggest offers only what is above the level, and the Buy tab's Suggest buys only what is below it. Less is half the usual level, More double, rounded up; Normal is 64, 32, 16 or 8 by how many recipes use the material. An item with a desired amount follows that number as typed.</Quartermaster.SellSuggestKeep.Tooltip>
   <Quartermaster.SellSuggestKeep.DisplayCategory>Quartermaster</Quartermaster.SellSuggestKeep.DisplayCategory>
   <Quartermaster.SellingEnabled.DisplayName>Selling</Quartermaster.SellingEnabled.DisplayName>
-  <Quartermaster.SellingEnabled.Description>Turns on everything this mod does when you sell: the store's quality lines and the window's Sell tab.</Quartermaster.SellingEnabled.Description>
-  <Quartermaster.SellingEnabled.Tooltip>When on, the settings below for the store's quality lines and the Sell tab apply. When off, the store is the game's own (no quality lines, sales are not steered to the copies you picked), and the window has no Sell tab, no quick sell and no Suggest; a sale waiting for Yes or No is cancelled. A change applies at once, also while the store or the window is open.</Quartermaster.SellingEnabled.Tooltip>
+  <Quartermaster.SellingEnabled.Description>Turns on everything this mod does when you sell: the store's quality lines and the window's Sell screen.</Quartermaster.SellingEnabled.Description>
+  <Quartermaster.SellingEnabled.Tooltip>When on, the settings below for the store's quality lines and the Outpost menu's Sell line apply. When off, the store is the game's own (no quality lines, sales are not steered to the copies you picked), and the Outpost menu has no Sell line, no quick sell and no Suggest; a sale waiting for Yes or No is cancelled. A change applies at once, also while the store or the window is open.</Quartermaster.SellingEnabled.Tooltip>
   <Quartermaster.SellingEnabled.DisplayCategory>Features</Quartermaster.SellingEnabled.DisplayCategory>
   <Quartermaster.StoreQualityLines.DisplayName>Quality lines in the store</Quartermaster.StoreQualityLines.DisplayName>
   <Quartermaster.StoreQualityLines.Description>Lets you choose how many copies of each quality to sell at an outpost store.</Quartermaster.StoreQualityLines.Description>

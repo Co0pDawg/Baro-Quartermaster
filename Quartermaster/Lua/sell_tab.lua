@@ -17,6 +17,7 @@ local core = SBQ.core
 local shared = SBQ.shared
 local sell = dofile(SBQ.Path .. "/Lua/sell.lua")
 local materials = dofile(SBQ.Path .. "/Lua/materials.lua")
+local outpost = dofile(SBQ.Path .. "/Lua/outpost.lua")
 
 local M = {}
 M.sell = sell
@@ -26,6 +27,7 @@ M.materials = materials
 -- errors are logged under ("Sell.render", ...).
 M.id = "sell"
 M.name = "Sell"
+M.menu_order = 1
 -- The Sell list's work one frame does at most (seconds of the window's clock): building rows and lines and bringing
 -- their texts up to date stop once it has passed, after one row at least.
 M.SELL_FRAME_BUDGET = 0.003
@@ -42,6 +44,10 @@ M.SELL_SUGGEST_WIDTH = 0.16
 M.COLUMNS = { indent = 0.03, label = 0.16, avail = 0.06, price = 0.1, store = 0.19, name = 0.38, count = 0.16, }
 M.QUICK_COLUMNS = { indent = 0.02, label = 0.15, avail = 0.05, price = 0.09, store = 0.12, name = 0.29, count = 0.14,
     one = 0.08, every = 0.1, }
+-- The pixels kept between a row's name and its count at least, and the characters of a name a three-digit count must leave
+-- room for: where it does not ("120 sellable" at 1366x768 with the quick buttons), the counts are numbers alone.
+M.NAME_GAP = 10
+M.NAME_LEAST = 6
 -- The switches (Config/Settings.xml), each read while the game runs; one not found counts as on, except those in
 -- SWITCH_DEFAULTS (quick selling sells with no question asked, so it is never on unless the player turned it on).
 -- SellingEnabled is selling's master switch: off, nothing here runs and the store has no quality lines (store.lua).
@@ -77,7 +83,8 @@ local frame_on, frame_quick, frame_suggest = false, false, false
 -- Whether a sale may be made now (sell.status: state, ctx) and when that was checked; the read in progress, the last
 -- complete one (sell.read_step's result) and when the last read ended (sell_read_at); the cart ({ [line key] = qty }),
 -- shared by every window; and the allocation of the cart over the stores for that result and cart.
-local sell_state, sell_ctx, sell_checked = "off", nil, nil
+local sell_state, sell_ctx, sell_checked, sell_docked = "off", nil, nil, false
+local outpost_ok = false
 local sell_read, sell_result, sell_read_at = nil, nil, nil
 local sell_version = 0 -- bumped with sell_result
 local sell_read_failed = false -- the last read threw (sell_result is then nil): the list says it could not be read
@@ -142,6 +149,8 @@ local function get_texts()
         texts_cache = {
             -- The tab's button and its tooltips by sell.status's state.
             tab_sell = text("quartermaster.tabsell", "Sell"),
+            menu_sell = text("quartermaster.menusell", "SELL"),
+            strip_sell = text("quartermaster.stripsell", "SELL"),
             sell = {
                 ok = text("quartermaster.selltab", "Sell items from the sub to this outpost's stores."),
                 unavailable = text("quartermaster.sellunavailable",
@@ -151,6 +160,15 @@ local function get_texts()
                     "Selling works only while the sub is docked at a friendly outpost with a store."),
                 permission = text("quartermaster.sellpermission", "You do not have permission to sell the sub's items."),
                 merchant = text("quartermaster.sellmerchant", "Stand next to a merchant to sell."),
+            },
+            sell_note = {
+                ok = text("quartermaster.sellnoteok", "sell to this outpost's stores"),
+                unavailable = text("quartermaster.sellnoteunavailable", "not available"),
+                campaign = text("quartermaster.sellnotecampaign", "campaign only"),
+                outpost = text("quartermaster.sellnoteoutpost", "not docked"),
+                no_store = text("quartermaster.sellnotenostore", "no friendly store here"),
+                permission = text("quartermaster.sellnotepermission", "no permission"),
+                merchant = text("quartermaster.sellnotemerchant", "stand by a merchant"),
             },
             sell_reading = text("quartermaster.sellreading", "Reading what can be sold..."),
             sell_read_failed = text("quartermaster.sellreadfailed", "Could not read what can be sold. See the console (F3)."),
@@ -712,9 +730,7 @@ local function build_sell_panel(view)
     panel.Stretch = true
     panel.Visible = false
     panel.IgnoreLayoutGroups = true
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.9), panel.RectTransform))
-    list.UserData = "qm_sell_list"
-    ui.keep_bar_space(list)
+    local list = ui.list(panel.RectTransform, Vector2(1.0, 0.9), "qm_sell_list")
     local footer = ui.footer(panel.RectTransform, "qm_sell_footer")
     local cart_block = ui.footer_text(footer, M.SELL_CART_WIDTH, "qm_sell_cart")
     -- Beside Clear; shown only with the SellSuggest switch on (sell_render).
@@ -725,7 +741,7 @@ local function build_sell_panel(view)
     suggest_button.IgnoreLayoutGroups = true
     suggest_button.Enabled = false
     -- Its label changes (Show all): GUIButtonSmall's style puts a label changed after the button is built in capitals
-    -- (style.xml's forceuppercase; GUITextBlock.Text, GUITextBlock.cs:136-150), unlike Clear's and Sell's beside it.
+    -- (style.xml's forceuppercase; GUITextBlock.Text, GUITextBlock.cs:136-150), also without the look's font (ui.lua).
     win.try("sell.Suggest label", function()
         suggest_button.ForceUpperCase = LuaUserData.CreateEnumTable("Barotrauma.ForceUpperCase").No
     end)
@@ -758,8 +774,7 @@ local function add_sell_head(sv, pid, icon, texts)
     local cols = sv.quick and quick_columns(sv, texts) or M.COLUMNS
     local icon_size = win.ROW_ICON_SIZE
     if not ui.icon(layout, icon, icon_size, "qm_sell_icon") then ui.block(layout, icon_size[1], "qm_sell_no_icon") end
-    entry.name = ui.block(layout, cols.name - icon_size[1], "qm_sell_name", GUI.Alignment.CenterLeft,
-        GUI.Style.Font)
+    entry.name = ui.block(layout, cols.name - icon_size[1], "qm_sell_name", nil, true)
     entry.count = ui.block(layout, cols.count, "qm_sell_count", GUI.Alignment.CenterRight)
     local function row_now()
         local group = sell_result ~= nil and sell_result.by_pid[pid] or nil
@@ -779,7 +794,9 @@ local function add_sell_head(sv, pid, icon, texts)
     -- Under the lines' quick buttons: empty, so the columns line up.
     if sv.quick then ui.block(layout, cols.one + cols.every, nil) end
     layout.Recalculate()
-    entry.name_fit = ui.fit_of(entry.name)
+    local char = entry.name.Font.MeasureString(make_raw_lstring("0")).X * entry.name.TextScale
+    entry.count_alone = ui.fit_before(entry.name, entry.count, fill(texts.sell_sellable, 120), M.NAME_GAP).width
+        < M.NAME_LEAST * char
     return entry
 end
 
@@ -831,12 +848,23 @@ local function update_sell_head(entry, group, texts, alloc)
         and entry.shown_money == money and entry.shown_suggest == suggest.version then
         return
     end
+    local words = fill(texts.sell_sellable, group.total)
+    local count = entry.count_alone and tostring(group.total) or words
+    if entry.count_text ~= count then
+        if entry.count_alone then
+            entry.count.ToolTip = make_rich_string(words, false)
+            entry.count.CanBeFocused = true
+        end
+        ui.set_number(entry, "count_text", entry.count, count)
+        -- The name's room follows the count's width: a name shown is cut again to it, and its tooltip written again.
+        entry.name_fit, entry.name_text = ui.fit_before(entry.name, entry.count, count, M.NAME_GAP), nil
+        entry.name_tip = false
+    end
     ui.set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
     suggest.set_name_tip(entry, group.name, suggest.tip(group.pid, texts, group.total, group.marked_total))
-    ui.set_text(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
     local _, _, priced = best_store(group.pid)
-    ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
-    ui.set_text(entry, "total_text", entry.total, format_money(money))
+    ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
+    ui.set_number(entry, "total_text", entry.total, format_money(money), 10)
     ui.set_enabled(entry, "less_on", entry.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.more, priced and qty < group.total)
@@ -870,7 +898,7 @@ local function update_sell_line(entry, line, texts, alloc)
         return
     end
     ui.set_fit(entry, "label_text", entry.label, entry.label_fit, variant_label(line))
-    ui.set_text(entry, "avail_text", entry.avail, tostring(line.count))
+    ui.set_number(entry, "avail_text", entry.avail, tostring(line.count))
     local price, store_text
     local total = 0
     local priced = true
@@ -896,10 +924,10 @@ local function update_sell_line(entry, line, texts, alloc)
         local mark = fill(texts.sell_left_out, share.short)
         store_text = store_text ~= nil and (store_text .. "; " .. mark) or mark
     end
-    ui.set_text(entry, "price_text", entry.price, price ~= nil and format_money(price) or "-")
+    ui.set_number(entry, "price_text", entry.price, price ~= nil and format_money(price) or "-")
     ui.set_fit(entry, "store_text", entry.store, entry.store_fit, store_text)
-    ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
-    ui.set_text(entry, "total_text", entry.total, format_money(total))
+    ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
+    ui.set_number(entry, "total_text", entry.total, format_money(total), 10)
     ui.set_enabled(entry, "less_on", entry.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.more, priced and qty < line.count)
@@ -1039,7 +1067,8 @@ local function sell_render(view, sv, quick, suggest_on)
     local alloc = current_alloc()
     if sv.footer_version ~= sell_version or sv.footer_cart ~= cart_version then
         local count, money = alloc ~= nil and alloc.count or 0, alloc ~= nil and alloc.total or 0
-        ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.sell_cart, count, format_money(money)))
+        ui.set_number(sv, "cart_text", sv.cart_block, fill(texts.sell_cart, count, format_money(money)),
+            20, true)
         ui.set_enabled(sv, "confirm_on", sv.confirm, count > 0)
         ui.set_enabled(sv, "clear_on", sv.clear, next(cart) ~= nil)
         sv.footer_version, sv.footer_cart = sell_version, cart_version
@@ -1062,6 +1091,7 @@ local function sell_render(view, sv, quick, suggest_on)
             local cart_width = visible and M.SELL_CART_WIDTH - M.SELL_SUGGEST_WIDTH or M.SELL_CART_WIDTH
             sv.cart_block.RectTransform.RelativeSize = Vector2(cart_width, 1.0)
             sv.footer.Recalculate()
+            ui.fit_scale(sv, "cart_text", sv.cart_block, sv.cart_text or "", 20, true)
         end
         -- Narrowed, it reads Show all and is never greyed.
         if (sv.suggest_shown == "narrow") ~= (suggest_shown == "narrow") then
@@ -1212,7 +1242,7 @@ local function take_sell_result(result)
 end
 
 local function reset_sell()
-    sell_state, sell_ctx, sell_checked = "off", nil, nil
+    sell_state, sell_ctx, sell_checked, sell_docked = "off", nil, nil, false
     sell_read, sell_result, sell_read_at = nil, nil, nil
     sell_read_failed, sell_list_time, sell_left = false, 0, false
     sell_version = sell_version + 1
@@ -1250,6 +1280,21 @@ local function step_sell_status(now)
         sell_version = sell_version + 1
     end
     sell_state, sell_ctx = state, ctx
+    if state == "outpost" then
+        if not outpost_ok then
+            sell_docked = nil
+        else
+            local ok_d, docked = pcall(outpost.is_docked_at_outpost)
+            if ok_d then
+                sell_docked = docked == true
+            else
+                log_error_once("Sell.docked", docked)
+                sell_docked = nil
+            end
+        end
+    else
+        sell_docked = false
+    end
 end
 
 -- A list call slower than sell.SLOW_LIST, said once per load with the read's numbers.
@@ -1305,6 +1350,14 @@ function M.label()
     return get_texts().tab_sell
 end
 
+function M.menu_label()
+    return get_texts().menu_sell
+end
+
+function M.strip_label()
+    return get_texts().strip_sell
+end
+
 -- The tooltip once the window has turned the tab off (it threw).
 function M.unavailable()
     return get_texts().sell.unavailable
@@ -1324,6 +1377,8 @@ function M.on_open()
     sell_version = sell_version + 1
 end
 
+M.is_on = selling_on
+
 -- Once a frame while a window is open: the switches read, and whether a sale may be made now (step_sell_status, at
 -- most every SELL_STATUS_INTERVAL). Hidden while selling is off; greyed with why when no sale may be made now.
 function M.state(now)
@@ -1333,14 +1388,24 @@ function M.state(now)
         step_sell_status(now)
     elseif sell_state ~= "off" then
         -- Off: checked again as soon as it is back on, so the tab comes back at once.
-        sell_state, sell_ctx, sell_read, sell_checked = "off", nil, nil, nil
+        sell_state, sell_ctx, sell_read, sell_checked, sell_docked = "off", nil, nil, nil, false
     end
     frame_suggest = frame_on and switch_on(M.SUGGEST_SETTING)
     frame_quick = frame_on and switch_on(M.QUICK_SELL_SETTING)
     local texts = get_texts()
     local tip = texts.sell[sell_state] or texts.sell.unavailable
     if sell_state == "off" then return "hidden", tip end
-    return sell_state == "ok" and "ok" or "greyed", tip
+    local note
+    if sell_state == "outpost" then
+        if sell_docked == nil then
+            note = texts.sell_note.unavailable
+        else
+            note = sell_docked and texts.sell_note.no_store or texts.sell_note.outpost
+        end
+    else
+        note = texts.sell_note[sell_state] or texts.sell_note.unavailable
+    end
+    return sell_state == "ok" and "ok" or "greyed", tip, note
 end
 
 -- Suggest needs a complete Manifest count: with its switch on, the window finishes a count in flight while it has
@@ -1441,6 +1506,7 @@ function M.install(window)
     suggest.key, suggest.version, suggest.counted, suggest.prefs_key = false, 0, false, false
     materials.install(win)
     sell.install(win.try)
+    outpost_ok = win.try("Sell.outpost", outpost.install) == true
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
     return win.add_tab(M)
 end

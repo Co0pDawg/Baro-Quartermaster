@@ -843,9 +843,18 @@ local function new_env(opts)
     local utf8_strings = #"·" == 2
     local stub_font = {
         MeasureString = function(loc)
-            local s = type(loc) == "table" and loc.Value or tostring(loc or "")
+            local s = type(loc) == "table" and (loc.Value or loc.SanitizedValue) or tostring(loc or "")
             local chars = utf8_strings and select(2, s:gsub("[^\128-\191]", "")) or #s
             return { X = chars * 8, Y = 16, }
+        end,
+    }
+
+    -- The small font is 0.85 of the others' width (which this file's tests measure texts in: 6.8 px a character). It
+    -- asks stub_font each time, so a test that gives that another MeasureString changes all three.
+    local small_font = {
+        MeasureString = function(loc)
+            local size = stub_font.MeasureString(loc)
+            return { X = size.X * 0.85, Y = size.Y * 0.85, }
         end,
     }
 
@@ -1038,7 +1047,8 @@ local function new_env(opts)
     end
     GUI = {
         yScale = env.y_scale,
-        Style = { SmallFont = stub_font, Font = stub_font, },
+        Style = { SmallFont = small_font, Font = stub_font,
+            MonospacedFont = setmetatable({ monospaced = true, }, { __index = stub_font, }), },
         Anchor = { TopCenter = "TopCenter", Center = "Center", TopLeft = "TopLeft", CenterLeft = "CenterLeft",
             TopRight = "TopRight", },
         Alignment = { Center = "Center", CenterLeft = "CenterLeft", CenterRight = "CenterRight", Left = "Left", },
@@ -1054,11 +1064,36 @@ local function new_env(opts)
         end,
         TextBlock = function(rt, text, _tc, font, align)
             local tb = new_gui_component("Barotrauma.GUITextBlock", rt)
-            tb.Text = text
             tb.Font = font or stub_font
-            tb.TextScale = 0.85
             tb.TextAlignment = align
             tb.OverrideTextColor = override_text_color(tb)
+            -- GUITextBlock.Text and TextScale: with AutoScaleHorizontal a new text starts at scale 1, and a scale that
+            -- makes the text wider than its block is lowered to fit, never raised (GUITextBlock.Text, SetTextPos).
+            local text_now, scale = text, 0.85
+            local function fit()
+                if tb.AutoScaleHorizontal ~= true then return end
+                local px = tb.Font.MeasureString(text_now).X
+                if px * scale > tb.Rect.Width then scale = math.max(0.1, tb.Rect.Width / px) - 0.01 end
+            end
+            local meta = getmetatable(tb)
+            local index = meta.__index
+            meta.__index = function(t, key)
+                if key == "Text" then return text_now end
+                if key == "TextScale" then return scale end
+                return index(t, key)
+            end
+            meta.__newindex = function(t, key, value)
+                if key == "Text" then
+                    text_now = value
+                    if tb.AutoScaleHorizontal == true then scale = 1 end
+                    fit()
+                elseif key == "TextScale" then
+                    scale = value
+                    fit()
+                else
+                    rawset(t, key, value)
+                end
+            end
             return tb
         end,
         Button = function(rt, text, align, style)
@@ -1085,6 +1120,15 @@ local function new_env(opts)
                 local px = stub_font.MeasureString(text).X
                 if px * scale > w then scale = math.max(0.1, w / px) - 0.01 end
             end
+            -- GUIButton.Frame, which draws the sprite: the button hands it every colour but the disabled one.
+            btn.Frame = setmetatable({}, {
+                __index = function(_, key)
+                    if key == "Color" or key == "HoverColor" or key == "SelectedColor" or key == "PressedColor" then
+                        return rawget(btn, key)
+                    end
+                    return nil
+                end,
+            })
             setmetatable(block, {
                 __index = function(_, key)
                     if key == "TextScale" then return scale end
@@ -1093,6 +1137,11 @@ local function new_env(opts)
                 __newindex = function(t, key, value)
                     if key ~= "TextScale" then
                         rawset(t, key, value)
+                        -- A new font writes the label again, in capitals where the style asks for them (style.xml's
+                        -- forceuppercase) unless the button's ForceUpperCase is No (GUITextBlock.Font, Text).
+                        if key == "Font" and style == "GUIButtonSmall" and btn.ForceUpperCase ~= 1 then
+                            btn.Text = { Value = string.upper(btn.Text.Value), }
+                        end
                         return
                     end
                     scale = value
@@ -1109,6 +1158,8 @@ local function new_env(opts)
     GUI.ListBox = function(rt)
         local lb = new_gui_component("Barotrauma.GUIListBox", rt)
         lb.Content = new_gui_component("Barotrauma.GUIFrame", new_rect_transform({ X = 1, Y = 1, }, rt))
+        -- GUIListBox.ContentBackground, which draws the list's box with the style's sprite.
+        lb.ContentBackground = { sprites = { "GUIListBox.GUIFrame", }, OutlineThickness = 0, }
         lb.BarScroll = 0
         lb.recalc_calls = 0
         function lb.RecalculateChildren() lb.recalc_calls = lb.recalc_calls + 1 end
@@ -1120,6 +1171,14 @@ local function new_env(opts)
         tb.Text = text or ""
         tb.Selected = false
         tb.deselects = 0
+        -- GUITextBox.TextBlock and Frame: the text and the border; Color and HoverColor of the box go to the text.
+        tb.TextBlock = GUI.TextBlock(new_rect_transform({ X = 1, Y = 1, }, nil), tb.Text)
+        env.gui_created = env.gui_created - 1 -- the box counts once
+        tb.Frame = {}
+        -- GUITextBox.Font writes the text's font.
+        getmetatable(tb).__newindex = function(t, key, value)
+            if key == "Font" then t.TextBlock.Font = value else rawset(t, key, value) end
+        end
         function tb.Select()
             tb.Selected = true
             GUI.KeyboardDispatcher.Subscriber = tb
@@ -1176,7 +1235,12 @@ local function new_env(opts)
     -- (:734-736), which empties it and leaves each box's Closed as it was.
     env.message_boxes = {}
     local open_boxes = {}
-    GUI.MessageBox = setmetatable({ MessageBoxes = open_boxes, }, { __call = function(_, header, text, buttons)
+    local function box_type(name) return setmetatable({}, { __tostring = function() return name end, }) end
+    GUI.MessageBox = setmetatable({
+        MessageBoxes = open_boxes,
+        Type = { Default = box_type("Default"), InGame = box_type("InGame"), Vote = box_type("Vote"),
+            Hint = box_type("Hint"), },
+    }, { __call = function(_, header, text, buttons)
         local box = { header = header, text = text, buttons = {}, Buttons = {}, Closed = false, }
         for i, label in ipairs(buttons or {}) do
             box.buttons[i] = type(label) == "table" and label.Value or tostring(label)
@@ -1219,12 +1283,28 @@ local function new_env(opts)
     env.item_hud_open = false
     env.health_window_open = false
     env.command_interface_open = false
-    Keys = { Escape = { _clr_type = "Microsoft.Xna.Framework.Input.Keys", name = "Escape", }, }
+    env.key_hit = {}
+    env.dialog_open = false
+    env.statics["Barotrauma.CrewManager"] = setmetatable({}, { __index = function(_, key)
+        if key == "IsCommandInterfaceOpen" then return env.command_interface_open == true end
+        error("Cannot access field " .. tostring(key), 0)
+    end, })
+    env.statics["Barotrauma.ConversationAction"] = setmetatable({}, { __index = function(_, key)
+        if key == "IsDialogOpen" then return env.dialog_open == true end
+        error("Cannot access field " .. tostring(key), 0)
+    end, })
+    local function make_key(name) return { _clr_type = "Microsoft.Xna.Framework.Input.Keys", name = name, } end
+    Keys = { Escape = make_key("Escape"), Y = make_key("Y"), N = make_key("N"), }
+    for i = 0, 9 do
+        Keys["D" .. i] = make_key("D" .. i)
+        Keys["NumPad" .. i] = make_key("NumPad" .. i)
+    end
     InputType = { Deselect = { _clr_type = "Barotrauma.InputType", name = "Deselect", }, }
     PlayerInput = {
         KeyHit = function(key)
             if key == nil then error("KeyHit(nil)") end
-            return key == Keys.Escape and env.escape_down == true
+            if key == Keys.Escape and env.escape_down == true then return true end
+            return env.key_hit[key.name] == true
         end,
     }
     -- GUI.TogglePauseMenu()'s body (GUI.cs:2441-2449): nothing on the main menu (env.main_menu) or while
@@ -2561,7 +2641,7 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
         "Quartermaster.organize.roundEnd,Quartermaster.tablet.roundEnd")
     eq("one clear log line, then the tablet-only load line", #env.logs, 2)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
-    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.5.0): tablet, organize; disabled: store.")
+    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.6.0): tablet, organize; disabled: store.")
 end)
 
 run_test("S4: missing StoreInfo.Identifier rolls back cleanly to pure vanilla", function()
@@ -6477,7 +6557,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store.lua fails: logged", qm_count_logs(env, "store disabled", "simulated error loading store.lua"), 1)
     eq("QM30 store.lua fails: no store", Quartermaster.store, nil)
     eq("QM30 store.lua fails: no store patch", env.count_patches(), 0)
-    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0): tablet, organize; disabled: store.")
+    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0): tablet, organize; disabled: store.")
     local W = qm_world(env)
     qm_think(env)
     eq("QM30 store.lua fails: the tablet works",
@@ -6491,7 +6571,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 tablet.lua fails: logged", qm_count_logs(env, "tablet disabled", "simulated error loading tablet.lua"), 1)
     eq("QM30 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
     eq("QM30 tablet.lua fails: no tablet think hook", env.hooks.think["Quartermaster.tablet"], nil)
-    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0): store, organize; disabled: tablet.")
+    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0): store, organize; disabled: tablet.")
 
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6505,11 +6585,11 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store install throws: no store roundEnd hook", env.hooks.roundEnd["Quartermaster.roundEnd"], nil)
     eq("QM30 store install throws: the tablet on", Quartermaster.tablet.is_active(), true)
     eq("QM30 store install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): tablet, organize; disabled: store.")
+        "[Quartermaster] loaded (v0.6.0): tablet, organize; disabled: store.")
 
     env = new_env({ multiplayer = false, })
     env.load_mod()
-    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0).")
+    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0).")
 
     -- Organize's file fails to load, or its install throws (finding 28): logged, the others work, the line names it.
     env = new_env({ multiplayer = false, })
@@ -6523,7 +6603,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize.lua fails: the store and the tablet on", tostring(Quartermaster.store.is_active()) .. "/"
         .. tostring(Quartermaster.tablet.is_active()), "true/true")
     eq("QM30 organize.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.6.0): store, tablet; disabled: organize.")
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
         local feature = real_dofile(path)
@@ -6535,7 +6615,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize install throws: logged", qm_count_logs(env, "organize disabled",
         "simulated organize install failure"), 1)
     eq("QM30 organize install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.6.0): store, tablet; disabled: organize.")
     -- Only organize loads: still a load line.
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6543,7 +6623,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
         return real_dofile(path)
     end)
     eq("QM30 organize only: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): organize; disabled: store, tablet.")
+        "[Quartermaster] loaded (v0.6.0): organize; disabled: store, tablet.")
 end)
 
 run_test("QM31 a new list width builds the rows again at that width; a zero width uses the window's", function()
@@ -6693,15 +6773,21 @@ run_test("QM35 end-of-count work that throws ends the pass: failed text at first
     eq("QM35 then the new totals", qm_row_text(view, "revolver", "qm_total"), "8")
 end)
 
+-- Whether a button being built (its RectTransform and style) is a Manifest row: no style, straight in a list's content.
+local function qm_is_row(rt, style)
+    local list = rt.Parent ~= nil and rt.Parent.GUIComponent ~= nil and rt.Parent.GUIComponent.Parent or nil
+    return style == nil and list ~= nil and list._clr_type == "Barotrauma.GUIListBox"
+end
+
 run_test("QM36 a redraw that throws part way is finished in later frames", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local W = qm_world(env)
     local real_button = GUI.Button
     local thrown = false
-    -- Throws once, building the first row's button (a row is a ListBoxElement button).
+    -- Throws once, building the first row's button.
     GUI.Button = function(rt, label, align, style)
-        if not thrown and style == "ListBoxElement" then
+        if not thrown and qm_is_row(rt, style) then
             thrown = true
             error("simulated GUI failure")
         end
@@ -6766,7 +6852,7 @@ run_test("QM39 a row or holder line that always fails to build leaves nothing be
     local real_button = GUI.Button
     local built = 0
     GUI.Button = function(rt, label, align, style)
-        if style == "ListBoxElement" then
+        if qm_is_row(rt, style) then
             built = built + 1
             GUI.LayoutGroup = function() error("simulated GUI failure") end
         else
@@ -7505,6 +7591,7 @@ end)
 run_test("QM52 the cut uses the column's real width: padding is left out and the text's scale counts", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
+    GUI.Style.SmallFont = GUI.Style.Font -- as wide as the terminal font: the look's scale is 1
     local text_block = GUI.TextBlock
     GUI.TextBlock = function(...)
         local tb = text_block(...)
@@ -13410,6 +13497,10 @@ end)
 -- (CargoManager.GetSellableItemsFromSub's list, the SellItems mirror's source). Revolvers sell for 120, knives 50, wire 10.
 local function sl_world(env, opts)
     opts = opts or {}
+    -- Sell's clock stands still: the wait before its next read grows with the real time the game's list call took, so on
+    -- a busy PC a read the test waits READ_INTERVAL for would not have begun. A test of the clock sets its own after this.
+    local sell_tab = Quartermaster ~= nil and Quartermaster.sell_tab or nil
+    if sell_tab ~= nil and sell_tab.sell ~= nil then sell_tab.sell.clock = function() return 0 end end
     local sub = {}
     local info = env.new_store_info("merchantcity", opts.balance or 10000)
     info.DisplayName = RawLString("City store")
@@ -13568,15 +13659,18 @@ run_test("SL3 the Sell tab (A): a third tab on both frames and in the hotkey's w
     qm_think(env)
     local view = sl_view(W)
     local button = view.tab_buttons.sell
-    check("SL3 a Sell button in the header", button ~= nil and button.UserData == "qm_tab:sell")
+    local strip_sell = qm_find(view.root, "qm_strip:sell")
+    check("SL3 a Sell button in the header (hidden under Outpost menu)", button ~= nil and button.UserData == "qm_tab:sell")
     eq("SL3 its text", button.Text.Value, "Sell")
+    check("SL3 Outpost menu button in the header", view.tab_buttons.outpost ~= nil and view.tab_buttons.outpost.Visible == true)
     local group = qm_finder_group(mm)
     local finder_sell = group ~= nil and group.FindChild("qm_tab:sell", false) or nil
     check("SL3 and on the finder's frame", finder_sell ~= nil)
-    eq("SL3 not at an outpost: shown, greyed", tostring(button.Visible) .. "/" .. tostring(button.Enabled), "true/false")
+    eq("SL3 not at an outpost: bar hidden under menu, strip greyed",
+        tostring(button.Visible) .. "/" .. tostring(strip_sell.Visible) .. "/" .. tostring(strip_sell.Enabled), "false/true/false")
     eq("SL3 why", button.ToolTip.SanitizedValue,
         "Selling works only while the sub is docked at a friendly outpost with a store.")
-    eq("SL3 the finder's button too", tostring(finder_sell.Visible) .. "/" .. tostring(finder_sell.Enabled), "true/false")
+    eq("SL3 the finder's button too", tostring(finder_sell.Visible) .. "/" .. tostring(finder_sell.Enabled), "false/false")
     eq("SL3 greyed: nothing read", W.reads, 0)
     -- A click on the greyed button shows nothing.
     button.OnClicked()
@@ -13592,8 +13686,9 @@ run_test("SL3 the Sell tab (A): a third tab on both frames and in the hotkey's w
     eq("SL3 shown", view.tab, "sell")
     eq("SL3 the list in place of the Manifest's", tostring(view.list.Visible) .. "/" .. tostring(view.sell.panel.Visible),
         "false/true")
-    eq("SL3 its button selected", tostring(button.Selected) .. "/" .. tostring(view.tab_buttons.manifest.Selected),
-        "true/false")
+    eq("SL3 Outpost selected on bar, Sell selected on strip",
+        tostring(view.tab_buttons.outpost.Selected) .. "/" .. tostring(strip_sell.Selected) .. "/"
+        .. tostring(view.tab_buttons.manifest.Selected), "true/true/false")
     -- No store: greyed and back to the Manifest.
     local stores = env.location.Stores
     env.location.Stores = {}
@@ -13608,21 +13703,22 @@ run_test("SL3 the Sell tab (A): a third tab on both frames and in the hotkey's w
     qm_frame(env)
     eq("SL3 no campaign: why", button.ToolTip.SanitizedValue, "Selling works only in a campaign.")
     Game.GameSession.Campaign = W.w.campaign
-    -- SellFromWindow off: the tab is gone from both frames and nothing is read or asked.
+    -- SellFromWindow off: the tab is gone from both frames and strip and nothing is read or asked.
     env.settings.SellFromWindow.Value = false
     local reads, asks = W.reads, W.info.price_asks
     for _ = 1, 5 do
         env.now = env.now + 1
         qm_frame(env)
     end
-    eq("SL3 off: hidden and out of the row", tostring(button.Visible) .. "/" .. tostring(button.IgnoreLayoutGroups), "false/true")
+    eq("SL3 off: hidden and out of the row", tostring(strip_sell.Visible) .. "/" .. tostring(strip_sell.IgnoreLayoutGroups),
+        "false/true")
     eq("SL3 off: on the finder's frame too", finder_sell.Visible, false)
     eq("SL3 off: nothing read or priced", (W.reads - reads) .. "/" .. (W.info.price_asks - asks), "0/0")
     eq("SL3 off: state", Quartermaster.sell_tab.get_sell().state, "off")
     env.settings.SellFromWindow.Value = true
     env.now = env.now + 1
     qm_frame(env)
-    eq("SL3 on again: back", tostring(button.Visible) .. "/" .. tostring(button.Enabled), "true/true")
+    eq("SL3 on again: back", tostring(strip_sell.Visible) .. "/" .. tostring(strip_sell.Enabled), "true/true")
     -- The hotkey's window has it too.
     W.put_away(W.captain)
     qm_frame(env)
@@ -15037,8 +15133,10 @@ run_test("SL21 a read's work a frame is bounded by the mod's clock: it stops onc
     for _ = 1, 300 do W.sellable(W.P.knife, 0) end
     qm_think(env)
     local view = sl_view(W)
+    sell.clock = function() return 0 end
     local fast = sl_open(env, view)
-    check("SL21 the real clock: a few frames (ITEMS_PER_FRAME a frame at most)", fast <= 300 / sell.ITEMS_PER_FRAME + 4,
+    -- Only ITEMS_PER_FRAME limits the read while the clock stands still; one item a frame would be 300.
+    check("SL21 a clock standing still: a few frames (ITEMS_PER_FRAME a frame at most)", fast <= 300 / sell.ITEMS_PER_FRAME + 4,
         tostring(fast))
     -- A slow mod: each reading of its clock 0.5 ms after the last, so about four items fit in 2 ms.
     local t = 0
@@ -17102,7 +17200,8 @@ end
 
 -- The next periodic Sell read (READ_INTERVAL later), and the frames until it has ended and the list is drawn.
 local function sg_next_read(env, view)
-    env.now = env.now + Quartermaster.sell_tab.sell.READ_INTERVAL + 0.01
+    -- Past the longest wait (30 s): how long it is follows how long the list call took, in real time (SL22).
+    env.now = env.now + 31
     return sl_settle(env, view)
 end
 
@@ -18033,21 +18132,21 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local env = load({ { name = "qm_stub", }, }, { qm_stub = "simulated error loading qm_stub.lua", })
     eq("MD1 file fails: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated error loading"), 1)
     eq("MD1 file fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 file fails", env, true)
 
     -- Its install throws.
     env = load({ { name = "qm_stub", }, }, { qm_stub = { install = function() error("simulated stub install failure", 0) end, }, })
     eq("MD1 install throws: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated stub install"), 1)
     eq("MD1 install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 install throws", env, true)
 
     -- Its install returns false, saying nothing itself: the load line names it, once.
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return false end, reset = function() end, }, })
     eq("MD1 install returns false: named once, in the load line", lines(env, "qm_stub"),
-        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: qm_stub.")
     eq("MD1 install returns false: its roundEnd hook not added", env.hooks.roundEnd["Quartermaster.stub.roundEnd"], nil)
     works("MD1 install returns false", env, true)
 
@@ -18055,7 +18154,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local resets = 0
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return true end, reset = function() resets = resets + 1 end, }, })
-    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0).")
+    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0).")
     eq("MD1 installed: the module at Quartermaster.qm_stub", type(Quartermaster.qm_stub), "table")
     env.hooks.roundEnd["Quartermaster.stub.roundEnd"]()
     eq("MD1 installed: its roundEnd call", resets, 1)
@@ -18064,7 +18163,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     env = load(nil, { sell_tab = "simulated error loading sell_tab.lua", })
     eq("MD1 sell_tab.lua fails: logged", qm_count_logs(env, "sell_tab disabled", "simulated error loading sell_tab.lua"), 1)
     eq("MD1 sell_tab.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab.lua fails", env, false)
     env = load(nil, { sell_tab = function(real_dofile)
         local m = real_dofile(mod_dir .. "/Lua/sell_tab.lua")
@@ -18073,13 +18172,13 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     end, })
     eq("MD1 sell_tab install throws: logged", qm_count_logs(env, "sell_tab disabled", "simulated sell_tab install"), 1)
     eq("MD1 sell_tab install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab install throws", env, false)
 
     -- The window fails: its tab modules are skipped and not named (the window is).
     env = load({ { name = "qm_stub_tab", parent = "tablet", }, }, { tablet = "simulated error loading tablet.lua", })
     eq("MD1 tablet.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.5.0): store, organize; disabled: tablet.")
+        "[Quartermaster] loaded (v0.6.0): store, organize; disabled: tablet.")
     eq("MD1 tablet.lua fails: its tabs not named", lines(env, "sell_tab") .. lines(env, "qm_stub_tab"), "")
     eq("MD1 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
 end)
@@ -18090,24 +18189,27 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     local env = new_env({ multiplayer = false, })
     local stub = md_stub_tab(env)
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
-    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0).")
+    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0).")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
     qm_think(env)
     local view = sl_view(W)
     local button = view.tab_buttons.stub
+    local strip_stub = qm_find(view.root, "qm_strip:stub")
+    local strip_sell = qm_find(view.root, "qm_strip:sell")
     eq("MD2 its button", button ~= nil and button.UserData, "qm_tab:stub")
     eq("MD2 its label", button.Text.Value, "Buy")
     local header = button.Parent
     eq("MD2 after Sell in the header", header._children[#header._children - 1], button)
-    -- The shipped tab modules come first, in the list's order: Sell, Buy (hidden while BuyingEnabled is off), Heal.
-    eq("MD2 the header's Heal before it", header._children[#header._children - 2], view.tab_buttons.heal)
-    eq("MD2 the header's Buy before that", header._children[#header._children - 3], view.tab_buttons.buy)
-    eq("MD2 the header's Sell before that", header._children[#header._children - 4], view.tab_buttons.sell)
-    eq("MD2 live", md_look(button), "visible/true")
-    eq("MD2 its tooltip", button.ToolTip.SanitizedValue, "Stub tip")
-    eq("MD2 on the finder's frame too", md_look(md_finder_button(mm, "stub")), "visible/true")
+    -- The shipped non-menu_only tab modules come first, in the list's order: Outpost, Sell, Buy (Heal is menu_only).
+    eq("MD2 the header's Buy before it", header._children[#header._children - 2], view.tab_buttons.buy)
+    eq("MD2 the header's Sell before that", header._children[#header._children - 3], view.tab_buttons.sell)
+    eq("MD2 the header's Outpost before that", header._children[#header._children - 4], view.tab_buttons.outpost)
+    eq("MD2 Outpost shown in bar, stub live on strip",
+        md_look(view.tab_buttons.outpost) .. "," .. md_look(strip_stub), "visible/true,visible/true")
+    eq("MD2 its tooltip", strip_stub.ToolTip.SanitizedValue, "Stub tip")
+    eq("MD2 Outpost on the finder's frame too", md_look(md_finder_button(mm, "outpost")), "visible/true")
 
     -- Not shown: its state each frame and nothing else.
     stub.calls = {}
@@ -18145,19 +18247,19 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     for _ = 1, 3 do qm_frame(env) end
     eq("MD2 then not read", stub.calls.read .. "/" .. stub.calls.drop, read_calls .. "/1")
 
-    -- Its switch off, live: hidden on both frames, out of the row; a window on it back on the Manifest.
+    -- Its switch off, live: hidden on the strip, out of the row; a window on it back on the Manifest.
     button.OnClicked()
     qm_frame(env)
     eq("MD2 back on it", view.tab, "stub")
     env.settings.StubTab.Value = false
     qm_frame(env)
     eq("MD2 switch off: on the Manifest", view.tab, "manifest")
-    eq("MD2 switch off: hidden", md_look(button), "hidden")
+    eq("MD2 switch off: hidden", md_look(strip_stub), "hidden")
     eq("MD2 switch off: hidden on the finder's frame", md_look(md_finder_button(mm, "stub")), "hidden")
-    eq("MD2 switch off: Sell still shown", md_look(view.tab_buttons.sell), "visible/true")
+    eq("MD2 switch off: Sell still shown", md_look(strip_sell), "visible/true")
     env.settings.StubTab.Value = true
     qm_frame(env)
-    eq("MD2 switch on: back", md_look(button) .. "," .. md_look(md_finder_button(mm, "stub")), "visible/true,visible/true")
+    eq("MD2 switch on: back", md_look(strip_stub) .. "," .. md_look(view.tab_buttons.outpost), "visible/true,visible/true")
 
     -- A render that throws: logged once, the tab off for this load (greyed with why), the window back on the
     -- Manifest; the stub is not called again, and the other tabs keep working.
@@ -18167,8 +18269,8 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     qm_frame(env)
     eq("MD2 a throw: logged once", qm_count_logs(env, "tablet error", "Stub.render", "simulated stub render failure"), 1)
     eq("MD2 a throw: on the Manifest", view.tab, "manifest")
-    eq("MD2 a throw: greyed", md_look(button) .. "," .. md_look(md_finder_button(mm, "stub")), "visible/false,visible/false")
-    eq("MD2 a throw: why", button.ToolTip.SanitizedValue, "Stub off for this load.")
+    eq("MD2 a throw: greyed", md_look(strip_stub), "visible/false")
+    eq("MD2 a throw: why", strip_stub.ToolTip.SanitizedValue, "Stub off for this load.")
     eq("MD2 a throw: off for the load", Quartermaster.tablet.is_tab_broken("stub"), true)
     stub.calls = {}
     button.OnClicked()
@@ -18191,15 +18293,17 @@ run_test("MD3 a tab module needs nothing of selling: with the store not loaded a
     local stub = md_stub_tab(env, { outpost = true, })
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, },
         { qm_stub_tab = stub, store = "simulated error loading store.lua", })
-    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.5.0): tablet, organize; disabled: store.")
+    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0): tablet, organize; disabled: store.")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
     qm_think(env)
     local view = sl_view(W)
-    eq("MD3 Sell hidden", md_look(view.tab_buttons.sell) .. "," .. md_look(md_finder_button(mm, "sell")), "hidden,hidden")
+    local strip_sell = qm_find(view.root, "qm_strip:sell")
+    local strip_stub = qm_find(view.root, "qm_strip:stub")
+    eq("MD3 Sell hidden", md_look(strip_sell) .. "," .. md_look(md_finder_button(mm, "sell")), "hidden,hidden")
     eq("MD3 the outpost checks: docked at a friendly outpost with a store", stub.place, "ok")
-    eq("MD3 the stub live", md_look(view.tab_buttons.stub), "visible/true")
+    eq("MD3 the stub live", md_look(strip_stub), "visible/true")
     view.tab_buttons.stub.OnClicked()
     stub.calls = {}
     qm_frame(env)
@@ -18210,9 +18314,9 @@ run_test("MD3 a tab module needs nothing of selling: with the store not loaded a
     -- Undocked: the shared check greys it, with why.
     W.undock(Submarine.MainSub, W.outpost)
     qm_frame(env)
-    eq("MD3 undocked: greyed, back on the Manifest", md_look(view.tab_buttons.stub) .. "/" .. view.tab,
+    eq("MD3 undocked: greyed, back on the Manifest", md_look(strip_stub) .. "/" .. view.tab,
         "visible/false/manifest")
-    eq("MD3 undocked: why", view.tab_buttons.stub.ToolTip.SanitizedValue, "Stub: outpost")
+    eq("MD3 undocked: why", strip_stub.ToolTip.SanitizedValue, "Stub: outpost")
     eq("MD3 nothing logged", #qm_tablet_logs(env), 0)
     eq("MD3 Sell not read", W.reads, 0)
 end)
@@ -18272,6 +18376,7 @@ run_test("MD4b SellingEnabled, live with a window on the Sell tab: off, the tab 
     local mm = qm_finder_tablet(env, W, W.tablet)
     qm_think(env)
     local view = sl_view(W)
+    local strip_sell = qm_find(view.root, "qm_strip:sell")
     sl_open(env, view)
     eq("MD4b on Sell", view.tab, "sell")
     check("MD4b Suggest shown", qm_find(view.sell.panel, "qm_sell_suggest") ~= nil)
@@ -18282,7 +18387,7 @@ run_test("MD4b SellingEnabled, live with a window on the Sell tab: off, the tab 
     eq("MD4b off, no frame: the quick sell sells nothing", #W.sales, 0)
     qm_frame(env)
     eq("MD4b off: on the Manifest", view.tab, "manifest")
-    eq("MD4b off: hidden on both frames", md_look(view.tab_buttons.sell) .. "," .. md_look(md_finder_button(mm, "sell")),
+    eq("MD4b off: hidden on strip and finder", md_look(strip_sell) .. "," .. md_look(md_finder_button(mm, "sell")),
         "hidden,hidden")
     local reads = W.reads
     env.now = env.now + 30
@@ -18293,8 +18398,8 @@ run_test("MD4b SellingEnabled, live with a window on the Sell tab: off, the tab 
     -- On again, no time passing: back the next frame.
     env.settings.SellingEnabled.Value = true
     qm_frame(env)
-    eq("MD4b on again: live on both frames the next frame",
-        md_look(view.tab_buttons.sell) .. "," .. md_look(md_finder_button(mm, "sell")), "visible/true,visible/true")
+    eq("MD4b on again: live on strip and Outpost on finder the next frame",
+        md_look(strip_sell) .. "," .. md_look(md_finder_button(mm, "outpost")), "visible/true,visible/true")
     sl_open(env, view)
     eq("MD4b on again: the tab", view.tab, "sell")
     sl_line(view, "divingknife", 0).FindChild("qm_sell_one", false).OnClicked()
@@ -18304,10 +18409,10 @@ run_test("MD4b SellingEnabled, live with a window on the Sell tab: off, the tab 
     qm_frame(env)
     env.settings.SellingEnabled.Value = false
     qm_frame(env)
-    eq("MD4b off again: hidden", md_look(view.tab_buttons.sell), "hidden")
+    eq("MD4b off again: hidden", md_look(strip_sell), "hidden")
     env.settings.SellingEnabled.Value = true
     qm_frame(env)
-    eq("MD4b on at once: live the next frame", md_look(view.tab_buttons.sell), "visible/true")
+    eq("MD4b on at once: live the next frame", md_look(strip_sell), "visible/true")
     eq("MD4b nothing logged", #qm_tablet_logs(env), 0)
 end)
 
@@ -18380,7 +18485,9 @@ run_test("MD6b a window opened with Sell off and a tab module on: Sell hidden on
     local env = new_env({ multiplayer = false, })
     env.settings.SellingEnabled.Value = false
     local stub = md_stub_tab(env)
-    md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
+    -- Exercise the full multi-tab fallback row (menu module absent).
+    md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, },
+        { qm_stub_tab = stub, outpost_menu = "simulated menu absent", })
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18509,8 +18616,9 @@ run_test("MD8 the Item Finder row's close button is as wide as the Manifest's an
     local env = new_env({ multiplayer = false, })
     local stub = md_stub_tab(env)
     local stub2 = md_stub_tab(env, { id = "stub2", switch = "Stub2Tab", label = "Crew", })
+    -- Exercise 2..5 tabs on both rows (fallback bar with menu module absent).
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, { name = "qm_stub2_tab", parent = "tablet", }, },
-        { qm_stub_tab = stub, qm_stub2_tab = stub2, })
+        { qm_stub_tab = stub, qm_stub2_tab = stub2, outpost_menu = "simulated menu absent", })
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18621,7 +18729,7 @@ run_test("MD10 a module file that gives no module table (true, a number) is logg
         local label = "MD10 " .. type(value)
         eq(label .. ": logged with its name", qm_count_logs(env, "qm_stub disabled", "its file gave " .. type(value)), 1)
         eq(label .. ": the load line", env.logs[#env.logs],
-            "[Quartermaster] loaded (v0.5.0): store, tablet, organize; disabled: qm_stub.")
+            "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: qm_stub.")
         eq(label .. ": nothing at Quartermaster.qm_stub", Quartermaster.qm_stub, nil)
         eq(label .. ": the store works", Quartermaster.store.is_active(), true)
         eq(label .. ": the window works", Quartermaster.tablet.is_active(), true)
@@ -18985,6 +19093,209 @@ end)
 
 -- Buy tab -----------------------------------------------------------------------------------------------------------
 
+-- The advances of Exo2-SemiBold (Content/Fonts/Exo2-SemiBold.otf) in pixels at each size used below: { [width] = characters }.
+local EXO2 = {
+    [10] = {
+        [2] = " ,.", [3] = ":ijl", [4] = "1()frt", [5] = "57/ceksvxyz", [6] = "0234689abdghnopquABCST", [7] = "HNO", [8] = "w",
+        [9] = "m", [10] = "W",
+    },
+    [12] = {
+        [3] = " ,.:ij", [4] = "()l", [5] = "1frt", [6] = "7/cksz", [7] = "0235689abdeghnopquvxyCST", [8] = "4ABHO", [9] = "N",
+        [10] = "w", [11] = "m", [12] = "W",
+    },
+    [14] = {
+        [3] = " ,.", [4] = ":ijl", [5] = "()", [6] = "1frt", [7] = "7/cksz", [8] = "23569abdeghnopquvxyCST", [9] = "048ABHO",
+        [10] = "N", [12] = "mw", [13] = "W",
+    },
+    [16] = {
+        [4] = " ,.:ij", [5] = "l", [6] = "()ft", [7] = "1r", [8] = "7csz", [9] = "23569/abdeghknopquvxyCST", [10] = "048AB",
+        [11] = "HNO", [13] = "w", [14] = "m", [15] = "W",
+    },
+    [17] = {
+        [4] = " ,.:", [5] = "ijl", [6] = "()", [7] = "1frt", [8] = "c", [9] = "57/aeksvxyz", [10] = "023689bdghnopquCST",
+        [11] = "4ABO", [12] = "HN", [14] = "w", [15] = "m", [16] = "W",
+    },
+    [21] = {
+        [5] = " ,.:", [6] = "ij", [7] = "l", [8] = "()ft", [9] = "1r", [10] = "c", [11] = "57/ksvxyz", [12] = "2369abdeghnopquCST",
+        [13] = "048AB", [14] = "HO", [15] = "N", [18] = "mw", [20] = "W",
+    },
+    [25] = {
+        [6] = " ,.:", [7] = "ij", [8] = "l", [9] = "()", [10] = "1frt", [12] = "c", [13] = "7/ksz", [14] = "23569aegouvxyCS",
+        [15] = "08bdhnpqT", [16] = "4AB", [17] = "HO", [18] = "N", [21] = "w", [22] = "m", [24] = "W",
+    },
+    [32] = {
+        [7] = " ", [8] = ",.:i", [9] = "j", [10] = "l", [12] = "()", [13] = "1frt", [16] = "c", [17] = "57/ksvxyz", [18] = "23aegoS",
+        [19] = "69bdhnpquCT", [20] = "048AB", [22] = "HO", [23] = "N", [27] = "w", [28] = "m", [31] = "W",
+    },
+}
+-- The list's row, the sizes of SmallFont and Font (style.xml) and a character of MonospacedFont, at the seven screens of
+-- docs/development.md.
+local LOOK_SCREENS = {
+    { name = "1280x720", row = 406, small = 10, normal = 12, mono = 8, },
+    { name = "1366x768", row = 434, small = 12, normal = 14, mono = 10, },
+    { name = "1600x900", row = 513, small = 12, normal = 14, mono = 10, },
+    { name = "1920x1080", row = 619, small = 12, normal = 14, mono = 10, },
+    { name = "2560x1440", row = 833, small = 14, normal = 16, mono = 11, },
+    { name = "3440x1440", row = 833, small = 17, normal = 21, mono = 12, },
+    { name = "3840x2160", row = 1261, small = 25, normal = 32, mono = 18, },
+}
+
+-- fn() with every text block's side padding the game's 10 pixels (the stub's is 0). Once the test's world is made: a
+-- new one has a new GUI.
+local function with_padding(fn)
+    local text_block = GUI.TextBlock
+    GUI.TextBlock = function(...)
+        local tb = text_block(...)
+        tb.Padding = { X = 10, Y = 0, Z = 10, W = 0, }
+        return tb
+    end
+    local ok, err = pcall(fn)
+    GUI.TextBlock = text_block
+    if not ok then error(err, 0) end
+end
+
+-- The pixels between a left-aligned text and the right-aligned one in the block after it, side by side.
+local function gap_between(left, right)
+    local function width(b) return b.Font.MeasureString({ Value = b.Text.SanitizedValue, }).X * b.TextScale end
+    return left.Rect.Width - left.Padding.X - width(left) + right.Rect.Width - right.Padding.Z - width(right)
+end
+
+-- Whether the texts of a screen that are never cut fit where they did, at each of LOOK_SCREENS, drawn by the tab itself:
+-- its ui.set_number calls get worst's text ({ [the block's UserData] = text }) in place of the value. draw(screen) shows
+-- the screen at that size (its list's row screen.row wide). Each text: no wider than its room or than it was, no
+-- larger than the look's scale, and no smaller than it must be.
+local function look_fits(name, worst, draw)
+    local ui = Quartermaster.tablet.ui
+    local style, real = GUI.Style, ui.set_number
+    local fonts = { style.SmallFont, style.Font, style.MonospacedFont, }
+    local function str_of(loc) return type(loc) == "table" and (loc.Value or loc.SanitizedValue) or tostring(loc or "") end
+    local function exo2(size)
+        local widths = {}
+        for px, chars in pairs(EXO2[size]) do
+            for c in chars:gmatch(".") do widths[c] = px end
+        end
+        return { Size = size, MeasureString = function(loc)
+            local px = 0
+            for c in str_of(loc):gmatch(".") do px = px + (widths[c] or widths["0"]) end
+            return { X = px, Y = 16, }
+        end, }
+    end
+    for _, screen in ipairs(LOOK_SCREENS) do
+        style.MonospacedFont = nil -- in between, so the window is built again where only the size differs too
+        ui.measure_look()
+        style.SmallFont, style.Font = exo2(screen.small), exo2(screen.normal)
+        style.MonospacedFont = { Size = screen.mono, MeasureString = function(loc)
+            return { X = #str_of(loc) * screen.mono, Y = 16, }
+        end, }
+        ui.measure_look()
+        local scale = style.SmallFont.MeasureString("0").X / screen.mono
+        local seen = {}
+        ui.set_number = function(entry, field, block, value, trim, is_title)
+            local text = worst[block.UserData] or value
+            real(entry, field, block, text, trim, is_title)
+            if worst[block.UserData] ~= nil then
+                seen[block.UserData] = { block = block, text = text, room = block.Rect.Width - (trim or 0),
+                    was = (is_title and style.Font or style.SmallFont).MeasureString(text).X, }
+            end
+        end
+        draw(screen)
+        ui.set_number = real
+        for ud, text in pairs(worst) do
+            local s = seen[ud]
+            check(name .. " " .. ud .. " drawn at " .. screen.name, s ~= nil)
+            if s ~= nil then
+                local its = s.block.TextScale
+                local drawn, most = #text * screen.mono * its, math.max(s.room, s.was)
+                local shown = string.format("%.1f px in %.1f, was %d", drawn, s.room, s.was)
+                eq(name .. " " .. ud .. " whole at " .. screen.name, s.block.Text.SanitizedValue, text)
+                check(name .. " " .. ud .. " fits at " .. screen.name, drawn <= most + 1e-6, shown)
+                check(name .. " " .. ud .. " as large as it can at " .. screen.name, math.abs(its - scale) < 1e-9
+                    or its < scale and math.abs(drawn - most) < 1e-6, shown)
+            end
+        end
+    end
+    style.SmallFont, style.Font, style.MonospacedFont = fonts[1], fonts[2], fonts[3]
+    ui.measure_look()
+end
+
+-- The look (ui.lua, "The look"): walks what comp holds and checks every text block, button, list and text box in it is
+-- styled: the terminal font at no more than the look's scale, and only terminal.lua's colours (or the short orange), in
+-- every state. A text block with no UserData is a blank spacer. Returns what was seen, by UserData up to its ":".
+local function look_check(name, comp)
+    local term = Quartermaster.terminal
+    local names = {}
+    for _, n in ipairs({ "BACKGROUND", "GREEN", "DIM", "IDLE", "WARN", "HOVER", "CLEAR", "ON_TEXT", }) do
+        names[table.concat(term[n], ",")] = n
+    end
+    names[table.concat(Quartermaster.tablet.SHORT_COLOR, ",")] = "SHORT"
+    local function color(c)
+        if c == nil then return "none" end
+        local key = table.concat({ c.R, c.G, c.B, c.A, }, ",")
+        return names[key] or key
+    end
+    local mono = GUI.Style.MonospacedFont
+    local digits = RawLString("0000000000")
+    local scale = GUI.Style.SmallFont.MeasureString(digits).X / mono.MeasureString(digits).X
+    local seen = {}
+    local function text_ok(what, block, allowed)
+        check(name .. " " .. what .. ": the terminal font", block.Font == mono)
+        check(name .. " " .. what .. ": its scale", block.TextScale <= scale + 1e-9, tostring(block.TextScale))
+        local idle = color(block.TextColor)
+        check(name .. " " .. what .. ": its colour", allowed[idle] == true, idle)
+        for _, state in ipairs({ "HoverTextColor", "PressedTextColor", "SelectedTextColor", "HoverSelectedTextColor", }) do
+            eq(name .. " " .. what .. ": " .. state, color(block[state]), idle)
+        end
+    end
+    local function colors_of(what, target, want)
+        for i, state in ipairs({ "Color", "HoverColor", "PressedColor", "SelectedColor", "DisabledColor", }) do
+            if want[i] ~= nil then eq(name .. " " .. what .. ": " .. state, color(target[state]), want[i]) end
+        end
+    end
+    local walk
+    walk = function(c)
+        local ud, kind = tostring(c.UserData), c._clr_type
+        local what = ud:match("^[^:]+")
+        seen[what] = (seen[what] or 0) + 1
+        if kind == "Barotrauma.GUITextBlock" and c.UserData ~= nil then
+            text_ok(ud, c, { GREEN = true, DIM = true, WARN = true, SHORT = true, })
+        elseif kind == "Barotrauma.GUIButton" then
+            if c.Style == "GUIButtonSmall" then
+                colors_of(ud, c, { "GREEN", "GREEN", "GREEN", "GREEN", "DIM", })
+                eq(name .. " " .. ud .. ": the frame greyed", color(c.Frame.DisabledColor), "DIM")
+                text_ok(ud, c.TextBlock, { GREEN = true, })
+                eq(name .. " " .. ud .. ": a greyed label", color(c.TextBlock.DisabledTextColor), "DIM")
+            elseif what == "qm_locate" then
+                colors_of(ud, c, { "GREEN", "GREEN", "GREEN", "GREEN", "DIM", })
+                eq(name .. " " .. ud .. ": the frame greyed", color(c.Frame.DisabledColor), "DIM")
+            elseif c.Style ~= nil then
+                colors_of(ud, c, { "IDLE", "GREEN", "IDLE", "GREEN", "HOVER", })
+                eq(name .. " " .. ud .. ": the frame greyed", color(c.Frame.DisabledColor), "HOVER")
+            elseif c.Selected == true then
+                colors_of(ud, c, { "GREEN", "GREEN", "GREEN", "GREEN", })
+                text_ok(ud, c.TextBlock, { ON_TEXT = true, })
+            else
+                colors_of(ud, c, { "CLEAR", "HOVER", "HOVER", "CLEAR", })
+                if ud:find("^qm_row:") == nil then text_ok(ud, c.TextBlock, { GREEN = true, }) end
+            end
+        elseif kind == "Barotrauma.GUIListBox" then
+            local back = c.ContentBackground
+            colors_of(ud, back, { "BACKGROUND", "BACKGROUND", "BACKGROUND", "BACKGROUND", "BACKGROUND", })
+            eq(name .. " " .. ud .. ": the border", color(back.OutlineColor) .. "/" .. back.OutlineThickness, "DIM/1")
+            eq(name .. " " .. ud .. ": the black sprite off", back.sprites, nil)
+            eq(name .. " " .. ud .. ": the bar's space kept", c.KeepSpaceForScrollBar, true)
+        elseif kind == "Barotrauma.GUITextBox" then
+            colors_of(ud .. "'s border", c.Frame, { "GREEN", "GREEN", "GREEN", "GREEN", "DIM", })
+            eq(name .. " " .. ud .. ": the caret", color(c.CaretColor), "GREEN")
+            text_ok(ud, c.TextBlock, { GREEN = true, })
+        elseif c.UserData == "qm_backdrop" then
+            eq(name .. " a backdrop", color(c.Color) .. "/" .. tostring(c.IgnoreLayoutGroups), "BACKGROUND/true")
+        end
+        for _, child in ipairs(c._children) do walk(child) end
+    end
+    walk(comp)
+    return seen
+end
+
 -- The Buy tab's tests run in a function of their own: the main chunk holds at most 200 locals.
 local function buy_tests()
     -- An enumerable a patch reads through its parameter table (a LINQ Where, MoonSharp's EnumerableWrapper): the first walk
@@ -19295,14 +19606,14 @@ local function buy_tests()
         return table.concat(out, "|")
     end
 
-    -- A row's texts: name, left, price, store(s), quantity, total; a line's: store, left, price, why greyed, quantity, total.
+    -- A row's texts: name (and why greyed), left, price, quantity, total; a line's: store (and why greyed), then the same.
     local function bw_row_text(view, pid)
         return bw_text(bw_head(view, pid),
-            { "qm_buy_name", "qm_buy_avail", "qm_buy_price", "qm_buy_store", "qm_buy_row_qty", "qm_buy_row_total", })
+            { "qm_buy_name", "qm_buy_avail", "qm_buy_price", "qm_buy_row_qty", "qm_buy_row_total", })
     end
     local function bw_line_text(view, pid, sid)
         return bw_text(bw_line(view, pid, sid),
-            { "qm_buy_label", "qm_buy_avail", "qm_buy_price", "qm_buy_note", "qm_buy_qty", "qm_buy_total", })
+            { "qm_buy_label", "qm_buy_avail", "qm_buy_price", "qm_buy_qty", "qm_buy_total", })
     end
 
     local function bw_row_click(view, pid, button) bw_head(view, pid).FindChild("qm_buy_row_" .. button, false).OnClicked() end
@@ -19357,8 +19668,9 @@ local function buy_tests()
         local mm = qm_finder_tablet(env, W, W.tablet)
         qm_think(env)
         local view = sl_view(W)
+        local strip_buy = qm_find(view.root, "qm_strip:buy")
         eq("BY1a off by default", env.settings.BuyingEnabled.Value, false)
-        eq("BY1a off: hidden on both frames", md_look(view.tab_buttons.buy) .. "," .. md_look(md_finder_button(mm, "buy")),
+        eq("BY1a off: hidden on strip and finder", md_look(strip_buy) .. "," .. md_look(md_finder_button(mm, "buy")),
             "hidden,hidden")
         view.tab_buttons.buy.OnClicked()
         qm_frame(env)
@@ -19366,14 +19678,14 @@ local function buy_tests()
         eq("BY1a off: nothing read", W.calls.count, 0)
         env.settings.BuyingEnabled.Value = true
         qm_frame(env)
-        eq("BY1a on: live on both frames", md_look(view.tab_buttons.buy) .. "," .. md_look(md_finder_button(mm, "buy")),
+        eq("BY1a on: live on strip and Outpost on finder", md_look(strip_buy) .. "," .. md_look(md_finder_button(mm, "outpost")),
             "visible/true,visible/true")
-        eq("BY1a on: the tab's tip", view.tab_buttons.buy.ToolTip.SanitizedValue, BW_TIP)
+        eq("BY1a on: the tab's tip", strip_buy.ToolTip.SanitizedValue, BW_TIP)
         bw_open(env, view)
         eq("BY1a on: the list", view.tab .. "/" .. bw_list(view), "buy/" .. BW_ALL)
         env.settings.BuyingEnabled.Value = false
         qm_frame(env)
-        eq("BY1a off again: on the Manifest, hidden", view.tab .. "/" .. md_look(view.tab_buttons.buy), "manifest/hidden")
+        eq("BY1a off again: on the Manifest, hidden", view.tab .. "/" .. md_look(strip_buy), "manifest/hidden")
         local n = W.calls.count
         env.now = env.now + 30
         for _ = 1, 5 do qm_frame(env) end
@@ -19391,8 +19703,9 @@ local function buy_tests()
         local mm = qm_finder_tablet(env, W, W.tablet)
         qm_think(env)
         local view = sl_view(W)
-        eq("BY1b Sell hidden, Buy live", md_look(view.tab_buttons.sell) .. "," .. md_look(view.tab_buttons.buy) .. ","
-            .. md_look(md_finder_button(mm, "buy")), "hidden,visible/true,visible/true")
+        eq("BY1b Sell hidden, Buy live on strip, Outpost on finder",
+            md_look(qm_find(view.root, "qm_strip:sell")) .. "," .. md_look(qm_find(view.root, "qm_strip:buy")) .. ","
+            .. md_look(md_finder_button(mm, "outpost")), "hidden,visible/true,visible/true")
         bw_open(env, view)
         eq("BY1b listed", bw_list(view), BW_ALL)
         bw_row_click(view, "captainscap1", "more")
@@ -19407,7 +19720,8 @@ local function buy_tests()
         .. "outpost with a store, no merchant in reach with BuyNeedsMerchant on (then only its store); live again at once",
         function()
         local env, W, view = bw_ready()
-        local function look() return md_look(view.tab_buttons.buy) .. "/" .. view.tab_buttons.buy.ToolTip.SanitizedValue end
+        local strip_buy = qm_find(view.root, "qm_strip:buy")
+        local function look() return md_look(strip_buy) .. "/" .. strip_buy.ToolTip.SanitizedValue end
         local function after(edit)
             edit()
             bw_after_status(env)
@@ -19434,7 +19748,7 @@ local function buy_tests()
         eq("BY2 a merchant in reach", after(function() reach = true end), "visible/true/" .. BW_TIP)
         bw_open(env, view)
         eq("BY2 only its store", bw_list(view), "h:captainscap1,h:clownmask")
-        eq("BY2 one store: the row carries it", bw_row_text(view, "captainscap1"), "Captain's Cap|2|75|Outpost store|0|0")
+        eq("BY2 one store: the row carries it", bw_row_text(view, "captainscap1"), "Captain's Cap|2|75|0|0")
         eq("BY2 nothing logged", #qm_tablet_logs(env), 0)
     end)
 
@@ -19446,11 +19760,12 @@ local function buy_tests()
         qm_finder_tablet(env, W, W.tablet)
         qm_think(env)
         local view = sl_view(W)
-        eq("BY2b greyed, why", md_look(view.tab_buttons.buy) .. "/" .. view.tab_buttons.buy.ToolTip.SanitizedValue,
+        local strip_buy = qm_find(view.root, "qm_strip:buy")
+        eq("BY2b greyed, why", md_look(strip_buy) .. "/" .. strip_buy.ToolTip.SanitizedValue,
             "visible/false/Buying from the window is not available. See the console (F3).")
         eq("BY2b logged once", qm_count_logs(env, "Buy.install"), 1)
         eq("BY2b no redirect patch", env.count_buy_patches(), 0)
-        eq("BY2b Sell live", md_look(view.tab_buttons.sell), "visible/true")
+        eq("BY2b Sell live", md_look(qm_find(view.root, "qm_strip:sell")), "visible/true")
     end)
 
     run_test("BY3 the list (Store.cs RefreshStoreBuyList): every store's stock the store screen would show, one row per item "
@@ -19459,14 +19774,14 @@ local function buy_tests()
         .. "why; types not sold, locked or out of stock left out", function()
         local env, W, view = bw_ready()
         eq("BY3 rows and lines", bw_list(view), BW_ALL)
-        eq("BY3 a row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|3 stores|0|0")
-        eq("BY3 a line", bw_line_text(view, "captainscap1", "merchantoutpost"), "Outpost store|2|75||0|0")
+        eq("BY3 a row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|0|0")
+        eq("BY3 a line", bw_line_text(view, "captainscap1", "merchantoutpost"), "Outpost store|2|75|0|0")
         eq("BY3 reputation not met: greyed with why", bw_line_text(view, "clownmask", "merchantclown"),
-            "Clown store|4|40|Needs 30 reputation with clowns.|0|0")
+            "Clown store: Needs 30 reputation with clowns.|4|40|0|0")
         local clown = bw_line(view, "clownmask", "merchantclown")
         eq("BY3 its texts greyed, + off", tostring(clown.FindChild("qm_buy_label", false).Enabled) .. "/"
             .. tostring(clown.FindChild("qm_buy_more", false).Enabled), "false/false")
-        eq("BY3 the row counts what may be bought", bw_row_text(view, "clownmask"), "Clown Mask|3|40|3 stores|0|0")
+        eq("BY3 the row counts what may be bought", bw_row_text(view, "clownmask"), "Clown Mask|3|40|0|0")
         -- A new read: the crate and the round's purchases taken off; a store with none left not listed; one store: no
         -- lines; reputation now met; a price that names only another faction.
         W.in_crate("merchantresearch", W.cap, 1)
@@ -19482,10 +19797,13 @@ local function buy_tests()
             .. "captainscap1/merchantresearch,h:clownmask,clownmask/merchantcity,clownmask/merchantclown,"
             .. "h:geneticmaterial_unresearched")
         eq("BY3 crate and purchases taken off", bw_line_text(view, "captainscap1", "merchantresearch"),
-            "Research store|1|75||0|0")
-        eq("BY3 reputation met at 30", bw_line_text(view, "clownmask", "merchantclown"), "Clown store|4|40||0|0")
+            "Research store|1|75|0|0")
+        eq("BY3 reputation met at 30", bw_line_text(view, "clownmask", "merchantclown"), "Clown store|4|40|0|0")
+        eq("BY3 a row that can be bought: its name not greyed",
+            bw_head(view, "clownmask").FindChild("qm_buy_name", false).Enabled ~= false, true)
         eq("BY3 one store, its faction not named: on the row", bw_row_text(view, "geneticmaterial_unresearched"),
-            "Unresearched Genetic Material|0|280|Clown store: Your reputation is too low here.|0|0")
+            "Unresearched Genetic Material: Your reputation is too low here.|0|280|0|0")
+        eq("BY3 and its name greyed", bw_head(view, "geneticmaterial_unresearched").FindChild("qm_buy_name", false).Enabled, false)
         -- Not sold there any more, not unlocked, out of stock.
         W.cap._sold.merchantcity.sold = false
         W.access.geneticmaterial_unresearched = false
@@ -19543,8 +19861,8 @@ local function buy_tests()
         bw_settle(env, view)
         eq("BY4 row All: each store, cheapest first", bw_cart(),
             "captainscap1/merchantcity=3,captainscap1/merchantoutpost=2,captainscap1/merchantresearch=4")
-        eq("BY4 the row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|3 stores|9|651")
-        eq("BY4 a line", bw_line_text(view, "captainscap1", "merchantresearch"), "Research store|4|75||4|300")
+        eq("BY4 the row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|9|651")
+        eq("BY4 a line", bw_line_text(view, "captainscap1", "merchantresearch"), "Research store|4|75|4|300")
         eq("BY4 + off at the most", tostring(bw_head(view, "captainscap1").FindChild("qm_buy_row_more", false).Enabled),
             "false")
         bw_row_click(view, "captainscap1", "more")
@@ -19594,7 +19912,7 @@ local function buy_tests()
         end
         local env, _, view = bw_ready({ multiplayer = true, }, { empty = true, }, setup)
         eq("BY4b left: the stock less the 80 bought", bw_row_text(view, "captainscap1"),
-            "Captain's Cap|120|67|City store|0|0")
+            "Captain's Cap|120|67|0|0")
         bw_row_click(view, "captainscap1", "all")
         bw_row_click(view, "captainscap1", "more")
         bw_settle(env, view)
@@ -19603,7 +19921,7 @@ local function buy_tests()
         bw_after_status(env)
         bw_settle(env, view)
         eq("BY4b Me (at once): cut to 100 less the 50 bought that way", bw_cart(), "captainscap1/merchantcity=50")
-        eq("BY4b the row", bw_row_text(view, "captainscap1"), "Captain's Cap|120|67|City store|50|3350")
+        eq("BY4b the row", bw_row_text(view, "captainscap1"), "Captain's Cap|120|67|50|3350")
         local env2, _, view2 = bw_ready(nil, { empty = true, }, setup)
         bw_row_click(view2, "captainscap1", "all")
         bw_settle(env2, view2)
@@ -19803,7 +20121,7 @@ local function buy_tests()
         env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL
         bw_settle(env, view)
         eq("BY7c the new price", bw_line_text(view, "captainscap1", "merchantcity") .. "/" .. bw_footer(view),
-            "City store|3|70||1|70/Cart: 1 items, 70 mk. You have 5000 mk.")
+            "City store|3|70|1|70/Cart: 1 items, 70 mk. You have 5000 mk.")
         local box = bw_confirm(env, view)
         env.settings.BuyingEnabled.Value = false
         qm_frame(env)
@@ -19865,7 +20183,8 @@ local function buy_tests()
         eq("BY9 the rest kept", bw_cart(), "captainscap1/merchantresearch=1,clownmask/merchantoutpost=1")
         eq("BY9 logged once", qm_count_logs(env, "simulated PurchaseItems failure"), 1)
         bw_after_status(env)
-        eq("BY9 off for this load", md_look(view.tab_buttons.buy) .. "/" .. view.tab_buttons.buy.ToolTip.SanitizedValue,
+        local strip_buy = qm_find(view.root, "qm_strip:buy")
+        eq("BY9 off for this load", md_look(strip_buy) .. "/" .. strip_buy.ToolTip.SanitizedValue,
             "visible/false/Buying from the window is not available. See the console (F3).")
         -- The first store's call raising: nothing bought.
         env, W, view = bw_ready()
@@ -20154,7 +20473,7 @@ local function buy_tests()
                 end
             end
             for _, pair in ipairs({ { "qm_buy_name", "qm_buy_label", }, { "qm_buy_avail", "qm_buy_avail", },
-                { "qm_buy_price", "qm_buy_price", }, { "qm_buy_store", "qm_buy_note", }, { "qm_buy_row_less", "qm_buy_less", },
+                { "qm_buy_price", "qm_buy_price", }, { "qm_buy_row_less", "qm_buy_less", },
                 { "qm_buy_row_qty", "qm_buy_qty", }, { "qm_buy_row_more", "qm_buy_more", }, { "qm_buy_row_all", "qm_buy_all", },
                 { "qm_buy_row_none", "qm_buy_none", }, { "qm_buy_row_total", "qm_buy_total", }, }) do
                 eq("BY13b" .. at_px .. pair[1] .. " over " .. pair[2], at(head, pair[1], px), at(line, pair[2], px))
@@ -20182,7 +20501,7 @@ local function buy_tests()
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 65)
+        eq("BY13 every text read", n, 72)
     end)
 
     run_test("BY14 timing: 4 stores selling 400 item types each (vanilla merchants list up to about 370): the read spread "
@@ -20483,7 +20802,7 @@ local function buy_tests()
             eq("BS4a the lines", bs_info(view, "steel") .. "|" .. bs_info(view, "plastic") .. "|" .. bs_info(view, "rubber")
                 .. "|" .. bs_info(view, "flashpowder"), "40 aboard, 64 recommended.|30 aboard, 64 recommended.|"
                 .. "10 aboard, 32 recommended.|2 aboard, 8 recommended.")
-            eq("BS4a the rarer one at 0", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|2 stores|0|0")
+            eq("BS4a the rarer one at 0", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|0|0")
             eq("BS4a not sold here", bs_missing(view, "aluminium"),
                 "Aluminium(grey)|5 aboard, 32 recommended.(grey)|None to buy here now.(grey)")
             check("BS4a no picker on it", qm_find(qm_find(view.buy.list.Content, "qm_buy_missing:aluminium"), "qm_buy_row_more")
@@ -20494,7 +20813,7 @@ local function buy_tests()
                 .. view.buy.list.BarScroll, "|nil|0")
             eq("BS4a nothing bought, no message", #W.purchases .. "|" .. tostring(bw_last_message(env)), "0|nil")
             eq("BS4a the store lines as they are", bw_line_text(view, "rubber", "merchantcity"),
-                "City store|13|25||13|325")
+                "City store|13|25|13|325")
         end)
 
         run_test("BS5a the budget: one copy at a time to the material furthest below its level (ties: more recipes, then "
@@ -20564,7 +20883,7 @@ local function buy_tests()
             bw_settle(env, view)
             bs_suggest(env, view)
             eq("BS5d its 2 kept", bw_cart():match("flashpowder[^,]*"), "flashpowder/merchantresearch=2")
-            eq("BS5d shown with them", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|2 stores|2|198")
+            eq("BS5d shown with them", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|2|198")
             -- The player raises a filled row up to what the money allows; Suggest bought nothing.
             bw_row_click(view, "steel", "more")
             bw_settle(env, view)
@@ -20584,7 +20903,7 @@ local function buy_tests()
             eq("BS4b plastic from the city and the outpost", bw_cart():match("plastic.*plastic/merchantoutpost=%d+"),
                 "plastic/merchantcity=10,plastic/merchantoutpost=7")
             eq("BS4b the greyed line in the list", bw_line_text(view, "plastic", "merchantresearch"),
-                "Research store|12|45|Needs 50 reputation with coalition.|0|0")
+                "Research store: Needs 50 reputation with coalition.|12|45|0|0")
             eq("BS4b rubber: not sold here", bs_missing(view, "rubber"),
                 "Rubber(grey)|10 aboard, 32 recommended.(grey)|None to buy here now.(grey)")
             eq("BS4b no rubber in the cart", bw_cart():find("rubber", 1, true), nil)
@@ -21711,29 +22030,44 @@ local function buy_tests()
         -- text of the aboard cell (three digits at 1280x720, then two, four, "99/99", five digits and "99/99") and of the left
         -- count (three digits, two, then the wider of three digits and "Left" at 1600x900, "Stock" at 1920x1080, five digits,
         -- "Stock"), the widest price and row total with no unit ("8,888", "888", "88,888", then 6, 7 and 6 digits; the
-        -- total's text needs 4 more than its width), and the store column where a store fits (the widest store count "12 stores",
-        -- or "Store" at 1600x900, plus the padding's 20), each title that must fit its column (Stock, Price mk) with the 6
+        -- total's text needs 4 more than its width), each title that must fit its column (Stock, Price mk) with the 6
         -- pixels BUY_HEAD_GAP keeps from the title before it added. words: the real widths of the titles' forms ("L..." is
-        -- what a cut "Left" would be, which a title never shows) at that SmallFont.
+        -- what a cut "Left" would be, which a title never shows) at that SmallFont. digit: the width of "0" in SmallFont and in
+        -- MonospacedFont (SourceCodePro-Semibold, 14 pixels high at 1280x720, 16 to 1920x1080, 18 at 2560x1440 and 20,
+        -- 1.4% of the height, at 3440x1440), whose every character is that wide. texts: the widest text each number
+        -- column is promised to hold there (docs/development.md) and its width in SmallFont.
         local OW_SCREENS = {
             { name = "1280x720", row = 406, labels = { ["-"] = 5, ["+"] = 7, ALL = 20, NONE = 33, },
-                needs = { owned = 18, avail = 18, price = 26, total = 30, note = 0, },
-                words = { Stock = 26, Left = 18, ["L..."] = 11, ["Price mk"] = 39, mk = 14, }, },
+                needs = { owned = 18, avail = 18, price = 26, total = 30, },
+                words = { Stock = 26, Left = 18, ["L..."] = 11, ["Price mk"] = 39, mk = 14, },
+                digit = { small = 6, mono = 8, },
+                texts = { owned = { "000", 18, }, avail = { "000", 18, }, price = { "0,000", 26, }, total = { "0,000", 26, }, }, },
             { name = "1366x768", row = 434, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
-                needs = { owned = 16, avail = 16, price = 24, total = 28, note = 0, },
-                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, }, },
+                needs = { owned = 16, avail = 16, price = 24, total = 28, },
+                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, },
+                digit = { small = 7, mono = 10, },
+                texts = { owned = { "44", 16, }, avail = { "44", 16, }, price = { "444", 24, }, total = { "444", 24, }, }, },
             { name = "1600x900", row = 513, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
-                needs = { owned = 32, avail = 29, price = 43, total = 39, note = 51, },
-                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, }, },
+                needs = { owned = 32, avail = 29, price = 43, total = 39, },
+                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, },
+                digit = { small = 7, mono = 10, },
+                texts = { owned = { "10/10", 30, }, avail = { "444", 24, }, price = { "44,444", 43, }, total = { "4,444", 35, }, }, },
             { name = "1920x1080", row = 619, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
-                needs = { owned = 38, avail = 37, price = 53, total = 55, note = 71, },
-                words = { Stock = 31, Left = 23, ["Price mk"] = 47, mk = 16, }, },
+                needs = { owned = 38, avail = 37, price = 53, total = 55, },
+                words = { Stock = 31, Left = 23, ["Price mk"] = 47, mk = 16, },
+                digit = { small = 7, mono = 10, },
+                texts = { owned = { "99/99", 34, }, avail = { "4444", 32, }, price = { "444,444", 51, }, total = { "444,444", 51, }, }, },
             { name = "2560x1440", row = 833, labels = { ["-"] = 7, ["+"] = 9, ALL = 26, NONE = 42, },
-                needs = { owned = 45, avail = 45, price = 69, total = 73, note = 79, },
-                words = { Stock = 36, Left = 27, ["Price mk"] = 55, mk = 19, }, },
+                needs = { owned = 45, avail = 45, price = 69, total = 73, },
+                words = { Stock = 36, Left = 27, ["Price mk"] = 55, mk = 19, },
+                digit = { small = 9, mono = 11, },
+                texts = { owned = { "00000", 45, }, avail = { "00000", 45, }, price = { "0,000,000", 69, },
+                    total = { "0,000,000", 69, }, }, },
             { name = "3440x1440", row = 833, labels = { ["-"] = 9, ["+"] = 11, ALL = 35, NONE = 56, },
-                needs = { owned = 53, avail = 50, price = 73, total = 74, note = 92, },
-                words = { Stock = 44, Left = 32, ["Price mk"] = 67, mk = 24, }, },
+                needs = { owned = 53, avail = 50, price = 73, total = 74, },
+                words = { Stock = 44, Left = 32, ["Price mk"] = 67, mk = 24, },
+                digit = { small = 10, mono = 12, },
+                texts = { owned = { "99/99", 49, }, avail = { "4444", 44, }, price = { "444,444", 70, }, total = { "444,444", 70, }, }, },
         }
         -- fn() with the font measuring the picker's labels (GUI.Style.Font; ui.button_px) and the header's titles at a
         -- screen's real widths (a text block's scale is the stub's 0.85, so a title is measured wider by its inverse), and
@@ -21883,25 +22217,25 @@ local function buy_tests()
         end)
 
         run_test("OW3 BuyOwnedColumn read live: off, no aboard column and the other columns as before it, the name column "
-            .. "as wide either way; on again, the rows built with it", function()
+            .. "wider; on again, the rows built with it", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             ow_wide(env, view)
             local function share(ud) return bw_head(view, "steel").FindChild(ud, false).RectTransform.RelativeSize.X end
             local with = { name = share("qm_buy_name"), owned = share("qm_buy_owned"), avail = share("qm_buy_avail"),
-                price = share("qm_buy_price"), store = share("qm_buy_store"), total = share("qm_buy_row_total"), }
+                price = share("qm_buy_price"), total = share("qm_buy_row_total"), }
             eq("OW3 on: the cell", ow_text(view, "steel"), "40")
-            local sum = with.owned + with.avail + with.price + with.store + with.total
-            check("OW3 on: the text columns add up to 0.42 as before", math.abs(sum - 0.42) < 1e-9, tostring(sum))
+            local sum = with.owned + with.avail + with.price + with.total
+            check("OW3 on: the text columns add up to 0.304", math.abs(sum - 0.304) < 1e-9, tostring(sum))
             env.settings.BuyOwnedColumn.Value = false
             bw_settle(env, view)
             eq("OW3 off: no aboard column", bw_head(view, "steel").FindChild("qm_buy_owned", false), nil)
             eq("OW3 off: a line as long as its row, no empty place", #bw_line(view, "steel", "merchantcity")._children,
                 #bw_head(view, "steel")._children)
-            check("OW3 off: the name as wide as on", math.abs(share("qm_buy_name") - with.name) < 1e-9,
-                share("qm_buy_name") .. " / " .. with.name)
-            check("OW3 off: the others as before the column (0.07, 0.1, 0.15, 0.1)",
+            check("OW3 off: the name wider by what the columns give back (0.034)",
+                math.abs(share("qm_buy_name") - with.name - 0.034) < 1e-9, share("qm_buy_name") .. " / " .. with.name)
+            check("OW3 off: the others as before the column (0.07, 0.1, 0.1)",
                 math.abs(share("qm_buy_avail") - 0.07) + math.abs(share("qm_buy_price") - 0.1)
-                + math.abs(share("qm_buy_store") - 0.15) + math.abs(share("qm_buy_row_total") - 0.1) < 1e-9)
+                + math.abs(share("qm_buy_row_total") - 0.1) < 1e-9)
             local watch = ow_watch()
             env.now = env.now + 5
             for _ = 1, 60 do qm_frame(env) end
@@ -21917,10 +22251,9 @@ local function buy_tests()
         end)
 
         run_test("OW4 the column fits the row of each screen (1280x720: 406 pixels, 1920x1080: 619, 2560x1440 and the owner's "
-            .. "3440x1440: 833): not squeezed, the name column as wide as without the column, a line's columns under the "
+            .. "3440x1440: 833): not squeezed, the name column no wider than without the column, a line's columns under the "
             .. "row's, the cell its number alone, the words its tooltip", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
-            local tab = Quartermaster.buy_tab
             local function spans(row, px)
                 local total = 0
                 for _, c in ipairs(row._children) do total = total + c.RectTransform.RelativeSize.X end
@@ -21948,8 +22281,7 @@ local function buy_tests()
                         check("OW4 " .. case[1] .. at_px .. "fits the row, not squeezed", total <= 1 + 1e-9, tostring(total))
                     end
                     local name_on = width_of(head, "qm_buy_name", px)
-                    check("OW4" .. at_px .. "the name column keeps its share (at least " .. tab.BUY_NAME_MIN .. ")",
-                        name_on + 1e-6 >= tab.BUY_NAME_MIN * px)
+                    check("OW4" .. at_px .. "the name column keeps its share (at least 0.18)", name_on + 1e-6 >= 0.18 * px)
                     local owned_i = nil
                     for i, c in ipairs(head._children) do
                         if c.UserData == "qm_buy_owned" then owned_i = i end
@@ -21959,12 +22291,12 @@ local function buy_tests()
                         string.format("%.3f+%.3f", sp_head[owned_i].x, sp_head[owned_i].w))
                     local shown, tip = ow_cell(view, "steel")
                     eq("OW4" .. at_px .. "the number alone, the words its tooltip", shown .. "|" .. tip, "40|40 aboard")
-                    -- With the column off, the row as PR 12 laid it out: the name column as wide as with it on.
+                    -- With the column off, the row as PR 12 laid it out: the name column at least as wide as with it on.
                     env.settings.BuyOwnedColumn.Value = false
                     ow_size(env, view, px)
                     local name_off = width_of(bw_head(view, "steel"), "qm_buy_name", px)
-                    check("OW4" .. at_px .. "the name column as wide as without the column (" .. name_off .. " pixels)",
-                        math.abs(name_on - name_off) < 1e-6, tostring(name_on))
+                    check("OW4" .. at_px .. "the name column no wider than without the column (" .. name_off .. " pixels)",
+                        name_on <= name_off + 1e-6, tostring(name_on))
                     env.settings.BuyOwnedColumn.Value = true
                     env.now = env.now + 5
                     ow_size(env, view, px)
@@ -22243,6 +22575,8 @@ local function buy_tests()
                 "40|40 aboard. " .. note)
             eq("OW12 a type with a number: what counts of it and the note", ow_text(view, "plastic") .. "|"
                 .. select(2, ow_cell(view, "plastic")), "30/50|30 aboard, 50 desired. " .. note)
+            eq("OW12 skipped items: Buy menu note left blank (no exact shortage claimed)",
+                select(3, Quartermaster.buy_tab.state(env.now)), "")
             check("OW12 an unreadable item logged once at most", #qm_tablet_logs(env) <= 1, tostring(#qm_tablet_logs(env)))
             -- The item readable again: the next count has no note.
             bad.GetRootInventoryOwner = bad.real_owner
@@ -22253,6 +22587,8 @@ local function buy_tests()
             eq("OW12 clean: the numbers", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41|30/50")
             eq("OW12 clean: no note", select(2, ow_cell(view, "steel")) .. "|" .. select(2, ow_cell(view, "plastic")),
                 "41 aboard|30 aboard, 50 desired.")
+            eq("OW12 clean: Buy menu note shows exact shortage",
+                select(3, Quartermaster.buy_tab.state(env.now)), "1 below desired")
         end)
 
         run_test("OW13 a cell that cannot be worked out is empty and logged once, the rest of its row and every other row "
@@ -22289,19 +22625,18 @@ local function buy_tests()
         end)
 
         run_test("OW14 the columns hold what the docs say at each screen's size (docs/development.md, \"Buy list columns\"): "
-            .. "the shares add up to 0.42, as without the aboard column, and each column is as wide as the widest text it is "
+            .. "the shares add up to 0.304, and each column is as wide as the widest text it is "
             .. "promised (measured offline in the game's own font, Exo2-SemiBold)", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             local shares = Quartermaster.buy_tab.BUY_OWNED_SHARES
-            local sum = shares.avail + shares.price + shares.note + shares.total + shares.owned
-            check("OW14 the text columns add up to 0.42, as without the aboard column", math.abs(sum - 0.42) < 1e-9, tostring(sum))
+            local sum = shares.avail + shares.price + shares.total + shares.owned
+            check("OW14 the text columns add up to 0.304", math.abs(sum - 0.304) < 1e-9, tostring(sum))
             -- The left count, the price and the total are never cut (a number too wide runs left into the column before it)
             -- and the aboard number is cut to its cell's whole width, so each needs its text's width: the padding cancels
-            -- between right-aligned neighbours; a text cut to its column (a store's name) needs its width and the text
-            -- block's 10 pixels of padding each side; the row's total has the None button, BUY_GAP (6) away, to its left, and
+            -- between right-aligned neighbours; the row's total has the None button, BUY_GAP (6) away, to its left, and
             -- its right padding of 10 is not given back, so its text needs the width less 4 (OW_SCREENS' needs hold all
             -- that). The columns are read off the rows built with each screen's real buttons, so the squeeze of 1280x720 and
-            -- 1366x768 (the name column at its least, 8%, the text columns giving up the rest in proportion) is in them.
+            -- 1366x768 (the name column at its least, 18%, the text columns giving up the rest in proportion) is in them.
             for _, screen in ipairs(OW_SCREENS) do
                 ow_on_screen(screen, function()
                     ow_size(env, view, screen.row)
@@ -22309,7 +22644,7 @@ local function buy_tests()
                     local total = 0
                     for _, c in ipairs(head._children) do total = total + c.RectTransform.RelativeSize.X end
                     for _, col in ipairs({ { "owned", "qm_buy_owned", }, { "avail", "qm_buy_avail", },
-                        { "price", "qm_buy_price", }, { "note", "qm_buy_store", }, { "total", "qm_buy_row_total", }, }) do
+                        { "price", "qm_buy_price", }, { "total", "qm_buy_row_total", }, }) do
                         local px = head.FindChild(col[2], false).RectTransform.RelativeSize.X / total * screen.row
                         check("OW14 " .. col[1] .. " at " .. screen.name, px >= screen.needs[col[1]],
                             string.format("%.1f px for a text %d px wide", px, screen.needs[col[1]]))
@@ -22385,6 +22720,155 @@ local function buy_tests()
             eq("OW16 the next count is made", again.state, "done")
             eq("OW16 and fills the cells", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41|30")
             watch.stop()
+        end)
+
+        run_test("OW28 the look's font at each screen's real sizes (SourceCodePro-Semibold for Exo2-SemiBold): the scale that "
+            .. "makes a digit as wide as the small font's, every number column still holds the widest text it is promised, "
+            .. "whole and within its room (or no wider than it was), and every label fits its button", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            local ui = Quartermaster.tablet.ui
+            local small, mono = GUI.Style.SmallFont, GUI.Style.MonospacedFont
+            local function str_of(loc) return type(loc) == "table" and loc.Value or tostring(loc or "") end
+            local scale_was = nil
+            for _, screen in ipairs(OW_SCREENS) do
+                local at = " at " .. screen.name
+                ow_on_screen(screen, function()
+                    local digit = screen.digit
+                    local known = {}
+                    for word, px in pairs(screen.words) do known[word] = px end
+                    for _, t in pairs(screen.texts) do known[t[1]] = t[2] end
+                    small.MeasureString = function(loc)
+                        local str = str_of(loc)
+                        return { X = known[str] or #str * digit.small, Y = 16, }
+                    end
+                    mono.MeasureString = function(loc) return { X = #str_of(loc) * digit.mono, Y = 16, } end
+                    ui.measure_look()
+                    -- A new scale: the window is built again, on the Manifest.
+                    local scale = digit.small / digit.mono
+                    qm_frame(env)
+                    eq("OW28 the window built again" .. at, qm_tablet_view(W) ~= view, scale ~= scale_was)
+                    scale_was = scale
+                    view = qm_tablet_view(W)
+                    bw_open(env, view)
+                    ow_size(env, view, screen.row)
+                    local head = bw_head(view, "steel")
+                    local total = 0
+                    for _, c in ipairs(head._children) do total = total + c.RectTransform.RelativeSize.X end
+                    local function px_of(ud) return head.FindChild(ud, false).RectTransform.RelativeSize.X / total * screen.row end
+                    eq("OW28 the scale" .. at, head.FindChild("qm_buy_name", false).TextScale, scale)
+                    for _, col in ipairs({ { "owned", "qm_buy_owned", 0, }, { "avail", "qm_buy_avail", 0, },
+                        { "price", "qm_buy_price", 0, }, { "total", "qm_buy_row_total", 4, }, }) do
+                        local text, was = screen.texts[col[1]][1], screen.texts[col[1]][2]
+                        local room = px_of(col[2]) - col[3]
+                        local its, whole = ui.scale_for(text, room)
+                        local drawn = #text * digit.mono * its
+                        check("OW28 " .. col[1] .. " holds " .. text .. at, whole and its <= scale
+                            and drawn <= math.max(room, was) + 1e-6,
+                            string.format("%.1f px in %.1f, was %d", drawn, room, was))
+                        -- Never smaller than it must be: the look's scale, its room full, or as wide as it was.
+                        check("OW28 " .. col[1] .. " no smaller than needed" .. at, its == scale
+                            or math.abs(drawn - math.max(room, was)) < 1e-6, string.format("%.1f px in %.1f", drawn, room))
+                    end
+                    for label, px in pairs(screen.labels) do
+                        check("OW28 the label " .. label .. at, #label * digit.mono * scale <= px + 2 * ui.BUTTON_PAD,
+                            tostring(#label * digit.mono * scale))
+                    end
+                end)
+            end
+        end)
+
+        run_test("OW29 the Buy screen in the look: every block, button and list styled; a type short of the player's number is "
+            .. "orange aboard and green again once it is not, in every state", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            local prefs = Quartermaster.tablet.item_prefs
+            prefs.set_amount("steel", 9999)
+            bw_settle(env, view)
+            check("OW29 short: orange", ow_orange(view, "steel"))
+            local seen = look_check("OW29", view.buy.panel)
+            for _, what in ipairs({ "qm_buy_list", "qm_buy_name", "qm_buy_owned", "qm_buy_avail", "qm_buy_price",
+                "qm_buy_row_qty", "qm_buy_row_total", "qm_buy_row_less", "qm_buy_row_none", "qm_buy_label",
+                "qm_buy_all", "qm_buy_total", "qm_buy_header_owned", "qm_buy_header_total", "qm_buy_cart", "qm_buy_suggest",
+                "qm_buy_clear", "qm_buy_confirm", "qm_backdrop", }) do
+                check("OW29 walked " .. what, seen[what] ~= nil)
+            end
+            prefs.set_amount("steel", nil)
+            bw_settle(env, view)
+            local owned, green = bw_head(view, "steel").FindChild("qm_buy_owned", false), Quartermaster.terminal.colors().GREEN
+            for _, state in ipairs({ "TextColor", "HoverTextColor", "PressedTextColor", "SelectedTextColor",
+                "HoverSelectedTextColor", }) do
+                eq("OW29 not short: green again, " .. state, owned[state], green)
+            end
+        end)
+
+        run_test("OW30 Buy: a name never touches the number after it at the seven "
+            .. "screens, the aboard column on and off; a name has room for 6 characters at least", function()
+            local env, W, view = bs_ready(nil, { money = 10000, edit = function(_, world)
+                world.mats.steel.Name = RawLString("Steel Bar of the Long Name That Fits Nowhere In Any List At All")
+            end, })
+            local tab = Quartermaster.buy_tab
+            with_padding(function()
+                for _, owned in ipairs({ true, false, }) do
+                    env.settings.BuyOwnedColumn.Value = owned
+                    look_fits("OW30", {}, function(screen)
+                        qm_frame(env) -- the look measured again: the window built again
+                        view = qm_tablet_view(W)
+                        bw_open(env, view)
+                        ow_size(env, view, screen.row)
+                        local rows, where = 0, screen.name .. (owned and "" or ", no aboard column")
+                        for _, row in ipairs(view.buy.list.Content._children) do
+                            local tag = tostring(row.UserData)
+                            local head = tag:find("^qm_buy_head:") ~= nil
+                            if head or tag:find("^qm_buy_line:") then
+                                rows = rows + 1
+                                local name = row.FindChild(head and "qm_buy_name" or "qm_buy_label", false)
+                                local after = row.FindChild(head and owned and "qm_buy_owned" or "qm_buy_avail", false)
+                                check("OW30 a gap at " .. where, gap_between(name, after) >= tab.BUY_NAME_GAP - 1e-6, tag)
+                                local px = name.Rect.Width - 20 - tab.BUY_NAME_GAP
+                                -- Its text ends the gap before the padding, for the number may fill its whole cell.
+                                local text = name.Font.MeasureString({ Value = name.Text.SanitizedValue, }).X * name.TextScale
+                                check("OW30 the name clear of a full cell at " .. where, text <= px + 1e-6,
+                                    string.format("%s: %.1f px in %.1f", tag, text, px))
+                                local char = name.Font.MeasureString({ Value = "0", }).X * name.TextScale
+                                check("OW30 room for 6 characters at " .. where, px >= 6 * char, px .. " px of " .. char)
+                            end
+                        end
+                        check("OW30 rows at " .. where, rows > 0)
+                        eq("OW30 the long name cut at " .. where,
+                            bw_head(view, "steel").FindChild("qm_buy_name", false).Text.SanitizedValue:sub(-3), "...")
+                    end)
+                end
+            end)
+        end)
+
+        run_test("OW31 a type Suggest would fill that no store here sells: its line (\"100 aboard, 128 recommended.\") is whole at "
+            .. "the seven screens, and \"None to buy here now.\" at all but 1366x768, where it is whole on hover", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            local texts = { qm_buy_info_text = "100 aboard, 128 recommended.", qm_buy_note = "None to buy here now.", }
+            local ui = Quartermaster.tablet.ui
+            local set_fit = ui.set_fit
+            ui.set_fit = function(entry, field, block, fit, value, ...)
+                return set_fit(entry, field, block, fit, field == "info_value" and texts.qm_buy_info_text or value, ...)
+            end
+            with_padding(function()
+                look_fits("OW31", {}, function(screen)
+                    qm_frame(env) -- the look measured again: the window built again
+                    view = qm_tablet_view(W)
+                    bw_open(env, view)
+                    ow_size(env, view, screen.row)
+                    bs_suggest(env, view)
+                    local row = qm_find(view.buy.list.Content, "qm_buy_missing:aluminium")
+                    for ud, text in pairs(texts) do
+                        local block = row.FindChild(ud, false)
+                        if ud == "qm_buy_note" and screen.name == "1366x768" then
+                            eq("OW31 whole on hover at 1366x768", block.ToolTip.SanitizedValue, text)
+                        else
+                            eq("OW31 whole at " .. screen.name, block.Text.SanitizedValue, text)
+                        end
+                    end
+                end)
+            end)
+            ui.set_fit = set_fit
         end)
 
         run_test("OW17 the number alone has the whole cell, not the cell less the text block's padding: with the game's "
@@ -22517,13 +23001,13 @@ local function buy_tests()
 
         -- The header row (qm_buy_header) over the Buy list, shown with BuyOwnedColumn on: it names the columns, so the
         -- aboard cell holds a number alone, and the prices and totals hold theirs without " mk".
-        run_test("OW20 the header row names the columns over them (Aboard, Stock, Price mk, Store, Total mk); a title that does "
-            .. "not fit its column is its shorter form (Left, mk) or cut with \"...\", the whole title its tooltip; Aboard, "
-            .. "Store and Total mk spill over the blank blocks beside them, never cut", function()
+        run_test("OW20 the header row names the columns over them (Aboard, Stock, Price mk, Total mk); a title that does "
+            .. "not fit its column is its shorter form (Left, mk) or cut with \"...\", the whole title its tooltip; Aboard "
+            .. "and Total mk spill over the blank blocks beside them, never cut", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             local function titles(fields)
                 local out = {}
-                for _, field in ipairs(fields or { "owned", "avail", "price", "store", "total", }) do
+                for _, field in ipairs(fields or { "owned", "avail", "price", "total", }) do
                     local text, tip = ow_title(view, field)
                     out[#out + 1] = tostring(text) .. (tip ~= nil and tip ~= "" and "(" .. tip .. ")" or "")
                 end
@@ -22531,7 +23015,7 @@ local function buy_tests()
             end
             -- A tooltip shows only on a block that can be hovered: each title can be exactly when it has a tooltip.
             local function hover_follows_tips(where)
-                for _, field in ipairs({ "owned", "avail", "price", "store", "total", }) do
+                for _, field in ipairs({ "owned", "avail", "price", "total", }) do
                     local _, tip = ow_title(view, field)
                     local block = view.buy.header.FindChild("qm_buy_header_" .. field, false)
                     eq("OW20 " .. where .. ": the " .. field .. " title can be hovered when it has a tooltip", block.CanBeFocused,
@@ -22540,36 +23024,36 @@ local function buy_tests()
             end
             -- The stub's characters, 6.8 pixels each: room for all of them at 833, the short forms at 600, no room at 406.
             ow_size(env, view, 833)
-            eq("OW20 room for all", titles(), "Aboard|Stock|Price mk|Store|Total mk")
+            eq("OW20 room for all", titles(), "Aboard|Stock|Price mk|Total mk")
             hover_follows_tips("with room for all")
             check("OW20 the header shown, in the layout", view.buy.holder.Visible == true
                 and view.buy.holder.IgnoreLayoutGroups == false)
             ow_size(env, view, 600)
             eq("OW20 less room: the shorter forms, the whole title the tooltip", titles(),
-                "Aboard|Left(Stock)|mk(Price mk)|Store|Total mk")
+                "Aboard|Left(Stock)|mk(Price mk)|Total mk")
             hover_follows_tips("with the shorter forms")
             ow_size(env, view, 406)
             local avail, tip = ow_title(view, "avail")
             check("OW20 no room even for that: cut, ending with ...", avail:sub(-3) == "...", avail)
             eq("OW20 and the whole title its tooltip", tip, "Stock")
-            eq("OW20 the others never cut", titles({ "owned", "store", "total", }), "Aboard|Store|Total mk")
+            eq("OW20 the others never cut", titles({ "owned", "total", }), "Aboard|Total mk")
             -- The real widths of each screen (OW_SCREENS' words, Exo2-SemiBold): 1280x720 and 1366x768 have no room for Stock
             -- or Left and keep mk (the title is "..." alone, not "L...", the start of Left that would fit there: 11 pixels
             -- in 15 at 1280x720, 15 in 17 at 1366x768); 1600x900 has room for Left; the larger ones hold Stock and Price mk
             -- whole. (3440x1440's Price mk, 67 pixels in a column of 73 less the gap of 6, is on the edge: the offline
             -- measure cannot say which side it falls, so it is left out.)
             local want = {
-                ["1280x720"] = "Aboard|...(Stock)|mk(Price mk)|Store|Total mk",
-                ["1366x768"] = "Aboard|...(Stock)|mk(Price mk)|Store|Total mk",
-                ["1600x900"] = "Aboard|Left(Stock)|mk(Price mk)|Store|Total mk",
-                ["1920x1080"] = "Aboard|Stock|Price mk|Store|Total mk",
-                ["2560x1440"] = "Aboard|Stock|Price mk|Store|Total mk",
-                ["3440x1440"] = "Aboard|Stock|Store|Total mk",
+                ["1280x720"] = "Aboard|...(Stock)|mk(Price mk)|Total mk",
+                ["1366x768"] = "Aboard|...(Stock)|mk(Price mk)|Total mk",
+                ["1600x900"] = "Aboard|Left(Stock)|mk(Price mk)|Total mk",
+                ["1920x1080"] = "Aboard|Stock|Price mk|Total mk",
+                ["2560x1440"] = "Aboard|Stock|Price mk|Total mk",
+                ["3440x1440"] = "Aboard|Stock|Total mk",
             }
             for _, screen in ipairs(OW_SCREENS) do
                 ow_on_screen(screen, function()
                     ow_size(env, view, screen.row)
-                    local fields = screen.name == "3440x1440" and { "owned", "avail", "store", "total", } or nil
+                    local fields = screen.name == "3440x1440" and { "owned", "avail", "total", } or nil
                     eq("OW20 at " .. screen.name, titles(fields), want[screen.name])
                     hover_follows_tips("at " .. screen.name)
                 end)
@@ -22578,7 +23062,7 @@ local function buy_tests()
             -- for the tooltip, not the whole title in no room, which is what ui.cut_text leaves a text it has no width for.
             ow_size(env, view, 100)
             eq("OW20 a column with no room at all", titles({ "avail", "price", }), "...(Stock)|...(Price mk)")
-            eq("OW20 the others as ever", titles({ "owned", "store", "total", }), "Aboard|Store|Total mk")
+            eq("OW20 the others as ever", titles({ "owned", "total", }), "Aboard|Total mk")
             hover_follows_tips("with no room at all")
         end)
 
@@ -22612,7 +23096,7 @@ local function buy_tests()
                     end
                     check("OW21" .. where .. ": each as wide as its row's (the largest difference " .. worst .. ")", worst < 1e-9)
                     for _, pair in ipairs({ { "owned", "qm_buy_owned", }, { "avail", "qm_buy_avail", }, { "price", "qm_buy_price", },
-                        { "store", "qm_buy_store", }, { "total", "qm_buy_row_total", }, }) do
+                        { "total", "qm_buy_row_total", }, }) do
                         eq("OW21" .. where .. ": the " .. pair[1] .. " title in its column", at(header, "qm_buy_header_" .. pair[1]),
                             at(head, pair[2]))
                         -- Aligned as the column's cells, so a right-aligned number ends under the end of its title.
@@ -22716,9 +23200,9 @@ local function buy_tests()
             eq("OW23 off: no aboard cell", bw_head(view, "captainscap1").FindChild("qm_buy_owned", false), nil)
             for _, pair in ipairs({ { "row", row_on, row_off, }, { "line", line_on, line_off, }, }) do
                 local on, off = pair[2], pair[3]
-                -- Fields: name, left, price, store, quantity, total.
-                for n = 1, 6 do
-                    if n == 3 or n == 6 then
+                -- Fields: name, left, price, quantity, total.
+                for n = 1, 5 do
+                    if n == 3 or n == 5 then
                         eq("OW23 " .. pair[1] .. " field " .. n .. " on: the number alone", on[n]:find("mk", 1, true), nil)
                         eq("OW23 " .. pair[1] .. " field " .. n .. " off: with its unit", off[n], on[n] .. " mk")
                     else
@@ -23023,10 +23507,10 @@ local function buy_tests()
             ow_size(env, view, 833)
             eq("OW26 before", (ow_title(view, "owned")), "Aboard")
             env.localized_table["quartermaster.buyheadowned"] = "Abordo"
-            env.localized_table["quartermaster.buyheadstore"] = "Tienda"
+            env.localized_table["quartermaster.buyheadtotal"] = "Todo mk"
             Quartermaster.buy_tab.on_open()
             bw_settle(env, view)
-            eq("OW26 after the window opens again", (ow_title(view, "owned")) .. "|" .. (ow_title(view, "store")), "Abordo|Tienda")
+            eq("OW26 after the window opens again", (ow_title(view, "owned")) .. "|" .. (ow_title(view, "total")), "Abordo|Todo mk")
         end)
 
         -- Pinned items first on the Buy list (the BP tests): ManifestPins puts pinned types first in buy_render without
@@ -23735,7 +24219,7 @@ local function buy_tests()
                 -- The window closes with no controlled character; the tab's state as a window would read it.
                 env.now = env.now + Quartermaster.buy_tab.BUY_STATUS_INTERVAL
                 eq(label .. ": greyed with why", table.concat({ Quartermaster.buy_tab.state(env.now), }, "/"),
-                    "greyed/You control no character.")
+                    "greyed/You control no character./no character")
                 Character.Controlled = captain
                 env.now = env.now + Quartermaster.buy_tab.BUY_STATUS_INTERVAL
                 eq(label .. ": live again", (Quartermaster.buy_tab.state(env.now)), "ok")
@@ -24390,7 +24874,7 @@ local function outpost_tests()
             and works_seen:find("tablet=true", 1, true) ~= nil and works_seen:find("sell_tab=true", 1, true) ~= nil,
             tostring(works_seen))
         eq("OP1 the hook once, after the load line, the window there", table.concat(seen, " | "),
-            "true/true/[Quartermaster] loaded (v0.5.0).")
+            "true/true/[Quartermaster] loaded (v0.6.0).")
         eq("OP1 called once", env.hook_calls["Quartermaster.loaded"], 1)
 
         env = new_env({ server = true, })
@@ -24858,13 +25342,23 @@ local function outpost_tests()
         eq("OP7 Suggest off: copper (a keep level) says nothing", sg_name_tip(view, "copper"), "")
         env.settings.SellSuggest.Value = true
         sl_settle(env, view)
+        -- The count grows, so the cut name is cut again; its tooltip, the same as before, is still the name and the mark.
+        view.sell.list.Content.Rect = { X = 0, Y = 0, Width = 260, Height = 400, }
+        sl_settle(env, view)
+        local count = sl_head(view, "divingknife").FindChild("qm_sell_count", false)
+        local count_was, tip_was = count.Text.SanitizedValue, sg_name_tip(view, "divingknife")
+        check("OP7 a cut name's tooltip: the name, then the mark", tip_was:find("\n2 marked for sale.", 1, true) ~= nil, tip_was)
+        for _ = 1, 20 do W.sellable(W.P.knife, 0).HasTag = function() return false end end
+        sg_next_read(env, view)
+        check("OP7 the count grew", count.Text.SanitizedValue ~= count_was, count.Text.SanitizedValue)
+        eq("OP7 the cut name's tooltip as it was", sg_name_tip(view, "divingknife"), tip_was)
 
         Quartermaster.sell_tab.use_marks(false)
         local at = calls
         sl_settle(env, view)
         sg_next_read(env, view)
         eq("OP7 off again: no HasTag call", calls, at)
-        eq("OP7 off again: no marked tooltip", sg_name_tip(view, "divingknife"), "")
+        eq("OP7 off again: no marked tooltip, the cut name's own", sg_name_tip(view, "divingknife"), "Diving Knife")
         eq("OP7 nothing logged", qm_count_logs(env, "Sell"), 0)
 
         -- The recipes never read (SellSuggest off from the start): no marked tooltip, as a type's keep level is unknown.
@@ -24958,8 +25452,9 @@ local function outpost_tests()
         local env = new_env({ multiplayer = false, })
         local buy = md_stub_tab(env, { id = "stub", label = "Buy", })
         local transfer = md_stub_tab(env, { id = "transfer", switch = "TransferTab", label = "Transfer", })
+        -- Exercise 5-tab fallback bar when menu module did not load.
         md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, { name = "qm_stub2_tab", parent = "tablet", }, },
-            { qm_stub_tab = buy, qm_stub2_tab = transfer, })
+            { qm_stub_tab = buy, qm_stub2_tab = transfer, outpost_menu = "simulated menu absent", })
         local W = sl_world(env)
         W.sellable(W.P.knife, 0)
         local mm = qm_finder_tablet(env, W, W.tablet)
@@ -25081,6 +25576,15 @@ local function outpost_tests()
         qm_frame(env)
         eq("OP9 selected: the hotkey's window closed", qm_hotkey_open(), false)
         eq("OP9 the hotkey's tablet is the tablet", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+        -- The game's scale changes while the device's window shows: built again, still a device's window.
+        view = Quartermaster.tablet.get_views()[term.ID]
+        GUI.xScale = 0.7
+        for _ = 1, Quartermaster.tablet.ui.LOOK_FRAMES + 2 do
+            env.advance(env.now + 1 / 60)
+            qm_frame(env)
+        end
+        local rebuilt = Quartermaster.tablet.get_views()[term.ID]
+        eq("OP9 built again: a device's window", tostring(rebuilt ~= view) .. "/" .. tostring(rebuilt.is_device), "true/true")
         eq("OP9 nothing logged", #qm_tablet_logs(env), 0)
     end)
 
@@ -26502,7 +27006,7 @@ local function desired_amount_tests()
         prefs.set_amount("fuelrod", 8)
         qm_frame(env)
         eq("DA2 met total shows 8/8", qm_row_text(view, "fuelrod", "qm_total"), "8/8")
-        eq("DA2 met total restored from orange", ftot.TextColor, nil)
+        eq("DA2 met total restored from orange", ftot.TextColor and ftot.TextColor.R, Quartermaster.terminal.GREEN[1])
         eq("DA2 met total keeps empty tooltip", ftot.ToolTip and ftot.ToolTip.SanitizedValue, "5 empty not counted.")
 
         prefs.set_amount("fuelrod", nil)
@@ -26939,8 +27443,8 @@ desired_amount_tests()
 -- The Heal tab (tests/heal_tab.lua), given this harness.
 dofile(script_dir .. "/heal_tab.lua")({
     run_test = run_test, check = check, eq = eq, new_env = new_env, sl_world = sl_world, sl_view = sl_view,
-    qm_frame = qm_frame, qm_think = qm_think, qm_block_text = qm_block_text, qm_count_logs = qm_count_logs,
-    md_look = md_look, mod_dir = mod_dir,
+    qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_block_text = qm_block_text,
+    qm_count_logs = qm_count_logs, md_look = md_look, mod_dir = mod_dir,
 })
 
 -- The add-on Quartermaster H&H - Outpost (tests/outpost_addon.lua), given this harness.
@@ -26949,13 +27453,23 @@ dofile(script_dir .. "/outpost_addon.lua")({
     qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_view = qm_tablet_view,
     qm_tablet_logs = qm_tablet_logs, qm_finder_tablet = qm_finder_tablet, qm_press = qm_press, QM_COMP = QM_COMP, QM_CAT = QM_CAT,
     qm_count_logs = qm_count_logs, sg_prefab = sg_prefab, addon_dir = script_dir .. "/../Quartermaster-Outpost",
-    mod_dir = mod_dir,
+    mod_dir = mod_dir, look_check = look_check, look_fits = look_fits,
+    with_padding = with_padding, gap_between = gap_between,
 })
 -- The add-on's Trade tab (tests/outpost_trade.lua), given the same harness.
 dofile(script_dir .. "/outpost_trade.lua")({
     run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, qm_world = qm_world,
     qm_frame = qm_frame, qm_find = qm_find, qm_tablet_view = qm_tablet_view, qm_tablet_logs = qm_tablet_logs,
     QM_CAT = QM_CAT, addon_dir = script_dir .. "/../Quartermaster-Outpost",
+})
+-- The 3-tab bar, Outpost terminal menu, strip, shared terminal.lua and fallback (tests/terminal_nav.lua).
+dofile(script_dir .. "/terminal_nav.lua")({
+    run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, sl_world = sl_world,
+    sl_view = sl_view, qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_logs = qm_tablet_logs,
+    qm_finder_tablet = qm_finder_tablet, md_look = md_look, md_load = md_load, md_stub_tab = md_stub_tab,
+    md_finder_button = md_finder_button, QM_CAT = QM_CAT, addon_dir = script_dir .. "/../Quartermaster-Outpost",
+    mod_dir = mod_dir, look_check = look_check, look_fits = look_fits,
+    with_padding = with_padding, gap_between = gap_between, qm_press = qm_press,
 })
 
 -- Summary -----------------------------------------------------------------------------------------

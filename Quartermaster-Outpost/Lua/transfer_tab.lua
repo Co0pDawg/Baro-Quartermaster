@@ -33,6 +33,7 @@ local M = {}
 
 M.id = "outpost_transfer"
 M.name = "Transfer"
+M.menu_order = 4
 M.TRANSFER_SETTING = "OutpostTransfer"
 M.KEEP_SETTING = "OutpostKeep"
 M.SIDE_TAKE, M.SIDE_SEND = "take", "send"
@@ -108,12 +109,20 @@ local function get_texts()
     if texts_cache == nil then
         texts_cache = {
             tab = text("qmoutpost.tab", "Transfer"),
+            menu_label = text("qmoutpost.menulabel", "TRANSFER ITEMS"),
+            strip_label = text("qmoutpost.striplabel", "TRANSFER"),
             tab_tip = text("qmoutpost.tabtip", "Move items between the outpost and the submarine."),
+            own_outpost = text("qmoutpost.ownoutpost", "Transfer works only at your own outpost."),
+            note_ok = text("qmoutpost.noteok", "outpost <-> sub"),
+            note_own_outpost = text("qmoutpost.noteownoutpost", "your own outpost only"),
+            note_missing_outpost = text("qmoutpost.notemissingoutpost", "needs outpost terminal"),
+            note_missing_sub = text("qmoutpost.notemissingsub", "needs sub terminal"),
+            note_missing_both = text("qmoutpost.notemissingboth", "needs outpost and sub terminals"),
             missing_outpost = text("qmoutpost.missingoutpost",
-                "Attach a Quartermaster Terminal at the outpost to use this tab."),
-            missing_sub = text("qmoutpost.missingsub", "Attach a Quartermaster Terminal on the submarine to use this tab."),
+                "Attach a Quartermaster Terminal at the outpost to use this screen."),
+            missing_sub = text("qmoutpost.missingsub", "Attach a Quartermaster Terminal on the submarine to use this screen."),
             missing_both = text("qmoutpost.missingboth",
-                "Attach a Quartermaster Terminal at the outpost and one on the submarine to use this tab."),
+                "Attach a Quartermaster Terminal at the outpost and one on the submarine to use this screen."),
             unavailable = text("qmoutpost.unavailable",
                 "The Transfer tab is off until the next load after an error. See the console (F3)."),
             side_take = text("qmoutpost.sidetake", "Take to sub"),
@@ -550,8 +559,6 @@ local function suggest_fill()
     if result == nil then return false end
     local counts = materials.state() == "done" and materials.counts() or nil
     local scale_name = materials.scale()
-    -- Quartermaster 0.4.0+ exposes materials.target (desired amounts + keep levels); 0.3.0 has only keep_level.
-    local has_target = type(materials.target) == "function"
     local out = needs.suggest({
         population = result.population, reactors = result.reactors, stations = result.stations, scale = keep_scale(),
         crew = result.crew, types = result.types,
@@ -559,11 +566,8 @@ local function suggest_fill()
         keep = function(pid)
             local n = counts ~= nil and counts[pid] or nil
             local mat = n ~= nil and materials.keep_level(n, scale_name) or nil
-            if has_target then
-                local target, custom = materials.target(pid, scale_name)
-                return target, custom, mat ~= nil
-            end
-            return mat, false, mat ~= nil
+            local target, custom = materials.target(pid, scale_name)
+            return target, custom, mat ~= nil
         end,
     })
     cart, split = { take = {}, send = {}, }, { take = {}, send = {}, }
@@ -706,6 +710,7 @@ end
 
 -- A finished transfer's message, naming the items found changed or gone at their re-check when there are any.
 local function report(job)
+    if QO.manager_tab ~= nil and QO.manager_tab.items_moved ~= nil then QO.manager_tab.items_moved() end
     local texts = get_texts()
     local values = { taken = job.taken, sent = job.sent, noroom = job.no_room, }
     local gone = (job.gone or 0) > 0 and (" " .. fill(texts.gone, { gone = job.gone, })) or ""
@@ -791,15 +796,17 @@ local function build_panel(view)
     panel.IgnoreLayoutGroups = true
     local sv = nil
     local sides = ui.footer(panel.RectTransform, "qm_xfer_sides")
-    local take = ui.footer_button(sides, 0.5, texts.side_take, "qm_xfer_side:take", "Transfer.side", function()
-        sv.side = M.SIDE_TAKE
-    end, win.try)
-    local send = ui.footer_button(sides, 0.5, texts.side_send, "qm_xfer_side:send", "Transfer.side", function()
-        sv.side = M.SIDE_SEND
-    end, win.try)
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.82), panel.RectTransform))
-    list.UserData = "qm_xfer_list"
-    ui.keep_bar_space(list)
+    local function side_button(side, label)
+        local entry = ui.switch_button(sides.RectTransform, 0.5, label, "qm_xfer_side:" .. side)
+        entry.button.OnClicked = function()
+            win.try("Transfer.side", function() sv.side = side end)
+            return true
+        end
+        return entry
+    end
+    local take = side_button(M.SIDE_TAKE, texts.side_take)
+    local send = side_button(M.SIDE_SEND, texts.side_send)
+    local list = ui.list(panel.RectTransform, Vector2(1.0, 0.82), "qm_xfer_list")
     local footer = ui.footer(panel.RectTransform, "qm_xfer_footer")
     local cart_block = ui.footer_text(footer, M.FOOTER.text, "qm_xfer_cart")
     local suggest = ui.footer_button(footer, M.FOOTER.suggest, texts.suggest, "qm_xfer_suggest", "Transfer.Suggest",
@@ -882,6 +889,7 @@ local function build_entry(view, sv, side, line, width, texts, locate_on)
         local button = GUI.Button(GUI.RectTransform(Vector2(cols.locate, 0.9), layout.RectTransform),
             shared.make_raw_lstring(""), GUI.Alignment.Center, "StatusMonitorButton.ItemFinder")
         button.UserData = "qm_locate"
+        ui.style_action_icon(button)
         button.OnClicked = function()
             win.try("Transfer.locate", function()
                 local first = view.finder_state == "ok" and view.finder ~= nil and view.finder.dev or nil
@@ -903,17 +911,17 @@ end
 local function update_entry(entry, line, side, texts)
     local qty = cart[side][entry.key] or 0
     ui.set_fit(entry, "name_text", entry.name_block, entry.name_fit, line_name(line))
-    ui.set_text(entry, "here_text", entry.here, tostring(line.count))
+    ui.set_number(entry, "here_text", entry.here, tostring(line.count))
     local other = result.other[side][entry.key] or 0
-    ui.set_text(entry, "other_text", entry.other, fill(side == M.SIDE_TAKE and texts.other_take or texts.other_send,
+    ui.set_scaled(entry, "other_text", entry.other, fill(side == M.SIDE_TAKE and texts.other_take or texts.other_send,
         { count = other, }))
-    ui.set_text(entry, "qty_text", entry.picker.qty, tostring(qty))
+    ui.set_number(entry, "qty_text", entry.picker.qty, tostring(qty))
     ui.set_enabled(entry, "less_on", entry.picker.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.picker.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.picker.more, qty < line.count)
     ui.set_enabled(entry, "all_on", entry.picker.all, qty < line.count)
     local reason, tip = line_reason(side, entry.key, texts)
-    ui.set_text(entry, "reason_text", entry.reason, reason)
+    ui.set_scaled(entry, "reason_text", entry.reason, reason)
     if entry.reason_tip ~= tip then
         entry.reason_tip = tip
         entry.reason.ToolTip = shared.make_rich_string(tip, false)
@@ -1018,15 +1026,17 @@ local function render(view, sv)
     sv.shown_frame = frame_no
     local side = sv.side
     if locate_on then sync_locate(side) end
-    for s, button in pairs(sv.side_buttons) do
-        if button.Selected ~= (s == side) then button.Selected = s == side end
+    for s, entry in pairs(sv.side_buttons) do
+        if entry.button.Selected ~= (s == side) then entry.button.Selected = s == side end
+        ui.style_switch(entry, s == side and "on" or "ok")
     end
     -- Footer.
     local multiplayer = Game ~= nil and Game.IsMultiplayer == true
     if sv.footer_cart ~= cart_version then
         sv.footer_cart = cart_version
         sv.take_n, sv.send_n = cart_total(M.SIDE_TAKE), cart_total(M.SIDE_SEND)
-        ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.cart, { take = sv.take_n, send = sv.send_n, }))
+        ui.set_number(sv, "cart_text", sv.cart_block, fill(texts.cart, { take = sv.take_n, send = sv.send_n, }), 20,
+            true)
     end
     local take, send = sv.take_n, sv.send_n
     ui.set_enabled(sv, "clear_on", sv.clear, take + send > 0)
@@ -1162,26 +1172,37 @@ function M.label()
     return get_texts().tab
 end
 
+function M.menu_label()
+    return get_texts().menu_label
+end
+
+function M.strip_label()
+    return get_texts().strip_label
+end
+
 function M.unavailable()
     return get_texts().unavailable
 end
 
--- Hidden with OutpostTransfer off or away from the own outpost; greyed, naming where a terminal is missing, until one
--- is attached at the outpost and one on the submarine.
+M.is_on = transfer_on
+
+-- Hidden only with OutpostTransfer off; greyed away from the own outpost or until a terminal is attached at the
+-- outpost and on the submarine; else ok.
 function M.state(now)
     frame_no = frame_no + 1
     frame_ok = false
     if not transfer_on() then return "hidden", "" end
     local w = site.frame(now, "tab")
-    if not w.here then return "hidden", "" end
     local texts = get_texts()
+    if not w.here then return "greyed", texts.own_outpost, texts.note_own_outpost end
     local f = w.found
     if f.outpost and f.sub then
         frame_ok = true
-        return "ok", texts.tab_tip
+        return "ok", texts.tab_tip, texts.note_ok
     end
-    if not f.outpost and not f.sub then return "greyed", texts.missing_both end
-    return "greyed", f.outpost and texts.missing_sub or texts.missing_outpost
+    if not f.outpost and not f.sub then return "greyed", texts.missing_both, texts.note_missing_both end
+    if f.outpost then return "greyed", texts.missing_sub, texts.note_missing_sub end
+    return "greyed", texts.missing_outpost, texts.note_missing_outpost
 end
 
 -- Shown: reads (when due: the tab shown, a window opened or a transfer ended, the first read, or READ_INTERVAL after the

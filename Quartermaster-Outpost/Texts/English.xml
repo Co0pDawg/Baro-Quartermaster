@@ -6,13 +6,21 @@
      _x0026_). -->
 <infotexts language="English" nowhitespace="false" translatedname="English">
   <entityname.quartermasterterminal>Quartermaster Terminal</entityname.quartermasterterminal>
-  <entitydescription.quartermasterterminal>A wall-mounted Quartermaster window: select it to see every item aboard, or at your own outpost the outpost's too. At your own outpost its Transfer tab moves items between the outpost's storage and the submarine's; that takes one terminal attached at the outpost and one aboard the submarine.</entitydescription.quartermasterterminal>
+  <entitydescription.quartermasterterminal>A wall-mounted Quartermaster window: select it to see every item aboard, or at your own outpost the outpost's too. On the Outpost menu its Transfer screen moves items between your own outpost's storage and the submarine's; that takes one terminal attached at the outpost and one aboard the submarine.</entitydescription.quartermasterterminal>
   <qmoutpost.place>Outpost</qmoutpost.place>
   <qmoutpost.tab>Transfer</qmoutpost.tab>
+  <qmoutpost.menulabel>TRANSFER ITEMS</qmoutpost.menulabel>
+  <qmoutpost.striplabel>TRANSFER</qmoutpost.striplabel>
   <qmoutpost.tabtip>Move items between the outpost and the submarine.</qmoutpost.tabtip>
-  <qmoutpost.missingoutpost>Attach a Quartermaster Terminal at the outpost to use this tab.</qmoutpost.missingoutpost>
-  <qmoutpost.missingsub>Attach a Quartermaster Terminal on the submarine to use this tab.</qmoutpost.missingsub>
-  <qmoutpost.missingboth>Attach a Quartermaster Terminal at the outpost and one on the submarine to use this tab.</qmoutpost.missingboth>
+  <qmoutpost.ownoutpost>Transfer works only at your own outpost.</qmoutpost.ownoutpost>
+  <qmoutpost.noteok>outpost &lt;-&gt; sub</qmoutpost.noteok>
+  <qmoutpost.noteownoutpost>your own outpost only</qmoutpost.noteownoutpost>
+  <qmoutpost.notemissingoutpost>needs outpost terminal</qmoutpost.notemissingoutpost>
+  <qmoutpost.notemissingsub>needs sub terminal</qmoutpost.notemissingsub>
+  <qmoutpost.notemissingboth>needs outpost and sub terminals</qmoutpost.notemissingboth>
+  <qmoutpost.missingoutpost>Attach a Quartermaster Terminal at the outpost to use this screen.</qmoutpost.missingoutpost>
+  <qmoutpost.missingsub>Attach a Quartermaster Terminal on the submarine to use this screen.</qmoutpost.missingsub>
+  <qmoutpost.missingboth>Attach a Quartermaster Terminal at the outpost and one on the submarine to use this screen.</qmoutpost.missingboth>
   <qmoutpost.unavailable>The Transfer tab is off until the next load after an error. See the console (F3).</qmoutpost.unavailable>
   <qmoutpost.sidetake>Take to sub</qmoutpost.sidetake>
   <qmoutpost.sidesend>Send to outpost</qmoutpost.sidesend>
@@ -56,7 +64,14 @@
   <qmoutpost.reasonguns>guns</qmoutpost.reasonguns>
   <qmoutpost.reasonworkstations>workstations</qmoutpost.reasonworkstations>
   <qmtrade.tab>Trade</qmtrade.tab>
+  <qmtrade.menulabel>ARRANGE TRADES</qmtrade.menulabel>
+  <qmtrade.striplabel>TRADES</qmtrade.striplabel>
   <qmtrade.tabtip>Arrange the outpost manager's trades with the neighbouring outposts.</qmtrade.tabtip>
+  <qmtrade.ownoutpost>Arranging trades works only at your own outpost.</qmtrade.ownoutpost>
+  <qmtrade.noteownoutpost>your own outpost only</qmtrade.noteownoutpost>
+  <qmtrade.notemissingoutpost>needs outpost terminal</qmtrade.notemissingoutpost>
+  <qmtrade.notenotrades>not available</qmtrade.notenotrades>
+  <qmtrade.notewealth>Wealth [wealth]</qmtrade.notewealth>
   <qmtrade.notrades>The game's trades could not be read. See the console (F3).</qmtrade.notrades>
   <qmtrade.unavailable>The Trade tab is off until the next load after an error. See the console (F3).</qmtrade.unavailable>
   <qmtrade.wealth>Outpost Wealth: [wealth]. The cart costs [cost].</qmtrade.wealth>
@@ -65,25 +80,25 @@
   <qmtrade.have>Have: [count]</qmtrade.have>
   <qmtrade.all>All</qmtrade.all>
   <qmtrade.none>None</qmtrade.none>
-  <qmtrade.cart>Buy [buy] shipments for [wealth] Wealth, sell [sell]</qmtrade.cart>
+  <qmtrade.cart>Buy [buy] for [wealth] Wealth, sell [sell]</qmtrade.cart>
   <qmtrade.clear>Clear</qmtrade.clear>
   <qmtrade.arrange>Arrange</qmtrade.arrange>
   <qmtrade.singleplayer>Trades can be arranged here in single player only.</qmtrade.singleplayer>
   <qmtrade.reading>Reading the game's trades...</qmtrade.reading>
   <qmtrade.boxheader>Arrange trades</qmtrade.boxheader>
-  <qmtrade.boxtext>Arrange [buy] buy shipments for [wealth] Wealth and [sell] sell shipments?</qmtrade.boxtext>
+  <qmtrade.boxtext>Shipments to buy: [buy] for [wealth] Wealth. Shipments to sell: [sell]. Arrange them?</qmtrade.boxtext>
   <qmtrade.yes>Yes</qmtrade.yes>
   <qmtrade.no>No</qmtrade.no>
   <qmtrade.changed>The cart changed, so nothing was arranged.</qmtrade.changed>
   <qmtrade.reloaded>The mod was reloaded, so nothing was arranged.</qmtrade.reloaded>
-  <qmtrade.done>Arranged [made] of [asked] shipments.</qmtrade.done>
-  <qmtrade.stoppedround>Trading stopped: the round ended. Arranged [made] of [asked] shipments.</qmtrade.stoppedround>
-  <qmtrade.stoppedundocked>Trading stopped: the submarine left the outpost. Arranged [made] of [asked] shipments.</qmtrade.stoppedundocked>
-  <qmtrade.stoppedreloaded>Trading stopped: the mod was reloaded. Arranged [made] of [asked] shipments.</qmtrade.stoppedreloaded>
-  <qmtrade.stoppedmultiplayer>Trading stopped: single player only. Arranged [made] of [asked] shipments.</qmtrade.stoppedmultiplayer>
-  <qmtrade.stoppedoff>Trading stopped: the Trade tab was turned off. Arranged [made] of [asked] shipments.</qmtrade.stoppedoff>
-  <qmtrade.stoppedfailed>Trading stopped: an error, see the console (F3). Arranged [made] of [asked] shipments.</qmtrade.stoppedfailed>
-  <qmtrade.stoppedunknown>Trading stopped: an error (F3). Arranged [made] of [asked] shipments, maybe one more: check the map before trying again.</qmtrade.stoppedunknown>
+  <qmtrade.done>Shipments arranged: [made] of [asked].</qmtrade.done>
+  <qmtrade.stoppedround>Trading stopped: the round ended. Shipments arranged: [made] of [asked].</qmtrade.stoppedround>
+  <qmtrade.stoppedundocked>Trading stopped: the submarine left the outpost. Shipments arranged: [made] of [asked].</qmtrade.stoppedundocked>
+  <qmtrade.stoppedreloaded>Trading stopped: the mod was reloaded. Shipments arranged: [made] of [asked].</qmtrade.stoppedreloaded>
+  <qmtrade.stoppedmultiplayer>Trading stopped: single player only. Shipments arranged: [made] of [asked].</qmtrade.stoppedmultiplayer>
+  <qmtrade.stoppedoff>Trading stopped: the Trade tab was turned off. Shipments arranged: [made] of [asked].</qmtrade.stoppedoff>
+  <qmtrade.stoppedfailed>Trading stopped: an error, see the console (F3). Shipments arranged: [made] of [asked].</qmtrade.stoppedfailed>
+  <qmtrade.stoppedunknown>Trading stopped: an error (F3). Shipments arranged: [made] of [asked], maybe one more: check the map before retrying.</qmtrade.stoppedunknown>
   <qmtrade.linename>[dir] [good]</qmtrade.linename>
   <qmtrade.cut>[good]: [why].</qmtrade.cut>
   <qmtrade.noseller>no outpost nearby could sell more</qmtrade.noseller>
@@ -91,23 +106,28 @@
   <qmtrade.nowealth>not enough Wealth</qmtrade.nowealth>
   <qmtrade.nostock>not enough in stock</qmtrade.nostock>
   <qmmanager.tab>Manager</qmmanager.tab>
+  <qmmanager.menulabel>MANAGE OUTPOST</qmmanager.menulabel>
+  <qmmanager.striplabel>MANAGE</qmmanager.striplabel>
   <qmmanager.tabtip>Run the outpost manager's services from a terminal.</qmmanager.tabtip>
+  <qmmanager.ownoutpost>Outpost management works only at your own outpost.</qmmanager.ownoutpost>
+  <qmmanager.noteownoutpost>your own outpost only</qmmanager.noteownoutpost>
+  <qmmanager.notemissingoutpost>needs outpost terminal</qmmanager.notemissingoutpost>
+  <qmmanager.notetaxes>[money] taxes due</qmmanager.notetaxes>
   <qmmanager.unavailable>The Manager tab is off until the next load after an error. See the console (F3).</qmmanager.unavailable>
   <qmmanager.title>OUTPOST MANAGEMENT TERMINAL</qmmanager.title>
   <qmmanager.population>POPULATION</qmmanager.population>
   <qmmanager.taxes>TAXES DUE</qmmanager.taxes>
+  <qmmanager.wealth>WEALTH</qmmanager.wealth>
   <qmmanager.resourcesunknown>RESOURCES ?</qmmanager.resourcesunknown>
   <qmmanager.unknown>?</qmmanager.unknown>
   <qmmanager.collect>COLLECT TAXES</qmmanager.collect>
   <qmmanager.expedition>SEND EXPEDITION</qmmanager.expedition>
-  <qmmanager.trade>ARRANGE TRADES</qmmanager.trade>
-  <qmmanager.manage>MANAGE OUTPOST</qmmanager.manage>
+  <qmmanager.manage>OUTPOST LAYOUT</qmmanager.manage>
   <qmmanager.device>GET DEVICE CATALOG</qmmanager.device>
   <qmmanager.decoration>GET DECORATION CATALOG</qmmanager.decoration>
   <qmmanager.numbered>[[n]] [command]</qmmanager.numbered>
   <qmmanager.taxesready>[money] ready</qmmanager.taxesready>
   <qmmanager.price>[price] [resource]</qmmanager.price>
-  <qmmanager.openstrade>opens the Trade tab</qmmanager.openstrade>
   <qmmanager.opensmanage>opens the game's own screen</qmmanager.opensmanage>
   <qmmanager.singleplayer>single player only</qmmanager.singleplayer>
   <qmmanager.notavailable>not available</qmmanager.notavailable>
@@ -118,10 +138,6 @@
   <qmmanager.needsresearch>needs research</qmmanager.needsresearch>
   <qmmanager.needstech>needs [tech]</qmmanager.needstech>
   <qmmanager.notnow>not available now</qmmanager.notnow>
-  <qmmanager.tradeoff>the Trade tab is off</qmmanager.tradeoff>
-  <qmmanager.tradebroken>the Trade tab is off after an error</qmmanager.tradebroken>
-  <qmmanager.trademissing>the Trade tab did not load</qmmanager.trademissing>
-  <qmmanager.tradegreyed>the Trade tab cannot be used now</qmmanager.tradegreyed>
   <qmmanager.dimmed>[command]: [reason].</qmmanager.dimmed>
   <qmmanager.collected>Taxes collected: [money] added to the crew's account.</qmmanager.collected>
   <qmmanager.collectnone>No taxes are due: nothing collected.</qmmanager.collectnone>
@@ -138,8 +154,6 @@
   <qmmanager.unpaid>The expedition left, but may not have been paid for (F3).</qmmanager.unpaid>
   <qmmanager.checkerror>The expedition's check gave no answer (F3): no expedition sent.</qmmanager.checkerror>
   <qmmanager.expeditionfailed>Sending the expedition failed (F3): no expedition sent.</qmmanager.expeditionfailed>
-  <qmmanager.tradeshown>Trade tab opened.</qmmanager.tradeshown>
-  <qmmanager.tradenotshown>The Trade tab could not be shown.</qmmanager.tradenotshown>
   <qmmanager.managed>Outpost management opened.</qmmanager.managed>
   <qmmanager.managefailed>Opening outpost management failed (F3).</qmmanager.managefailed>
   <qmmanager.deviceitem>a device catalog</qmmanager.deviceitem>
@@ -154,16 +168,16 @@
   <qmmanager.valueunread>A value could not be read (F3): it shows ?.</qmmanager.valueunread>
   <qmmanager.keysoff>The number keys may not work (F3): click the commands instead.</qmmanager.keysoff>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayName>Outpost Manager tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayName>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Description>At your own outpost, the Quartermaster window's Manager tab runs the outpost manager's services from a terminal: collect the taxes, send an expedition, arrange trades, manage the outpost and get the catalogs.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Description>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Tooltip>Shows the Manager tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost. Every service is the game's own; single player only, but for arranging trades.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Description>At your own outpost, the Outpost menu's Manage Outpost screen runs the outpost manager's services from a terminal: collect the taxes, send an expedition, open outpost layout and get the catalogs.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Tooltip>Enables Manage Outpost on the Outpost menu at your own outpost. It needs a Quartermaster Terminal attached at the outpost. Every service is the game's own; single player only.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Tooltip>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayCategory>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayName>Outpost Trade tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayName>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>At your own outpost, the Quartermaster window's Trade tab arranges several of the outpost manager's trades with the neighbouring outposts at once.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>Shows the Trade tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost. Prices and partners are the game's own; single player only.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>Adds an Arrange Trades line to the Outpost menu that arranges several of the outpost manager's trades with the neighbouring outposts at once.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>Enables Arrange Trades on the Outpost menu (the line shows everywhere, dimmed away from your own outpost). It needs a Quartermaster Terminal attached at the outpost. Prices and partners are the game's own; single player only.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayCategory>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayName>Outpost Transfer tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayName>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>At your own outpost, the Quartermaster window's Transfer tab moves items between the outpost and the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>Shows the Transfer tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost and one aboard the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>Adds a Transfer Items line to the Outpost menu that moves items between your own outpost and the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>Enables Transfer Items on the Outpost menu (the line shows everywhere, dimmed away from your own outpost). It needs a Quartermaster Terminal attached at the outpost and one aboard the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayCategory>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.DisplayName>Outpost keeps</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.DisplayName>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.Description>How much the Transfer tab's Suggest leaves at, or sends to, your own outpost.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.Description>

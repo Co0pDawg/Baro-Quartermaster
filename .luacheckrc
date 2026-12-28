@@ -52,17 +52,21 @@ files["Quartermaster/Lua/store.lua"] = {
     read_globals = luacs_globals,
 }
 
--- shared.lua, manifest.lua, tablet.lua and organize.lua read the mod's table and the engine globals; only store.lua and
--- init.lua write the Quartermaster table.
+-- shared.lua, manifest.lua and organize.lua read the mod's table and the engine globals; tablet.lua also writes
+-- Quartermaster.terminal when installing the shared terminal module with the window.
 local reader_globals = { "Quartermaster" }
 for _, name in ipairs(luacs_globals) do
     reader_globals[#reader_globals + 1] = name
 end
-for _, path in ipairs({ "shared", "manifest", "tablet", "organize" }) do
+for _, path in ipairs({ "shared", "manifest", "organize" }) do
     files["Quartermaster/Lua/" .. path .. ".lua"] = {
         read_globals = reader_globals,
     }
 end
+files["Quartermaster/Lua/tablet.lua"] = {
+    globals = { "Quartermaster" },
+    read_globals = luacs_globals,
+}
 
 files["Quartermaster/Lua/Autorun/init.lua"] = {
     globals = { "Quartermaster" },
@@ -166,4 +170,10 @@ end
 files["tests/heal_tab.lua"] = {
     globals = { "Quartermaster", "Game", "Character", },
     read_globals = heal_test_reads,
+}
+
+-- The terminal navigation tests exercise both the base mod and the Outpost add-on.
+files["tests/terminal_nav.lua"] = {
+    globals = addon_test_writes,
+    read_globals = addon_test_reads,
 }

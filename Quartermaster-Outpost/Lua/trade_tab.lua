@@ -5,7 +5,7 @@
 -- Wealth)", the game's icons, colours and translation), "Have: N" of its good, and a picker (-, +, all, none). Footer:
 -- the cart, Clear and Arrange (a yes/no box; Yes runs the game's own trade step once per shipment, one a frame, trade.lua).
 -- Prices, the partners and their range are the game's own: nothing of them is written here. Single player only: in
--- multiplayer the lines show and Arrange is greyed. Search and the category buttons do not filter this tab.
+-- multiplayer the lines show and Arrange is greyed. The search box and category column are hidden on this tab (plain = true).
 --
 -- The game's trades are read from an event instance of the tab's own, built the first time the tab is shown in a
 -- round (and after a reload); a build that fails greys the tab until round end, said once. The stock (the Wealth and
@@ -23,6 +23,8 @@ local M = {}
 
 M.id = "trade"
 M.name = "Trade"
+M.menu_order = 5
+M.plain = true
 M.SETTING = "OutpostTrade"
 -- Seconds between two reads of the stock while the tab is shown.
 M.STOCK_INTERVAL = 2
@@ -51,6 +53,7 @@ local trades, trades_failed = nil, nil
 -- ({ wealth, have = { [key] = n }, names = { [key] = name } }, nil: unknown) and its version, when it was read (nil:
 -- read at the next frame) and whether the next read syncs first (cleared once a synced read succeeded).
 local stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
+local stock_fresh = false
 local stock_said = false
 -- The goods' names read this showing, by resource id (false: none), nil until the next read reads them.
 local names_cache = nil
@@ -59,6 +62,7 @@ local cart, cart_version = {}, 0
 local box = nil -- the open yes/no box ({ box, close })
 local job = nil -- the job running ({ job (trade.new_job) }); round end stops it (M.round_end)
 local last_said = nil -- the last message said ({ text, at, n })
+local note_w_val, note_w_stock, note_w_texts, note_w_str = nil, nil, nil, nil
 
 -- Helpers -----------------------------------------------------------------------------------------------------------
 
@@ -103,9 +107,16 @@ local function get_texts()
     if texts_cache == nil then
         texts_cache = {
             tab = text("qmtrade.tab", "Trade"),
+            menu_label = text("qmtrade.menulabel", "ARRANGE TRADES"),
+            strip_label = text("qmtrade.striplabel", "TRADES"),
             tab_tip = text("qmtrade.tabtip", "Arrange the outpost manager's trades with the neighbouring outposts."),
+            own_outpost = text("qmtrade.ownoutpost", "Arranging trades works only at your own outpost."),
+            note_own_outpost = text("qmtrade.noteownoutpost", "your own outpost only"),
+            note_missing_outpost = text("qmtrade.notemissingoutpost", "needs outpost terminal"),
+            note_no_trades = text("qmtrade.notenotrades", "not available"),
+            note_wealth = text("qmtrade.notewealth", "Wealth [wealth]"),
             missing_outpost = text("qmoutpost.missingoutpost",
-                "Attach a Quartermaster Terminal at the outpost to use this tab."),
+                "Attach a Quartermaster Terminal at the outpost to use this screen."),
             no_trades = text("qmtrade.notrades", "The game's trades could not be read. See the console (F3)."),
             unavailable = text("qmtrade.unavailable",
                 "The Trade tab is off until the next load after an error. See the console (F3)."),
@@ -115,33 +126,33 @@ local function get_texts()
             have = text("qmtrade.have", "Have: [count]"),
             all = text("qmtrade.all", "All"),
             none = text("qmtrade.none", "None"),
-            cart = text("qmtrade.cart", "Buy [buy] shipments for [wealth] Wealth, sell [sell]"),
+            cart = text("qmtrade.cart", "Buy [buy] for [wealth] Wealth, sell [sell]"),
             clear = text("qmtrade.clear", "Clear"),
             arrange = text("qmtrade.arrange", "Arrange"),
             single_player = text("qmtrade.singleplayer", "Trades can be arranged here in single player only."),
             reading = text("qmtrade.reading", "Reading the game's trades..."),
             box_header = text("qmtrade.boxheader", "Arrange trades"),
             box_text = text("qmtrade.boxtext",
-                "Arrange [buy] buy shipments for [wealth] Wealth and [sell] sell shipments?"),
+                "Shipments to buy: [buy] for [wealth] Wealth. Shipments to sell: [sell]. Arrange them?"),
             yes = text("qmtrade.yes", "Yes"),
             no = text("qmtrade.no", "No"),
             changed = text("qmtrade.changed", "The cart changed, so nothing was arranged."),
             reloaded = text("qmtrade.reloaded", "The mod was reloaded, so nothing was arranged."),
-            done = text("qmtrade.done", "Arranged [made] of [asked] shipments."),
+            done = text("qmtrade.done", "Shipments arranged: [made] of [asked]."),
             stopped_round = text("qmtrade.stoppedround",
-                "Trading stopped: the round ended. Arranged [made] of [asked] shipments."),
+                "Trading stopped: the round ended. Shipments arranged: [made] of [asked]."),
             stopped_undocked = text("qmtrade.stoppedundocked",
-                "Trading stopped: the submarine left the outpost. Arranged [made] of [asked] shipments."),
+                "Trading stopped: the submarine left the outpost. Shipments arranged: [made] of [asked]."),
             stopped_reloaded = text("qmtrade.stoppedreloaded",
-                "Trading stopped: the mod was reloaded. Arranged [made] of [asked] shipments."),
+                "Trading stopped: the mod was reloaded. Shipments arranged: [made] of [asked]."),
             stopped_multiplayer = text("qmtrade.stoppedmultiplayer",
-                "Trading stopped: single player only. Arranged [made] of [asked] shipments."),
+                "Trading stopped: single player only. Shipments arranged: [made] of [asked]."),
             stopped_off = text("qmtrade.stoppedoff",
-                "Trading stopped: the Trade tab was turned off. Arranged [made] of [asked] shipments."),
+                "Trading stopped: the Trade tab was turned off. Shipments arranged: [made] of [asked]."),
             stopped_failed = text("qmtrade.stoppedfailed",
-                "Trading stopped: an error, see the console (F3). Arranged [made] of [asked] shipments."),
+                "Trading stopped: an error, see the console (F3). Shipments arranged: [made] of [asked]."),
             stopped_unknown = text("qmtrade.stoppedunknown",
-                "Trading stopped: an error (F3). Arranged [made] of [asked] shipments, maybe one more: check the map before trying again."),
+                "Trading stopped: an error (F3). Shipments arranged: [made] of [asked], maybe one more: check the map before retrying."),
             line_name = text("qmtrade.linename", "[dir] [good]"),
             cut = text("qmtrade.cut", "[good]: [why]."),
             why = {
@@ -265,10 +276,10 @@ local function read_stock(sync)
                 read.have[t.key], read.names[t.key] = a.n, a.name
             end
         end
-        stock, names_cache = read, names
+        stock, names_cache, stock_fresh = read, names, true
     end)
     if not ok then
-        stock = nil
+        stock, stock_fresh = nil, false
         if not stock_said then
             stock_said = true
             QO.log("the outpost's stock could not be read (" .. tostring(err) .. "); the amounts show ?.")
@@ -344,6 +355,7 @@ local function finish(why)
     end
     say(message, (why ~= nil or cut) and M.WARN_COLOR or M.MESSAGE_COLOR)
     clear_cart()
+    stock_fresh = false
     sync_due, stock_at = true, nil
 end
 
@@ -427,8 +439,7 @@ end
 
 local function build_panel(view)
     local texts = get_texts()
-    local panel = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0 - win.CATEGORY_COLUMN_WIDTH, 1.0), view.body.RectTransform),
-        false)
+    local panel = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 1.0), view.body.RectTransform), false)
     panel.UserData = "qm_trade_panel"
     panel.RelativeSpacing = 0.01
     panel.Stretch = true
@@ -436,9 +447,7 @@ local function build_panel(view)
     panel.IgnoreLayoutGroups = true
     local top = ui.footer(panel.RectTransform, "qm_trade_top")
     local wealth_block = ui.footer_text(top, 1.0, "qm_trade_wealth")
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.82), panel.RectTransform))
-    list.UserData = "qm_trade_list"
-    ui.keep_bar_space(list)
+    local list = ui.list(panel.RectTransform, Vector2(1.0, 0.82), "qm_trade_list")
     local footer = ui.footer(panel.RectTransform, "qm_trade_footer")
     local cart_block = ui.footer_text(footer, M.FOOTER.text, "qm_trade_cart")
     local clear = ui.footer_button(footer, M.FOOTER.clear, texts.clear, "qm_trade_clear", "Trade.Clear", clear_cart,
@@ -455,7 +464,7 @@ end
 -- A heading row ("Buy", "Sell").
 local function build_heading(sv, label, dir, width)
     local layout = ui.row(sv.list, width, ui.row_height(), "qm_trade_heading:" .. dir)
-    local block = ui.block(layout, 1.0, "qm_trade_heading_text", nil, GUI.Style.Font)
+    local block = ui.block(layout, 1.0, "qm_trade_heading_text", nil, true)
     block.Text = shared.make_rich_string(label, false)
     layout.Recalculate()
     return layout
@@ -469,7 +478,8 @@ local function build_line(sv, t, width, texts)
     entry.name = ui.block(layout, M.COLUMNS.name, "qm_trade_name")
     local plain = plain_text(t)
     local ok = plain ~= "" and pcall(function() entry.name.Text = RichString.Rich(TextManager.Get(t.text)) end)
-    if not ok then entry.name.Text = shared.make_rich_string(plain ~= "" and plain or fallback_name(t), false) end
+    if plain == "" then plain = fallback_name(t) end
+    if not ok then entry.name.Text = shared.make_rich_string(plain, false) end
     entry.have = ui.block(layout, M.COLUMNS.have, "qm_trade_have", GUI.Alignment.Center)
     local function on_qty(fn)
         return function() set_qty(t, fn(cart[t.key] or 0)) end
@@ -481,6 +491,7 @@ local function build_line(sv, t, width, texts)
         none = on_qty(function() return 0 end),
     }, win.try)
     layout.Recalculate()
+    ui.fit_scale(entry, "name", entry.name, plain, 10)
     return entry
 end
 
@@ -526,9 +537,10 @@ local function render(view, sv)
     local multiplayer = Game ~= nil and Game.IsMultiplayer == true
     local cost, buy, sell = 0, 0, 0
     if trades ~= nil then cost, buy, sell = rules.totals(trades.list, cart) end
-    ui.set_text(sv, "wealth_text", sv.wealth_block, fill(texts.wealth, { wealth = shown_number(wealth_now()),
-        cost = shown_cost(cost), }))
-    ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.cart, { buy = buy, wealth = shown_cost(cost), sell = sell, }))
+    ui.set_number(sv, "wealth_text", sv.wealth_block, fill(texts.wealth, { wealth = shown_number(wealth_now()),
+        cost = shown_cost(cost), }), 20, true)
+    ui.set_number(sv, "cart_text", sv.cart_block, fill(texts.cart, { buy = buy, wealth = shown_cost(cost), sell = sell, }),
+        20, true)
     ui.set_enabled(sv, "clear_on", sv.clear, not running and buy + sell > 0)
     ui.set_enabled(sv, "arrange_on", sv.arrange, not multiplayer and not running and buy + sell > 0)
     local tip = multiplayer and texts.single_player or ""
@@ -544,9 +556,9 @@ local function render(view, sv)
             local t = entry.trade
             local qty = cart[t.key] or 0
             local top = most(t)
-            ui.set_text(entry, "have_text", entry.have, fill(texts.have, { count = shown_number(have ~= nil and have[t.key]
+            ui.set_number(entry, "have_text", entry.have, fill(texts.have, { count = shown_number(have ~= nil and have[t.key]
                 or nil), }))
-            ui.set_text(entry, "qty_text", entry.picker.qty, tostring(qty))
+            ui.set_number(entry, "qty_text", entry.picker.qty, tostring(qty))
             ui.set_enabled(entry, "less_on", entry.picker.less, not running and qty > 0)
             ui.set_enabled(entry, "none_on", entry.picker.none, not running and qty > 0)
             ui.set_enabled(entry, "more_on", entry.picker.more, not running and qty < top)
@@ -562,22 +574,51 @@ function M.label()
     return get_texts().tab
 end
 
+function M.menu_label()
+    return get_texts().menu_label
+end
+
+function M.strip_label()
+    return get_texts().strip_label
+end
+
 function M.unavailable()
     return get_texts().unavailable
 end
 
--- Hidden with OutpostTrade off or away from the own outpost; greyed without a terminal attached at the outpost, or
--- once the game's trades could not be read; else ok.
+M.is_on = trade_on
+
+-- Hidden only with OutpostTrade off; greyed away from the own outpost, without a terminal attached at the outpost, or
+-- once the game's trades could not be read; else ok (with Wealth from Manager's status or own stock as note).
 function M.state(now)
     frame_ok = false
     if not trade_on() then return "hidden", "" end
     local w = site.frame(now, "trade")
-    if not w.here then return "hidden", "" end
     local texts = get_texts()
-    if not w.found.outpost then return "greyed", texts.missing_outpost end
-    if trades_failed ~= nil then return "greyed", texts.no_trades end
+    if not w.here then return "greyed", texts.own_outpost, texts.note_own_outpost end
+    if not w.found.outpost then return "greyed", texts.missing_outpost, texts.note_missing_outpost end
+    if trades_failed ~= nil then return "greyed", texts.no_trades, texts.note_no_trades end
     frame_ok = true
-    return "ok", texts.tab_tip
+    local w_str, mgr_active = nil, false
+    if QO.manager_tab ~= nil and type(QO.manager_tab.menu_wealth) == "function" then
+        w_str, mgr_active = QO.manager_tab.menu_wealth()
+    end
+    local note = ""
+    if w_str ~= nil then
+        if note_w_val ~= w_str or note_w_texts ~= texts then
+            note_w_val, note_w_stock, note_w_texts = w_str, nil, texts
+            note_w_str = fill(texts.note_wealth, { wealth = w_str, })
+        end
+        note = note_w_str
+    elseif not mgr_active and stock_fresh and stock ~= nil and stock.wealth ~= nil then
+        local sw = stock.wealth
+        if note_w_val ~= nil or note_w_stock ~= sw or note_w_texts ~= texts then
+            note_w_val, note_w_stock, note_w_texts = nil, sw, texts
+            note_w_str = fill(texts.note_wealth, { wealth = shown_number(sw), })
+        end
+        note = note_w_str
+    end
+    return "ok", texts.tab_tip, note
 end
 
 -- Shown: the trades built (once a round), then the stock read when due (at once, synced first, when the tab was just
@@ -587,6 +628,7 @@ end
 function M.read(now, shown)
     if not shown then
         close_box_now()
+        stock_fresh = false
         sync_due, stock_at, names_cache = true, nil, nil
         return
     end
@@ -620,6 +662,7 @@ end
 
 function M.on_open()
     texts_cache = nil
+    stock_fresh = false
     sync_due, stock_at, names_cache = true, nil, nil
 end
 
@@ -634,6 +677,8 @@ function M.round_end()
     close_box_now()
     trades, trades_failed = nil, nil
     stock, stock_at, sync_due, names_cache = nil, nil, true, nil
+    stock_fresh = false
+    note_w_val, note_w_stock, note_w_texts, note_w_str = nil, nil, nil, nil
     stock_version = stock_version + 1
     cart, cart_version = {}, cart_version + 1
 end
@@ -666,9 +711,11 @@ function M.install(quartermaster, addon)
     frame_ok = false
     trades, trades_failed = nil, nil
     stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
+    stock_fresh = false
     stock_said, said_left_out, names_cache = false, {}, nil
     cart, cart_version = {}, 0
     box, job, last_said = nil, nil, nil
+    note_w_val, note_w_stock, note_w_texts, note_w_str = nil, nil, nil, nil
     -- cl_reloadlua: the old Lua state's think hook is gone with it, so the job in progress is stopped, said, from the
     -- "stop" hook while that state still runs (GUI.AddMessage keeps the message in the game's own list).
     local hooked, why = pcall(function()

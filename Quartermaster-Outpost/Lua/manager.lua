@@ -12,7 +12,7 @@
 
 local M = {}
 
--- The options, by the tag of their text, and the order the tab shows them in (the Trade tab's line comes third).
+-- The options, by the tag of their text, and the order the tab shows them in.
 M.TAGS = {
     collect = "outpostmanagermenu.collectmoney",
     expedition = "outpostmanagermenu.expedition",
