@@ -71,6 +71,7 @@ local tech_name = nil
 local log, log_version = {}, 0
 -- The open question ({ view, shown: drawn at least once, so a key can answer it }), nil when none.
 local question = nil
+local pressed_question = nil -- the question the last press of Yes was made on, nil once its click has come
 local issued_at = {} -- catalog command -> when it last issued one, or raised doing so (give)
 local note_taxes_val, note_taxes_texts, note_taxes_str = nil, nil, nil
 local menu_status_cache, menu_status_st, menu_status_texts = nil, false, nil
@@ -552,6 +553,17 @@ local function answer_yes()
     status_at, status_job = nil, nil
 end
 
+local function on_yes_down()
+    pressed_question = question
+end
+
+-- A click ends a press: one made on an earlier question (held while that was answered and another asked) answers nothing.
+local function answer_yes_click()
+    local on = pressed_question
+    pressed_question = nil
+    if on == nil or on == question then answer_yes() end
+end
+
 local function go_back(view)
     if win.has_menu() then win.show_tab(view, "outpost") end
 end
@@ -619,7 +631,8 @@ local function render(view, sv)
             prefix = "qm_manager",
             keys = M.COMMANDS,
             on_pick = function(i) pick(view, i) end,
-            on_yes = answer_yes,
+            on_yes = answer_yes_click,
+            on_yes_down = on_yes_down,
             on_no = answer_no,
             is_live = is_live,
             context = "Manager.click",
@@ -870,7 +883,7 @@ end
 
 -- Round end: the round's commands, status, question and log are forgotten, and the keys let go.
 function M.round_end()
-    question = nil
+    question, pressed_question = nil, nil
     issued_at = {}
     built, build_failed = nil, nil
     status, status_at, sync_due = nil, nil, true
@@ -933,7 +946,7 @@ function M.install(quartermaster, addon)
     menu_status_cache, menu_status_st, menu_status_texts = nil, false, nil
     said_unread, tech_name, warned = {}, nil, {}
     log, log_version = {}, 0
-    question = nil
+    question, pressed_question = nil, nil
     return true
 end
 

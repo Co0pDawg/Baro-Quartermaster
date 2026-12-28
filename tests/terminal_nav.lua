@@ -2065,6 +2065,21 @@ return function(h)
             eq(label .. ": key 1 collects no taxes", W.balance, 1240)
             press_key(env, W, "Y")
             eq(label .. ": Y answers the question", table.concat(W.paid, ","), "100")
+            -- Both asking: the last one drawn has the keys.
+            local term, asking = Quartermaster.terminal, { count = 1, is_asking = function() return true end, }
+            local got = {}
+            local function handler(name)
+                return setmetatable({ is_question_shown = function() return true end,
+                    on_yes = function() got[#got + 1] = name end, }, { __index = asking, })
+            end
+            term.disarm()
+            term.arm(menu_view, "outpost", handler("menu"), env.now)
+            term.arm(manage_view, "manager", handler("manage"), env.now)
+            env.key_hit.Y = true
+            term.step_keys("outpost", true)
+            term.step_keys("manager", true)
+            env.key_hit.Y = nil
+            eq(label .. ": both asking, the last one drawn answers", table.concat(got, ","), "manage")
         end
     end)
     run_test("TN31 items moved by a transfer while a synced read is in progress: that read is dropped and synced again",

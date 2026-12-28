@@ -4441,6 +4441,21 @@ return function(h)
         check("TN33 a read every 2 s", reads >= 2 and reads <= 4, reads .. " reads")
     end)
 
+    run_test("TN37 Yes held from one expedition question into another: its release sends nothing; a new press sends", function()
+        local W = mg_world()
+        local _, sv = mg_open(W)
+        mg_click(W, sv, "expedition")
+        sv.yes.button.OnButtonDown()
+        sv.no.button.OnClicked()
+        mg_frames(W, 1)
+        mg_click(W, sv, "expedition")
+        sv.yes.button.OnClicked()
+        eq("TN37 the old press sends nothing", W.expeditions .. "/" .. W.amounts.wealth, "0/62")
+        sv.yes.button.OnButtonDown()
+        sv.yes.button.OnClicked()
+        eq("TN37 a press on this question sends", W.expeditions .. "/" .. W.amounts.wealth, "1/47")
+    end)
+
     run_test("MG5 the expedition: asks first; Yes checks again, then check, expedition and the one charge; not enough "
         .. "dimmed; no destination, an expedition that raises or gives no answer, a charge that raises or does not lower "
         .. "the Wealth: each said, never retried; shapes that differ are not available", function()

@@ -637,7 +637,7 @@ function M.install(window)
     header_status, header_version, status_at = nil, 0, nil
     reset_caches()
     log, log_version = {}, 0
-    question = nil
+    question, pressed_question, pressed_offer = nil, nil, nil
     warned = {}
     last_lines = nil
     outpost, Level = nil, nil

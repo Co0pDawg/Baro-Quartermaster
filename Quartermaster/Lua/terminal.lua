@@ -498,7 +498,8 @@ local function is_asking(handler)
 end
 
 -- Arms the keys for ARM_SECONDS for tab_id showing in view, when nothing else wants them. With two terminal screens
--- open (two tablets) the last one drawn has them, but one with an open question keeps them.
+-- open (two tablets) the last one drawn has them, but one with an open question keeps them (both asking: the last
+-- one drawn; each shows its own question and price).
 function M.arm(view, tab_id, handler, now)
     if armed_view ~= view and keys_ours(now) and is_asking(armed_handler) and not is_asking(handler) then return end
     if M.are_keys_free(now, handler.on_keys_off) then
