@@ -80,25 +80,25 @@
   <qmtrade.have>Have: [count]</qmtrade.have>
   <qmtrade.all>All</qmtrade.all>
   <qmtrade.none>None</qmtrade.none>
-  <qmtrade.cart>Buy [buy] shipments for [wealth] Wealth, sell [sell]</qmtrade.cart>
+  <qmtrade.cart>Buy [buy] for [wealth] Wealth, sell [sell]</qmtrade.cart>
   <qmtrade.clear>Clear</qmtrade.clear>
   <qmtrade.arrange>Arrange</qmtrade.arrange>
   <qmtrade.singleplayer>Trades can be arranged here in single player only.</qmtrade.singleplayer>
   <qmtrade.reading>Reading the game's trades...</qmtrade.reading>
   <qmtrade.boxheader>Arrange trades</qmtrade.boxheader>
-  <qmtrade.boxtext>Arrange [buy] buy shipments for [wealth] Wealth and [sell] sell shipments?</qmtrade.boxtext>
+  <qmtrade.boxtext>Shipments to buy: [buy] for [wealth] Wealth. Shipments to sell: [sell]. Arrange them?</qmtrade.boxtext>
   <qmtrade.yes>Yes</qmtrade.yes>
   <qmtrade.no>No</qmtrade.no>
   <qmtrade.changed>The cart changed, so nothing was arranged.</qmtrade.changed>
   <qmtrade.reloaded>The mod was reloaded, so nothing was arranged.</qmtrade.reloaded>
-  <qmtrade.done>Arranged [made] of [asked] shipments.</qmtrade.done>
-  <qmtrade.stoppedround>Trading stopped: the round ended. Arranged [made] of [asked] shipments.</qmtrade.stoppedround>
-  <qmtrade.stoppedundocked>Trading stopped: the submarine left the outpost. Arranged [made] of [asked] shipments.</qmtrade.stoppedundocked>
-  <qmtrade.stoppedreloaded>Trading stopped: the mod was reloaded. Arranged [made] of [asked] shipments.</qmtrade.stoppedreloaded>
-  <qmtrade.stoppedmultiplayer>Trading stopped: single player only. Arranged [made] of [asked] shipments.</qmtrade.stoppedmultiplayer>
-  <qmtrade.stoppedoff>Trading stopped: the Trade tab was turned off. Arranged [made] of [asked] shipments.</qmtrade.stoppedoff>
-  <qmtrade.stoppedfailed>Trading stopped: an error, see the console (F3). Arranged [made] of [asked] shipments.</qmtrade.stoppedfailed>
-  <qmtrade.stoppedunknown>Trading stopped: an error (F3). Arranged [made] of [asked] shipments, maybe one more: check the map before trying again.</qmtrade.stoppedunknown>
+  <qmtrade.done>Shipments arranged: [made] of [asked].</qmtrade.done>
+  <qmtrade.stoppedround>Trading stopped: the round ended. Shipments arranged: [made] of [asked].</qmtrade.stoppedround>
+  <qmtrade.stoppedundocked>Trading stopped: the submarine left the outpost. Shipments arranged: [made] of [asked].</qmtrade.stoppedundocked>
+  <qmtrade.stoppedreloaded>Trading stopped: the mod was reloaded. Shipments arranged: [made] of [asked].</qmtrade.stoppedreloaded>
+  <qmtrade.stoppedmultiplayer>Trading stopped: single player only. Shipments arranged: [made] of [asked].</qmtrade.stoppedmultiplayer>
+  <qmtrade.stoppedoff>Trading stopped: the Trade tab was turned off. Shipments arranged: [made] of [asked].</qmtrade.stoppedoff>
+  <qmtrade.stoppedfailed>Trading stopped: an error, see the console (F3). Shipments arranged: [made] of [asked].</qmtrade.stoppedfailed>
+  <qmtrade.stoppedunknown>Trading stopped: an error (F3). Shipments arranged: [made] of [asked], maybe one more: check the map before retrying.</qmtrade.stoppedunknown>
   <qmtrade.linename>[dir] [good]</qmtrade.linename>
   <qmtrade.cut>[good]: [why].</qmtrade.cut>
   <qmtrade.noseller>no outpost nearby could sell more</qmtrade.noseller>

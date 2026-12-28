@@ -1586,7 +1586,7 @@ return function(h)
             qm_sell_cart = "Cart: 120 items, 88,888 mk", }, function(screen) shown("sell", screen) end)
         h.look_fits("TN17 Trades", { qm_trade_have = "Have: 120", qm_trade_qty = "10",
             qm_trade_wealth = "Outpost Wealth: 12,345. The cart costs 1,200.",
-            qm_trade_cart = "Buy 12 shipments for 1,200 Wealth, sell 12", }, function(screen) shown("trade", screen) end)
+            qm_trade_cart = "Buy 12 for 1,200 Wealth, sell 12", }, function(screen) shown("trade", screen) end)
     end)
 
     run_test("TN11 (F3) idle menu and Manage stay under 1 KB/frame over 1000 frames; cached tab order invalidates on "
@@ -2692,5 +2692,61 @@ return function(h)
         env.statics["Barotrauma.CampaignMode"].AllowedToManageCampaign = function() return false end
         settle_view(env, view, "outpost")
         eq("TN27 Sell permission note", view.outpost.cmd.sell.right.text, "no permission")
+    end)
+
+    run_test("TN38 Sell: a long name never touches its count at the seven screens, the quick buttons off and on; a count that "
+        .. "grows cuts the name again, whole in its tooltip", function()
+        local W, env = full_addon_world()
+        h.with_padding(function()
+            for _ = 1, 15 do W.sellable(W.P.knife, 0) end
+            local whole = "Alien Ornament of the Long Name That Fits Nowhere"
+            W.P.knife.Name = whole
+            local tab = Quartermaster.sell_tab
+            local alone = {}
+            for _, quick in ipairs({ false, true, }) do
+                env.settings.QuickSell.Value = quick
+                h.look_fits("TN38", {}, function(screen)
+                    qm_frame(env)
+                    local view = h.sl_view(W)
+                    settle_view(env, view, "sell")
+                    view.sell.list.Content.Rect = { X = 5, Y = 0, Width = screen.row, Height = 400, }
+                    settle_view(env, view)
+                    local head = qm_find(view.sell.list.Content, "qm_sell_head:divingknife")
+                    local name, count = head.FindChild("qm_sell_name", false), head.FindChild("qm_sell_count", false)
+                    local where = screen.name .. (quick and ", quick" or "")
+                    local text = count.Text.SanitizedValue
+                    if text == "15" then
+                        alone[#alone + 1] = where
+                        eq("TN38 its words on hover at " .. where, count.ToolTip.SanitizedValue, "15 sellable")
+                    else
+                        eq("TN38 the count at " .. where, text, "15 sellable")
+                    end
+                    eq("TN38 the name cut at " .. where, name.Text.SanitizedValue:sub(-3), "...")
+                    local gap = h.gap_between(name, count)
+                    check("TN38 a gap at " .. where, gap >= tab.NAME_GAP - 1e-6, string.format("%.1f px", gap))
+                    check("TN38 letters of the name at " .. where, #name.Text.SanitizedValue > 3, name.Text.SanitizedValue)
+                end)
+            end
+            eq("TN38 the counts that are numbers alone", table.concat(alone, "; "),
+                "1280x720, quick; 1366x768, quick; 1600x900, quick")
+            env.settings.QuickSell.Value = false
+            qm_frame(env) -- the look measured again: the window built again
+            local view = h.sl_view(W)
+            settle_view(env, view, "sell")
+            view.sell.list.Content.Rect = { X = 5, Y = 0, Width = 406, Height = 400, }
+            settle_view(env, view)
+            local head = qm_find(view.sell.list.Content, "qm_sell_head:divingknife")
+            local name, count = head.FindChild("qm_sell_name", false), head.FindChild("qm_sell_count", false)
+            local before = name.Text.SanitizedValue
+            for _ = 1, 105 do W.sellable(W.P.knife, 0) end
+            for _ = 1, 40 do -- until the next read has ended
+                env.advance(env.now + 0.5)
+                qm_frame(env)
+            end
+            eq("TN38 the same row, its count grown", count.Text.SanitizedValue, "120 sellable")
+            check("TN38 the name cut shorter", #name.Text.SanitizedValue < #before, before .. " / " .. name.Text.SanitizedValue)
+            check("TN38 a gap still", h.gap_between(name, count) >= tab.NAME_GAP - 1e-6, name.Text.SanitizedValue)
+            eq("TN38 whole in its tooltip", name.ToolTip.SanitizedValue, whole)
+        end)
     end)
 end

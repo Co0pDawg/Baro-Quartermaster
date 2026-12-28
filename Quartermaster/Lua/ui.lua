@@ -339,6 +339,18 @@ function M.set_number(entry, field, block, value, trim, is_title)
     M.fit_scale(entry, field, block, value, trim, is_title)
 end
 
+-- fit_of for a name with a right-aligned number (just written: set_number) in the block after it: the name's own room, less
+-- what the number runs left into it, so gap pixels at least stay between the two.
+function M.fit_before(name, number, value, gap)
+    local fit = M.fit_of(name)
+    local pad, name_pad = number.Padding, name.Padding
+    local right = pad ~= nil and pad.Z or 0
+    local drawn = number.Font.MeasureString(make_raw_lstring(value)).X * number.TextScale
+    local over = drawn + right + gap - number.Rect.Width
+    fit.width = math.max(math.min(fit.width, fit.width + (name_pad ~= nil and name_pad.Z or 0) - over), 1)
+    return fit
+end
+
 -- set_text for a block that scales itself (AutoScaleHorizontal): the game starts each new text at scale 1 and only
 -- shrinks what is too wide (GUITextBlock.Text, SetTextPos), so the look's scale is put back as its upper limit.
 function M.set_scaled(entry, field, block, value)

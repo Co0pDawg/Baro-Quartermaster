@@ -19140,6 +19140,26 @@ local LOOK_SCREENS = {
     { name = "3840x2160", row = 1261, small = 25, normal = 32, mono = 18, },
 }
 
+-- fn() with every text block's side padding the game's 10 pixels (the stub's is 0). Once the test's world is made: a
+-- new one has a new GUI.
+local function with_padding(fn)
+    local text_block = GUI.TextBlock
+    GUI.TextBlock = function(...)
+        local tb = text_block(...)
+        tb.Padding = { X = 10, Y = 0, Z = 10, W = 0, }
+        return tb
+    end
+    local ok, err = pcall(fn)
+    GUI.TextBlock = text_block
+    if not ok then error(err, 0) end
+end
+
+-- The pixels between a left-aligned text and the right-aligned one in the block after it, side by side.
+local function gap_between(left, right)
+    local function width(b) return b.Font.MeasureString({ Value = b.Text.SanitizedValue, }).X * b.TextScale end
+    return left.Rect.Width - left.Padding.X - width(left) + right.Rect.Width - right.Padding.Z - width(right)
+end
+
 -- Whether the texts of a screen that are never cut fit where they did, at each of LOOK_SCREENS, drawn by the tab itself:
 -- its ui.set_number calls get worst's text ({ [the block's UserData] = text }) in place of the value. draw(screen) shows
 -- the screen at that size (its list's row screen.row wide). Each text: no wider than its room or than it was, no
@@ -19586,14 +19606,14 @@ local function buy_tests()
         return table.concat(out, "|")
     end
 
-    -- A row's texts: name, left, price, store(s), quantity, total; a line's: store, left, price, why greyed, quantity, total.
+    -- A row's texts: name (and why greyed), left, price, quantity, total; a line's: store (and why greyed), then the same.
     local function bw_row_text(view, pid)
         return bw_text(bw_head(view, pid),
-            { "qm_buy_name", "qm_buy_avail", "qm_buy_price", "qm_buy_store", "qm_buy_row_qty", "qm_buy_row_total", })
+            { "qm_buy_name", "qm_buy_avail", "qm_buy_price", "qm_buy_row_qty", "qm_buy_row_total", })
     end
     local function bw_line_text(view, pid, sid)
         return bw_text(bw_line(view, pid, sid),
-            { "qm_buy_label", "qm_buy_avail", "qm_buy_price", "qm_buy_note", "qm_buy_qty", "qm_buy_total", })
+            { "qm_buy_label", "qm_buy_avail", "qm_buy_price", "qm_buy_qty", "qm_buy_total", })
     end
 
     local function bw_row_click(view, pid, button) bw_head(view, pid).FindChild("qm_buy_row_" .. button, false).OnClicked() end
@@ -19728,7 +19748,7 @@ local function buy_tests()
         eq("BY2 a merchant in reach", after(function() reach = true end), "visible/true/" .. BW_TIP)
         bw_open(env, view)
         eq("BY2 only its store", bw_list(view), "h:captainscap1,h:clownmask")
-        eq("BY2 one store: the row carries it", bw_row_text(view, "captainscap1"), "Captain's Cap|2|75|Outpost store|0|0")
+        eq("BY2 one store: the row carries it", bw_row_text(view, "captainscap1"), "Captain's Cap|2|75|0|0")
         eq("BY2 nothing logged", #qm_tablet_logs(env), 0)
     end)
 
@@ -19754,14 +19774,14 @@ local function buy_tests()
         .. "why; types not sold, locked or out of stock left out", function()
         local env, W, view = bw_ready()
         eq("BY3 rows and lines", bw_list(view), BW_ALL)
-        eq("BY3 a row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|3 stores|0|0")
-        eq("BY3 a line", bw_line_text(view, "captainscap1", "merchantoutpost"), "Outpost store|2|75||0|0")
+        eq("BY3 a row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|0|0")
+        eq("BY3 a line", bw_line_text(view, "captainscap1", "merchantoutpost"), "Outpost store|2|75|0|0")
         eq("BY3 reputation not met: greyed with why", bw_line_text(view, "clownmask", "merchantclown"),
-            "Clown store|4|40|Needs 30 reputation with clowns.|0|0")
+            "Clown store: Needs 30 reputation with clowns.|4|40|0|0")
         local clown = bw_line(view, "clownmask", "merchantclown")
         eq("BY3 its texts greyed, + off", tostring(clown.FindChild("qm_buy_label", false).Enabled) .. "/"
             .. tostring(clown.FindChild("qm_buy_more", false).Enabled), "false/false")
-        eq("BY3 the row counts what may be bought", bw_row_text(view, "clownmask"), "Clown Mask|3|40|3 stores|0|0")
+        eq("BY3 the row counts what may be bought", bw_row_text(view, "clownmask"), "Clown Mask|3|40|0|0")
         -- A new read: the crate and the round's purchases taken off; a store with none left not listed; one store: no
         -- lines; reputation now met; a price that names only another faction.
         W.in_crate("merchantresearch", W.cap, 1)
@@ -19777,10 +19797,13 @@ local function buy_tests()
             .. "captainscap1/merchantresearch,h:clownmask,clownmask/merchantcity,clownmask/merchantclown,"
             .. "h:geneticmaterial_unresearched")
         eq("BY3 crate and purchases taken off", bw_line_text(view, "captainscap1", "merchantresearch"),
-            "Research store|1|75||0|0")
-        eq("BY3 reputation met at 30", bw_line_text(view, "clownmask", "merchantclown"), "Clown store|4|40||0|0")
+            "Research store|1|75|0|0")
+        eq("BY3 reputation met at 30", bw_line_text(view, "clownmask", "merchantclown"), "Clown store|4|40|0|0")
+        eq("BY3 a row that can be bought: its name not greyed",
+            bw_head(view, "clownmask").FindChild("qm_buy_name", false).Enabled ~= false, true)
         eq("BY3 one store, its faction not named: on the row", bw_row_text(view, "geneticmaterial_unresearched"),
-            "Unresearched Genetic Material|0|280|Clown store: Your reputation is too low here.|0|0")
+            "Unresearched Genetic Material: Your reputation is too low here.|0|280|0|0")
+        eq("BY3 and its name greyed", bw_head(view, "geneticmaterial_unresearched").FindChild("qm_buy_name", false).Enabled, false)
         -- Not sold there any more, not unlocked, out of stock.
         W.cap._sold.merchantcity.sold = false
         W.access.geneticmaterial_unresearched = false
@@ -19838,8 +19861,8 @@ local function buy_tests()
         bw_settle(env, view)
         eq("BY4 row All: each store, cheapest first", bw_cart(),
             "captainscap1/merchantcity=3,captainscap1/merchantoutpost=2,captainscap1/merchantresearch=4")
-        eq("BY4 the row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|3 stores|9|651")
-        eq("BY4 a line", bw_line_text(view, "captainscap1", "merchantresearch"), "Research store|4|75||4|300")
+        eq("BY4 the row", bw_row_text(view, "captainscap1"), "Captain's Cap|9|67|9|651")
+        eq("BY4 a line", bw_line_text(view, "captainscap1", "merchantresearch"), "Research store|4|75|4|300")
         eq("BY4 + off at the most", tostring(bw_head(view, "captainscap1").FindChild("qm_buy_row_more", false).Enabled),
             "false")
         bw_row_click(view, "captainscap1", "more")
@@ -19889,7 +19912,7 @@ local function buy_tests()
         end
         local env, _, view = bw_ready({ multiplayer = true, }, { empty = true, }, setup)
         eq("BY4b left: the stock less the 80 bought", bw_row_text(view, "captainscap1"),
-            "Captain's Cap|120|67|City store|0|0")
+            "Captain's Cap|120|67|0|0")
         bw_row_click(view, "captainscap1", "all")
         bw_row_click(view, "captainscap1", "more")
         bw_settle(env, view)
@@ -19898,7 +19921,7 @@ local function buy_tests()
         bw_after_status(env)
         bw_settle(env, view)
         eq("BY4b Me (at once): cut to 100 less the 50 bought that way", bw_cart(), "captainscap1/merchantcity=50")
-        eq("BY4b the row", bw_row_text(view, "captainscap1"), "Captain's Cap|120|67|City store|50|3350")
+        eq("BY4b the row", bw_row_text(view, "captainscap1"), "Captain's Cap|120|67|50|3350")
         local env2, _, view2 = bw_ready(nil, { empty = true, }, setup)
         bw_row_click(view2, "captainscap1", "all")
         bw_settle(env2, view2)
@@ -20098,7 +20121,7 @@ local function buy_tests()
         env.now = env.now + Quartermaster.buy_tab.buy.READ_INTERVAL
         bw_settle(env, view)
         eq("BY7c the new price", bw_line_text(view, "captainscap1", "merchantcity") .. "/" .. bw_footer(view),
-            "City store|3|70||1|70/Cart: 1 items, 70 mk. You have 5000 mk.")
+            "City store|3|70|1|70/Cart: 1 items, 70 mk. You have 5000 mk.")
         local box = bw_confirm(env, view)
         env.settings.BuyingEnabled.Value = false
         qm_frame(env)
@@ -20450,7 +20473,7 @@ local function buy_tests()
                 end
             end
             for _, pair in ipairs({ { "qm_buy_name", "qm_buy_label", }, { "qm_buy_avail", "qm_buy_avail", },
-                { "qm_buy_price", "qm_buy_price", }, { "qm_buy_store", "qm_buy_note", }, { "qm_buy_row_less", "qm_buy_less", },
+                { "qm_buy_price", "qm_buy_price", }, { "qm_buy_row_less", "qm_buy_less", },
                 { "qm_buy_row_qty", "qm_buy_qty", }, { "qm_buy_row_more", "qm_buy_more", }, { "qm_buy_row_all", "qm_buy_all", },
                 { "qm_buy_row_none", "qm_buy_none", }, { "qm_buy_row_total", "qm_buy_total", }, }) do
                 eq("BY13b" .. at_px .. pair[1] .. " over " .. pair[2], at(head, pair[1], px), at(line, pair[2], px))
@@ -20478,7 +20501,7 @@ local function buy_tests()
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 74)
+        eq("BY13 every text read", n, 72)
     end)
 
     run_test("BY14 timing: 4 stores selling 400 item types each (vanilla merchants list up to about 370): the read spread "
@@ -20779,7 +20802,7 @@ local function buy_tests()
             eq("BS4a the lines", bs_info(view, "steel") .. "|" .. bs_info(view, "plastic") .. "|" .. bs_info(view, "rubber")
                 .. "|" .. bs_info(view, "flashpowder"), "40 aboard, 64 recommended.|30 aboard, 64 recommended.|"
                 .. "10 aboard, 32 recommended.|2 aboard, 8 recommended.")
-            eq("BS4a the rarer one at 0", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|2 stores|0|0")
+            eq("BS4a the rarer one at 0", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|0|0")
             eq("BS4a not sold here", bs_missing(view, "aluminium"),
                 "Aluminium(grey)|5 aboard, 32 recommended.(grey)|None to buy here now.(grey)")
             check("BS4a no picker on it", qm_find(qm_find(view.buy.list.Content, "qm_buy_missing:aluminium"), "qm_buy_row_more")
@@ -20790,7 +20813,7 @@ local function buy_tests()
                 .. view.buy.list.BarScroll, "|nil|0")
             eq("BS4a nothing bought, no message", #W.purchases .. "|" .. tostring(bw_last_message(env)), "0|nil")
             eq("BS4a the store lines as they are", bw_line_text(view, "rubber", "merchantcity"),
-                "City store|13|25||13|325")
+                "City store|13|25|13|325")
         end)
 
         run_test("BS5a the budget: one copy at a time to the material furthest below its level (ties: more recipes, then "
@@ -20860,7 +20883,7 @@ local function buy_tests()
             bw_settle(env, view)
             bs_suggest(env, view)
             eq("BS5d its 2 kept", bw_cart():match("flashpowder[^,]*"), "flashpowder/merchantresearch=2")
-            eq("BS5d shown with them", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|2 stores|2|198")
+            eq("BS5d shown with them", bw_row_text(view, "flashpowder"), "Flash Powder|10|99|2|198")
             -- The player raises a filled row up to what the money allows; Suggest bought nothing.
             bw_row_click(view, "steel", "more")
             bw_settle(env, view)
@@ -20880,7 +20903,7 @@ local function buy_tests()
             eq("BS4b plastic from the city and the outpost", bw_cart():match("plastic.*plastic/merchantoutpost=%d+"),
                 "plastic/merchantcity=10,plastic/merchantoutpost=7")
             eq("BS4b the greyed line in the list", bw_line_text(view, "plastic", "merchantresearch"),
-                "Research store|12|45|Needs 50 reputation with coalition.|0|0")
+                "Research store: Needs 50 reputation with coalition.|12|45|0|0")
             eq("BS4b rubber: not sold here", bs_missing(view, "rubber"),
                 "Rubber(grey)|10 aboard, 32 recommended.(grey)|None to buy here now.(grey)")
             eq("BS4b no rubber in the cart", bw_cart():find("rubber", 1, true), nil)
@@ -22007,8 +22030,7 @@ local function buy_tests()
         -- text of the aboard cell (three digits at 1280x720, then two, four, "99/99", five digits and "99/99") and of the left
         -- count (three digits, two, then the wider of three digits and "Left" at 1600x900, "Stock" at 1920x1080, five digits,
         -- "Stock"), the widest price and row total with no unit ("8,888", "888", "88,888", then 6, 7 and 6 digits; the
-        -- total's text needs 4 more than its width), and the store column where a store fits (the widest store count "12 stores",
-        -- or "Store" at 1600x900, plus the padding's 20), each title that must fit its column (Stock, Price mk) with the 6
+        -- total's text needs 4 more than its width), each title that must fit its column (Stock, Price mk) with the 6
         -- pixels BUY_HEAD_GAP keeps from the title before it added. words: the real widths of the titles' forms ("L..." is
         -- what a cut "Left" would be, which a title never shows) at that SmallFont. digit: the width of "0" in SmallFont and in
         -- MonospacedFont (SourceCodePro-Semibold, 14 pixels high at 1280x720, 16 to 1920x1080, 18 at 2560x1440 and 20,
@@ -22016,33 +22038,33 @@ local function buy_tests()
         -- column is promised to hold there (docs/development.md) and its width in SmallFont.
         local OW_SCREENS = {
             { name = "1280x720", row = 406, labels = { ["-"] = 5, ["+"] = 7, ALL = 20, NONE = 33, },
-                needs = { owned = 18, avail = 18, price = 26, total = 30, note = 0, },
+                needs = { owned = 18, avail = 18, price = 26, total = 30, },
                 words = { Stock = 26, Left = 18, ["L..."] = 11, ["Price mk"] = 39, mk = 14, },
                 digit = { small = 6, mono = 8, },
                 texts = { owned = { "000", 18, }, avail = { "000", 18, }, price = { "0,000", 26, }, total = { "0,000", 26, }, }, },
             { name = "1366x768", row = 434, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
-                needs = { owned = 16, avail = 16, price = 24, total = 28, note = 0, },
+                needs = { owned = 16, avail = 16, price = 24, total = 28, },
                 words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, },
                 digit = { small = 7, mono = 10, },
                 texts = { owned = { "44", 16, }, avail = { "44", 16, }, price = { "444", 24, }, total = { "444", 24, }, }, },
             { name = "1600x900", row = 513, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
-                needs = { owned = 32, avail = 29, price = 43, total = 39, note = 51, },
+                needs = { owned = 32, avail = 29, price = 43, total = 39, },
                 words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, },
                 digit = { small = 7, mono = 10, },
                 texts = { owned = { "10/10", 30, }, avail = { "444", 24, }, price = { "44,444", 43, }, total = { "4,444", 35, }, }, },
             { name = "1920x1080", row = 619, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
-                needs = { owned = 38, avail = 37, price = 53, total = 55, note = 71, },
+                needs = { owned = 38, avail = 37, price = 53, total = 55, },
                 words = { Stock = 31, Left = 23, ["Price mk"] = 47, mk = 16, },
                 digit = { small = 7, mono = 10, },
                 texts = { owned = { "99/99", 34, }, avail = { "4444", 32, }, price = { "444,444", 51, }, total = { "444,444", 51, }, }, },
             { name = "2560x1440", row = 833, labels = { ["-"] = 7, ["+"] = 9, ALL = 26, NONE = 42, },
-                needs = { owned = 45, avail = 45, price = 69, total = 73, note = 79, },
+                needs = { owned = 45, avail = 45, price = 69, total = 73, },
                 words = { Stock = 36, Left = 27, ["Price mk"] = 55, mk = 19, },
                 digit = { small = 9, mono = 11, },
                 texts = { owned = { "00000", 45, }, avail = { "00000", 45, }, price = { "0,000,000", 69, },
                     total = { "0,000,000", 69, }, }, },
             { name = "3440x1440", row = 833, labels = { ["-"] = 9, ["+"] = 11, ALL = 35, NONE = 56, },
-                needs = { owned = 53, avail = 50, price = 73, total = 74, note = 92, },
+                needs = { owned = 53, avail = 50, price = 73, total = 74, },
                 words = { Stock = 44, Left = 32, ["Price mk"] = 67, mk = 24, },
                 digit = { small = 10, mono = 12, },
                 texts = { owned = { "99/99", 49, }, avail = { "4444", 44, }, price = { "444,444", 70, }, total = { "444,444", 70, }, }, },
@@ -22195,25 +22217,25 @@ local function buy_tests()
         end)
 
         run_test("OW3 BuyOwnedColumn read live: off, no aboard column and the other columns as before it, the name column "
-            .. "as wide either way; on again, the rows built with it", function()
+            .. "wider; on again, the rows built with it", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             ow_wide(env, view)
             local function share(ud) return bw_head(view, "steel").FindChild(ud, false).RectTransform.RelativeSize.X end
             local with = { name = share("qm_buy_name"), owned = share("qm_buy_owned"), avail = share("qm_buy_avail"),
-                price = share("qm_buy_price"), store = share("qm_buy_store"), total = share("qm_buy_row_total"), }
+                price = share("qm_buy_price"), total = share("qm_buy_row_total"), }
             eq("OW3 on: the cell", ow_text(view, "steel"), "40")
-            local sum = with.owned + with.avail + with.price + with.store + with.total
-            check("OW3 on: the text columns add up to 0.42 as before", math.abs(sum - 0.42) < 1e-9, tostring(sum))
+            local sum = with.owned + with.avail + with.price + with.total
+            check("OW3 on: the text columns add up to 0.304", math.abs(sum - 0.304) < 1e-9, tostring(sum))
             env.settings.BuyOwnedColumn.Value = false
             bw_settle(env, view)
             eq("OW3 off: no aboard column", bw_head(view, "steel").FindChild("qm_buy_owned", false), nil)
             eq("OW3 off: a line as long as its row, no empty place", #bw_line(view, "steel", "merchantcity")._children,
                 #bw_head(view, "steel")._children)
-            check("OW3 off: the name as wide as on", math.abs(share("qm_buy_name") - with.name) < 1e-9,
-                share("qm_buy_name") .. " / " .. with.name)
-            check("OW3 off: the others as before the column (0.07, 0.1, 0.15, 0.1)",
+            check("OW3 off: the name wider by what the columns give back (0.034)",
+                math.abs(share("qm_buy_name") - with.name - 0.034) < 1e-9, share("qm_buy_name") .. " / " .. with.name)
+            check("OW3 off: the others as before the column (0.07, 0.1, 0.1)",
                 math.abs(share("qm_buy_avail") - 0.07) + math.abs(share("qm_buy_price") - 0.1)
-                + math.abs(share("qm_buy_store") - 0.15) + math.abs(share("qm_buy_row_total") - 0.1) < 1e-9)
+                + math.abs(share("qm_buy_row_total") - 0.1) < 1e-9)
             local watch = ow_watch()
             env.now = env.now + 5
             for _ = 1, 60 do qm_frame(env) end
@@ -22229,10 +22251,9 @@ local function buy_tests()
         end)
 
         run_test("OW4 the column fits the row of each screen (1280x720: 406 pixels, 1920x1080: 619, 2560x1440 and the owner's "
-            .. "3440x1440: 833): not squeezed, the name column as wide as without the column, a line's columns under the "
+            .. "3440x1440: 833): not squeezed, the name column no wider than without the column, a line's columns under the "
             .. "row's, the cell its number alone, the words its tooltip", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
-            local tab = Quartermaster.buy_tab
             local function spans(row, px)
                 local total = 0
                 for _, c in ipairs(row._children) do total = total + c.RectTransform.RelativeSize.X end
@@ -22260,8 +22281,7 @@ local function buy_tests()
                         check("OW4 " .. case[1] .. at_px .. "fits the row, not squeezed", total <= 1 + 1e-9, tostring(total))
                     end
                     local name_on = width_of(head, "qm_buy_name", px)
-                    check("OW4" .. at_px .. "the name column keeps its share (at least " .. tab.BUY_NAME_MIN .. ")",
-                        name_on + 1e-6 >= tab.BUY_NAME_MIN * px)
+                    check("OW4" .. at_px .. "the name column keeps its share (at least 0.18)", name_on + 1e-6 >= 0.18 * px)
                     local owned_i = nil
                     for i, c in ipairs(head._children) do
                         if c.UserData == "qm_buy_owned" then owned_i = i end
@@ -22271,12 +22291,12 @@ local function buy_tests()
                         string.format("%.3f+%.3f", sp_head[owned_i].x, sp_head[owned_i].w))
                     local shown, tip = ow_cell(view, "steel")
                     eq("OW4" .. at_px .. "the number alone, the words its tooltip", shown .. "|" .. tip, "40|40 aboard")
-                    -- With the column off, the row as PR 12 laid it out: the name column as wide as with it on.
+                    -- With the column off, the row as PR 12 laid it out: the name column at least as wide as with it on.
                     env.settings.BuyOwnedColumn.Value = false
                     ow_size(env, view, px)
                     local name_off = width_of(bw_head(view, "steel"), "qm_buy_name", px)
-                    check("OW4" .. at_px .. "the name column as wide as without the column (" .. name_off .. " pixels)",
-                        math.abs(name_on - name_off) < 1e-6, tostring(name_on))
+                    check("OW4" .. at_px .. "the name column no wider than without the column (" .. name_off .. " pixels)",
+                        name_on <= name_off + 1e-6, tostring(name_on))
                     env.settings.BuyOwnedColumn.Value = true
                     env.now = env.now + 5
                     ow_size(env, view, px)
@@ -22605,19 +22625,18 @@ local function buy_tests()
         end)
 
         run_test("OW14 the columns hold what the docs say at each screen's size (docs/development.md, \"Buy list columns\"): "
-            .. "the shares add up to 0.42, as without the aboard column, and each column is as wide as the widest text it is "
+            .. "the shares add up to 0.304, and each column is as wide as the widest text it is "
             .. "promised (measured offline in the game's own font, Exo2-SemiBold)", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             local shares = Quartermaster.buy_tab.BUY_OWNED_SHARES
-            local sum = shares.avail + shares.price + shares.note + shares.total + shares.owned
-            check("OW14 the text columns add up to 0.42, as without the aboard column", math.abs(sum - 0.42) < 1e-9, tostring(sum))
+            local sum = shares.avail + shares.price + shares.total + shares.owned
+            check("OW14 the text columns add up to 0.304", math.abs(sum - 0.304) < 1e-9, tostring(sum))
             -- The left count, the price and the total are never cut (a number too wide runs left into the column before it)
             -- and the aboard number is cut to its cell's whole width, so each needs its text's width: the padding cancels
-            -- between right-aligned neighbours; a text cut to its column (a store's name) needs its width and the text
-            -- block's 10 pixels of padding each side; the row's total has the None button, BUY_GAP (6) away, to its left, and
+            -- between right-aligned neighbours; the row's total has the None button, BUY_GAP (6) away, to its left, and
             -- its right padding of 10 is not given back, so its text needs the width less 4 (OW_SCREENS' needs hold all
             -- that). The columns are read off the rows built with each screen's real buttons, so the squeeze of 1280x720 and
-            -- 1366x768 (the name column at its least, 8%, the text columns giving up the rest in proportion) is in them.
+            -- 1366x768 (the name column at its least, 18%, the text columns giving up the rest in proportion) is in them.
             for _, screen in ipairs(OW_SCREENS) do
                 ow_on_screen(screen, function()
                     ow_size(env, view, screen.row)
@@ -22625,7 +22644,7 @@ local function buy_tests()
                     local total = 0
                     for _, c in ipairs(head._children) do total = total + c.RectTransform.RelativeSize.X end
                     for _, col in ipairs({ { "owned", "qm_buy_owned", }, { "avail", "qm_buy_avail", },
-                        { "price", "qm_buy_price", }, { "note", "qm_buy_store", }, { "total", "qm_buy_row_total", }, }) do
+                        { "price", "qm_buy_price", }, { "total", "qm_buy_row_total", }, }) do
                         local px = head.FindChild(col[2], false).RectTransform.RelativeSize.X / total * screen.row
                         check("OW14 " .. col[1] .. " at " .. screen.name, px >= screen.needs[col[1]],
                             string.format("%.1f px for a text %d px wide", px, screen.needs[col[1]]))
@@ -22715,7 +22734,7 @@ local function buy_tests()
                 local at = " at " .. screen.name
                 ow_on_screen(screen, function()
                     local digit = screen.digit
-                    local known = { ["12 stores"] = screen.needs.note - 20, }
+                    local known = {}
                     for word, px in pairs(screen.words) do known[word] = px end
                     for _, t in pairs(screen.texts) do known[t[1]] = t[2] end
                     small.MeasureString = function(loc)
@@ -22767,8 +22786,8 @@ local function buy_tests()
             bw_settle(env, view)
             check("OW29 short: orange", ow_orange(view, "steel"))
             local seen = look_check("OW29", view.buy.panel)
-            for _, what in ipairs({ "qm_buy_list", "qm_buy_name", "qm_buy_owned", "qm_buy_avail", "qm_buy_price", "qm_buy_store",
-                "qm_buy_row_qty", "qm_buy_row_total", "qm_buy_row_less", "qm_buy_row_none", "qm_buy_label", "qm_buy_note",
+            for _, what in ipairs({ "qm_buy_list", "qm_buy_name", "qm_buy_owned", "qm_buy_avail", "qm_buy_price",
+                "qm_buy_row_qty", "qm_buy_row_total", "qm_buy_row_less", "qm_buy_row_none", "qm_buy_label",
                 "qm_buy_all", "qm_buy_total", "qm_buy_header_owned", "qm_buy_header_total", "qm_buy_cart", "qm_buy_suggest",
                 "qm_buy_clear", "qm_buy_confirm", "qm_backdrop", }) do
                 check("OW29 walked " .. what, seen[what] ~= nil)
@@ -22780,6 +22799,46 @@ local function buy_tests()
                 "HoverSelectedTextColor", }) do
                 eq("OW29 not short: green again, " .. state, owned[state], green)
             end
+        end)
+
+        run_test("OW30 Buy: a name never touches the number after it at the seven "
+            .. "screens, the aboard column on and off; a name has room for 6 characters at least", function()
+            local env, W, view = bs_ready(nil, { money = 10000, edit = function(_, world)
+                world.mats.steel.Name = RawLString("Steel Bar of the Long Name That Fits Nowhere In Any List At All")
+            end, })
+            local tab = Quartermaster.buy_tab
+            with_padding(function()
+                for _, owned in ipairs({ true, false, }) do
+                    env.settings.BuyOwnedColumn.Value = owned
+                    look_fits("OW30", {}, function(screen)
+                        qm_frame(env) -- the look measured again: the window built again
+                        view = qm_tablet_view(W)
+                        bw_open(env, view)
+                        ow_size(env, view, screen.row)
+                        local rows, where = 0, screen.name .. (owned and "" or ", no aboard column")
+                        for _, row in ipairs(view.buy.list.Content._children) do
+                            local tag = tostring(row.UserData)
+                            local head = tag:find("^qm_buy_head:") ~= nil
+                            if head or tag:find("^qm_buy_line:") then
+                                rows = rows + 1
+                                local name = row.FindChild(head and "qm_buy_name" or "qm_buy_label", false)
+                                local after = row.FindChild(head and owned and "qm_buy_owned" or "qm_buy_avail", false)
+                                check("OW30 a gap at " .. where, gap_between(name, after) >= tab.BUY_NAME_GAP - 1e-6, tag)
+                                local px = name.Rect.Width - 20 - tab.BUY_NAME_GAP
+                                -- Its text ends the gap before the padding, for the number may fill its whole cell.
+                                local text = name.Font.MeasureString({ Value = name.Text.SanitizedValue, }).X * name.TextScale
+                                check("OW30 the name clear of a full cell at " .. where, text <= px + 1e-6,
+                                    string.format("%s: %.1f px in %.1f", tag, text, px))
+                                local char = name.Font.MeasureString({ Value = "0", }).X * name.TextScale
+                                check("OW30 room for 6 characters at " .. where, px >= 6 * char, px .. " px of " .. char)
+                            end
+                        end
+                        check("OW30 rows at " .. where, rows > 0)
+                        eq("OW30 the long name cut at " .. where,
+                            bw_head(view, "steel").FindChild("qm_buy_name", false).Text.SanitizedValue:sub(-3), "...")
+                    end)
+                end
+            end)
         end)
 
         run_test("OW17 the number alone has the whole cell, not the cell less the text block's padding: with the game's "
@@ -22912,13 +22971,13 @@ local function buy_tests()
 
         -- The header row (qm_buy_header) over the Buy list, shown with BuyOwnedColumn on: it names the columns, so the
         -- aboard cell holds a number alone, and the prices and totals hold theirs without " mk".
-        run_test("OW20 the header row names the columns over them (Aboard, Stock, Price mk, Store, Total mk); a title that does "
+        run_test("OW20 the header row names the columns over them (Aboard, Stock, Price mk, Total mk); a title that does "
             .. "not fit its column is its shorter form (Left, mk) or cut with \"...\", the whole title its tooltip; Aboard, "
             .. "Store and Total mk spill over the blank blocks beside them, never cut", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             local function titles(fields)
                 local out = {}
-                for _, field in ipairs(fields or { "owned", "avail", "price", "store", "total", }) do
+                for _, field in ipairs(fields or { "owned", "avail", "price", "total", }) do
                     local text, tip = ow_title(view, field)
                     out[#out + 1] = tostring(text) .. (tip ~= nil and tip ~= "" and "(" .. tip .. ")" or "")
                 end
@@ -22926,7 +22985,7 @@ local function buy_tests()
             end
             -- A tooltip shows only on a block that can be hovered: each title can be exactly when it has a tooltip.
             local function hover_follows_tips(where)
-                for _, field in ipairs({ "owned", "avail", "price", "store", "total", }) do
+                for _, field in ipairs({ "owned", "avail", "price", "total", }) do
                     local _, tip = ow_title(view, field)
                     local block = view.buy.header.FindChild("qm_buy_header_" .. field, false)
                     eq("OW20 " .. where .. ": the " .. field .. " title can be hovered when it has a tooltip", block.CanBeFocused,
@@ -22935,36 +22994,36 @@ local function buy_tests()
             end
             -- The stub's characters, 6.8 pixels each: room for all of them at 833, the short forms at 600, no room at 406.
             ow_size(env, view, 833)
-            eq("OW20 room for all", titles(), "Aboard|Stock|Price mk|Store|Total mk")
+            eq("OW20 room for all", titles(), "Aboard|Stock|Price mk|Total mk")
             hover_follows_tips("with room for all")
             check("OW20 the header shown, in the layout", view.buy.holder.Visible == true
                 and view.buy.holder.IgnoreLayoutGroups == false)
             ow_size(env, view, 600)
             eq("OW20 less room: the shorter forms, the whole title the tooltip", titles(),
-                "Aboard|Left(Stock)|mk(Price mk)|Store|Total mk")
+                "Aboard|Left(Stock)|mk(Price mk)|Total mk")
             hover_follows_tips("with the shorter forms")
             ow_size(env, view, 406)
             local avail, tip = ow_title(view, "avail")
             check("OW20 no room even for that: cut, ending with ...", avail:sub(-3) == "...", avail)
             eq("OW20 and the whole title its tooltip", tip, "Stock")
-            eq("OW20 the others never cut", titles({ "owned", "store", "total", }), "Aboard|Store|Total mk")
+            eq("OW20 the others never cut", titles({ "owned", "total", }), "Aboard|Total mk")
             -- The real widths of each screen (OW_SCREENS' words, Exo2-SemiBold): 1280x720 and 1366x768 have no room for Stock
             -- or Left and keep mk (the title is "..." alone, not "L...", the start of Left that would fit there: 11 pixels
             -- in 15 at 1280x720, 15 in 17 at 1366x768); 1600x900 has room for Left; the larger ones hold Stock and Price mk
             -- whole. (3440x1440's Price mk, 67 pixels in a column of 73 less the gap of 6, is on the edge: the offline
             -- measure cannot say which side it falls, so it is left out.)
             local want = {
-                ["1280x720"] = "Aboard|...(Stock)|mk(Price mk)|Store|Total mk",
-                ["1366x768"] = "Aboard|...(Stock)|mk(Price mk)|Store|Total mk",
-                ["1600x900"] = "Aboard|Left(Stock)|mk(Price mk)|Store|Total mk",
-                ["1920x1080"] = "Aboard|Stock|Price mk|Store|Total mk",
-                ["2560x1440"] = "Aboard|Stock|Price mk|Store|Total mk",
-                ["3440x1440"] = "Aboard|Stock|Store|Total mk",
+                ["1280x720"] = "Aboard|...(Stock)|mk(Price mk)|Total mk",
+                ["1366x768"] = "Aboard|...(Stock)|mk(Price mk)|Total mk",
+                ["1600x900"] = "Aboard|Left(Stock)|mk(Price mk)|Total mk",
+                ["1920x1080"] = "Aboard|Stock|Price mk|Total mk",
+                ["2560x1440"] = "Aboard|Stock|Price mk|Total mk",
+                ["3440x1440"] = "Aboard|Stock|Total mk",
             }
             for _, screen in ipairs(OW_SCREENS) do
                 ow_on_screen(screen, function()
                     ow_size(env, view, screen.row)
-                    local fields = screen.name == "3440x1440" and { "owned", "avail", "store", "total", } or nil
+                    local fields = screen.name == "3440x1440" and { "owned", "avail", "total", } or nil
                     eq("OW20 at " .. screen.name, titles(fields), want[screen.name])
                     hover_follows_tips("at " .. screen.name)
                 end)
@@ -22973,7 +23032,7 @@ local function buy_tests()
             -- for the tooltip, not the whole title in no room, which is what ui.cut_text leaves a text it has no width for.
             ow_size(env, view, 100)
             eq("OW20 a column with no room at all", titles({ "avail", "price", }), "...(Stock)|...(Price mk)")
-            eq("OW20 the others as ever", titles({ "owned", "store", "total", }), "Aboard|Store|Total mk")
+            eq("OW20 the others as ever", titles({ "owned", "total", }), "Aboard|Total mk")
             hover_follows_tips("with no room at all")
         end)
 
@@ -23007,7 +23066,7 @@ local function buy_tests()
                     end
                     check("OW21" .. where .. ": each as wide as its row's (the largest difference " .. worst .. ")", worst < 1e-9)
                     for _, pair in ipairs({ { "owned", "qm_buy_owned", }, { "avail", "qm_buy_avail", }, { "price", "qm_buy_price", },
-                        { "store", "qm_buy_store", }, { "total", "qm_buy_row_total", }, }) do
+                        { "total", "qm_buy_row_total", }, }) do
                         eq("OW21" .. where .. ": the " .. pair[1] .. " title in its column", at(header, "qm_buy_header_" .. pair[1]),
                             at(head, pair[2]))
                         -- Aligned as the column's cells, so a right-aligned number ends under the end of its title.
@@ -23111,9 +23170,9 @@ local function buy_tests()
             eq("OW23 off: no aboard cell", bw_head(view, "captainscap1").FindChild("qm_buy_owned", false), nil)
             for _, pair in ipairs({ { "row", row_on, row_off, }, { "line", line_on, line_off, }, }) do
                 local on, off = pair[2], pair[3]
-                -- Fields: name, left, price, store, quantity, total.
-                for n = 1, 6 do
-                    if n == 3 or n == 6 then
+                -- Fields: name, left, price, quantity, total.
+                for n = 1, 5 do
+                    if n == 3 or n == 5 then
                         eq("OW23 " .. pair[1] .. " field " .. n .. " on: the number alone", on[n]:find("mk", 1, true), nil)
                         eq("OW23 " .. pair[1] .. " field " .. n .. " off: with its unit", off[n], on[n] .. " mk")
                     else
@@ -23418,10 +23477,10 @@ local function buy_tests()
             ow_size(env, view, 833)
             eq("OW26 before", (ow_title(view, "owned")), "Aboard")
             env.localized_table["quartermaster.buyheadowned"] = "Abordo"
-            env.localized_table["quartermaster.buyheadstore"] = "Tienda"
+            env.localized_table["quartermaster.buyheadtotal"] = "Todo mk"
             Quartermaster.buy_tab.on_open()
             bw_settle(env, view)
-            eq("OW26 after the window opens again", (ow_title(view, "owned")) .. "|" .. (ow_title(view, "store")), "Abordo|Tienda")
+            eq("OW26 after the window opens again", (ow_title(view, "owned")) .. "|" .. (ow_title(view, "total")), "Abordo|Todo mk")
         end)
 
         -- Pinned items first on the Buy list (the BP tests): ManifestPins puts pinned types first in buy_render without
@@ -27355,6 +27414,7 @@ dofile(script_dir .. "/outpost_addon.lua")({
     qm_tablet_logs = qm_tablet_logs, qm_finder_tablet = qm_finder_tablet, qm_press = qm_press, QM_COMP = QM_COMP, QM_CAT = QM_CAT,
     qm_count_logs = qm_count_logs, sg_prefab = sg_prefab, addon_dir = script_dir .. "/../Quartermaster-Outpost",
     mod_dir = mod_dir, look_check = look_check, look_fits = look_fits,
+    with_padding = with_padding, gap_between = gap_between,
 })
 -- The add-on's Trade tab (tests/outpost_trade.lua), given the same harness.
 dofile(script_dir .. "/outpost_trade.lua")({
@@ -27368,7 +27428,8 @@ dofile(script_dir .. "/terminal_nav.lua")({
     sl_view = sl_view, qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_logs = qm_tablet_logs,
     qm_finder_tablet = qm_finder_tablet, md_look = md_look, md_load = md_load, md_stub_tab = md_stub_tab,
     md_finder_button = md_finder_button, QM_CAT = QM_CAT, addon_dir = script_dir .. "/../Quartermaster-Outpost",
-    mod_dir = mod_dir, look_check = look_check, look_fits = look_fits, qm_press = qm_press,
+    mod_dir = mod_dir, look_check = look_check, look_fits = look_fits,
+    with_padding = with_padding, gap_between = gap_between, qm_press = qm_press,
 })
 
 -- Summary -----------------------------------------------------------------------------------------

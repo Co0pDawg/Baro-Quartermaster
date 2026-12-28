@@ -44,6 +44,10 @@ M.SELL_SUGGEST_WIDTH = 0.16
 M.COLUMNS = { indent = 0.03, label = 0.16, avail = 0.06, price = 0.1, store = 0.19, name = 0.38, count = 0.16, }
 M.QUICK_COLUMNS = { indent = 0.02, label = 0.15, avail = 0.05, price = 0.09, store = 0.12, name = 0.29, count = 0.14,
     one = 0.08, every = 0.1, }
+-- The pixels kept between a row's name and its count at least, and the characters of a name a three-digit count must leave
+-- room for: where it does not ("120 sellable" at 1366x768 with the quick buttons), the counts are numbers alone.
+M.NAME_GAP = 10
+M.NAME_LEAST = 6
 -- The switches (Config/Settings.xml), each read while the game runs; one not found counts as on, except those in
 -- SWITCH_DEFAULTS (quick selling sells with no question asked, so it is never on unless the player turned it on).
 -- SellingEnabled is selling's master switch: off, nothing here runs and the store has no quality lines (store.lua).
@@ -790,7 +794,9 @@ local function add_sell_head(sv, pid, icon, texts)
     -- Under the lines' quick buttons: empty, so the columns line up.
     if sv.quick then ui.block(layout, cols.one + cols.every, nil) end
     layout.Recalculate()
-    entry.name_fit = ui.fit_of(entry.name)
+    local char = entry.name.Font.MeasureString(make_raw_lstring("0")).X * entry.name.TextScale
+    entry.count_alone = ui.fit_before(entry.name, entry.count, fill(texts.sell_sellable, 120), M.NAME_GAP).width
+        < M.NAME_LEAST * char
     return entry
 end
 
@@ -842,9 +848,20 @@ local function update_sell_head(entry, group, texts, alloc)
         and entry.shown_money == money and entry.shown_suggest == suggest.version then
         return
     end
+    local words = fill(texts.sell_sellable, group.total)
+    local count = entry.count_alone and tostring(group.total) or words
+    if entry.count_text ~= count then
+        if entry.count_alone then
+            entry.count.ToolTip = make_rich_string(words, false)
+            entry.count.CanBeFocused = true
+        end
+        ui.set_number(entry, "count_text", entry.count, count)
+        -- The name's room follows the count's width: a name shown is cut again to it, and its tooltip written again.
+        entry.name_fit, entry.name_text = ui.fit_before(entry.name, entry.count, count, M.NAME_GAP), nil
+        entry.name_tip = false
+    end
     ui.set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
     suggest.set_name_tip(entry, group.name, suggest.tip(group.pid, texts, group.total, group.marked_total))
-    ui.set_number(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
     local _, _, priced = best_store(group.pid)
     ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
     ui.set_number(entry, "total_text", entry.total, format_money(money), 10)

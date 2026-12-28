@@ -525,7 +525,7 @@ return function(h)
         local cart = tab().get_state().cart
         eq("TR3 sell food 2, ore 3, essentials none", tostring(cart.sellfood) .. "/" .. tostring(cart.sellore) .. "/"
             .. tostring(cart.sellessentials), "2/3/nil")
-        eq("TR3 the footer", sv.cart_text, "Buy 10 shipments for 46 Wealth, sell 5")
+        eq("TR3 the footer", sv.cart_text, "Buy 10 for 46 Wealth, sell 5")
         eq("TR3 Arrange on", sv.arrange.Enabled, true)
         -- At most 20 a line: a rich outpost.
         sv.clear.OnClicked()
@@ -564,7 +564,7 @@ return function(h)
         local syncs = W.syncs
         sv.arrange.OnClicked()
         local box = W.env.message_boxes[#W.env.message_boxes]
-        eq("TR4 the box", box.text.SanitizedValue, "Arrange 4 buy shipments for 18 Wealth and 4 sell shipments?")
+        eq("TR4 the box", box.text.SanitizedValue, "Shipments to buy: 4 for 18 Wealth. Shipments to sell: 4. Arrange them?")
         box.Buttons[1].OnClicked()
         eq("TR4 nothing at Yes itself", #W.calls, 0)
         qm_frame(W.env)
@@ -579,7 +579,7 @@ return function(h)
             .. "buyore=reset(false),check,trade buyore=reset(false),check sellfood=reset(false),check,trade "
             .. "sellfood=reset(false),check,trade sellore=reset(false),check,trade sellore=reset(false),check,trade")
         eq("TR4 no conversation reached", W.conversations, 0)
-        eq("TR4 the message", last_message(W), "Arranged 6 of 8 shipments. Food: no outpost nearby could sell more. "
+        eq("TR4 the message", last_message(W), "Shipments arranged: 6 of 8. Food: no outpost nearby could sell more. "
             .. "Ores and Minerals: not enough Wealth.")
         eq("TR4 in the warning colour", warned(W), true)
         eq("TR4 the Wealth spent", W.amounts.wealth, 3)
@@ -595,7 +595,7 @@ return function(h)
         click(sv, "sellfood", "more")
         frames(W)
         arrange(W, sv)
-        eq("TR4 all arranged", last_message(W), "Arranged 1 of 1 shipments.")
+        eq("TR4 all arranged", last_message(W), "Shipments arranged: 1 of 1.")
         eq("TR4 not a warning", warned(W), false)
         -- A sell with no buyer, then a sell short of goods, the next line still going.
         W.partners.sellfood = 0
@@ -607,7 +607,7 @@ return function(h)
         frames(W)
         W.amounts.goods_mining = 15
         arrange(W, sv)
-        eq("TR4 the sell side's reasons", last_message(W), "Arranged 1 of 3 shipments. Food: no outpost nearby could buy "
+        eq("TR4 the sell side's reasons", last_message(W), "Shipments arranged: 1 of 3. Food: no outpost nearby could buy "
             .. "more. Ores and Minerals: not enough in stock.")
         eq("TR4 nothing logged", #h.qm_tablet_logs(W.env), 0)
     end)
@@ -681,7 +681,7 @@ return function(h)
         eq("TR5 missing: not looked for again", W.register_asks["HomeAndHarbor.PersistentOutpostData"], 1)
         eq("TR5 missing: the tab still ok", (tab().state(W.env.now)), "ok")
         arrange(W, sv)
-        eq("TR5 missing: the game's check refuses the rest", last_message(W), "Arranged 1 of 20 shipments. "
+        eq("TR5 missing: the game's check refuses the rest", last_message(W), "Shipments arranged: 1 of 20. "
             .. "Food (15 for 4 Wealth): not enough Wealth.")
         -- TryGetResource raising: the same.
         W = tr_world()
@@ -747,7 +747,7 @@ return function(h)
         started(W)
         Quartermaster.tablet.round_end()
         eq("TR6 round end: stopped", tab().get_state().running, false)
-        eq("TR6 round end: the message", last_message(W), "Trading stopped: the round ended. Arranged 1 of 3 shipments.")
+        eq("TR6 round end: the message", last_message(W), "Trading stopped: the round ended. Shipments arranged: 1 of 3.")
         eq("TR6 round end: warned", warned(W), true)
         frames(W, 5)
         eq("TR6 round end: no more", W.amounts.wealth, 46)
@@ -757,14 +757,14 @@ return function(h)
         W.docked = false
         qm_frame(W.env)
         eq("TR6 undocked: the message", last_message(W),
-            "Trading stopped: the submarine left the outpost. Arranged 1 of 3 shipments.")
+            "Trading stopped: the submarine left the outpost. Shipments arranged: 1 of 3.")
         eq("TR6 undocked: no more", W.amounts.wealth, 46)
 
         W = tr_world()
         started(W)
         Quartermaster.tablet = setmetatable({}, { __index = Quartermaster.tablet, })
         tab().tick(true)
-        eq("TR6 reloaded: the message", last_message(W), "Trading stopped: the mod was reloaded. Arranged 1 of 3 shipments.")
+        eq("TR6 reloaded: the message", last_message(W), "Trading stopped: the mod was reloaded. Shipments arranged: 1 of 3.")
         eq("TR6 reloaded: stopped", tab().get_state().running, false)
 
         -- A check that gives no answer: an error, logged once, the job ended.
@@ -774,7 +774,7 @@ return function(h)
         rawset(W.checks.buyfood, "Update", function() W.calls[#W.calls + 1] = "check:buyfood" end)
         qm_frame(W.env)
         eq("TR6 error: the message", last_message(W),
-            "Trading stopped: an error, see the console (F3). Arranged 1 of 3 shipments.")
+            "Trading stopped: an error, see the console (F3). Shipments arranged: 1 of 3.")
         eq("TR6 error: logged once", #logs_with(W.env, "Trade.shipment"), 1)
         eq("TR6 error: the job ended", tab().get_state().running, false)
 
@@ -784,13 +784,13 @@ return function(h)
         rawset(W.checks.buyfood, "Update", function() error("simulated check failure", 0) end)
         qm_frame(W.env)
         eq("TR6 the check raising: the plain error", last_message(W),
-            "Trading stopped: an error, see the console (F3). Arranged 1 of 3 shipments.")
+            "Trading stopped: an error, see the console (F3). Shipments arranged: 1 of 3.")
         eq("TR6 the check raising: logged", #logs_with(W.env, "simulated check failure"), 1)
 
         -- The trade itself gives no answer, or raises: not "no partner" and not a plain error, but unknown (the last
         -- shipment may have been arranged), the count the confirmed one.
-        local UNKNOWN = "Trading stopped: an error (F3). Arranged 1 of 3 shipments, maybe one more: check the map before "
-            .. "trying again."
+        local UNKNOWN = "Trading stopped: an error (F3). Shipments arranged: 1 of 3, maybe one more: check the map before "
+            .. "retrying."
         W = tr_world()
         started(W)
         rawset(W.trades.buyfood, "Update", function() W.calls[#W.calls + 1] = "trade:buyfood" end)
@@ -810,7 +810,7 @@ return function(h)
         W.addon_settings.OutpostTrade.Value = false
         qm_frame(W.env)
         eq("TR6 setting off mid-job: the message", last_message(W),
-            "Trading stopped: the Trade tab was turned off. Arranged 1 of 3 shipments.")
+            "Trading stopped: the Trade tab was turned off. Shipments arranged: 1 of 3.")
         eq("TR6 setting off mid-job: no more", W.amounts.wealth, 46)
 
         -- cl_reloadlua: LuaCs calls the "stop" hook while the old state still runs; its think hook is then gone.
@@ -818,7 +818,7 @@ return function(h)
         started(W)
         W.env.hooks.stop["QuartermasterOutpost.trade.stop"]()
         eq("TR6 the stop hook: the message", last_message(W),
-            "Trading stopped: the mod was reloaded. Arranged 1 of 3 shipments.")
+            "Trading stopped: the mod was reloaded. Shipments arranged: 1 of 3.")
         eq("TR6 the stop hook: stopped", tab().get_state().running, false)
 
         -- The tab breaks mid-job (here its tick throws, so the window turns it off): the job ends with the error first.
@@ -827,7 +827,7 @@ return function(h)
         tab().tick = function() error("simulated tick failure", 0) end
         qm_frame(W.env)
         eq("TR6 the tab broken mid-job: the message", last_message(W),
-            "Trading stopped: an error, see the console (F3). Arranged 1 of 3 shipments.")
+            "Trading stopped: an error, see the console (F3). Shipments arranged: 1 of 3.")
         eq("TR6 the tab broken mid-job: ended", tab().get_state().running, false)
         eq("TR6 the tab broken mid-job: no more", W.amounts.wealth, 46)
 
@@ -837,7 +837,7 @@ return function(h)
         Game.IsMultiplayer = true
         qm_frame(W.env)
         eq("TR6 multiplayer mid-job: the message", last_message(W),
-            "Trading stopped: single player only. Arranged 1 of 3 shipments.")
+            "Trading stopped: single player only. Shipments arranged: 1 of 3.")
         eq("TR6 multiplayer mid-job: no more", W.amounts.wealth, 46)
 
         -- Multiplayer by Yes: nothing starts, nothing said.
@@ -1118,10 +1118,10 @@ return function(h)
         click(sv, "buyore", "more")
         frames(W)
         eq("TR11 a cost with a half", sv.wealth_text, "Outpost Wealth: 50. The cart costs 18.5.")
-        eq("TR11 the footer", sv.cart_text, "Buy 4 shipments for 18.5 Wealth, sell 0")
+        eq("TR11 the footer", sv.cart_text, "Buy 4 for 18.5 Wealth, sell 0")
         sv.arrange.OnClicked()
         local box = W.env.message_boxes[#W.env.message_boxes]
-        eq("TR11 the box", box.text.SanitizedValue, "Arrange 4 buy shipments for 18.5 Wealth and 0 sell shipments?")
+        eq("TR11 the box", box.text.SanitizedValue, "Shipments to buy: 4 for 18.5 Wealth. Shipments to sell: 0. Arrange them?")
         box.Buttons[2].OnClicked()
         click(sv, "buyfood", "none")
         frames(W)
@@ -1133,25 +1133,25 @@ return function(h)
         click(sv, "sellfood", "more")
         frames(W)
         arrange(W, sv)
-        eq("TR11 the first", last_message(W), "Arranged 1 of 1 shipments.")
+        eq("TR11 the first", last_message(W), "Shipments arranged: 1 of 1.")
         W.env.advance(W.env.now + 3)
         frames(W, 2)
         click(sv, "sellore", "more")
         frames(W)
         arrange(W, sv)
-        eq("TR11 the same again within 10 s: (2)", last_message(W), "Arranged 1 of 1 shipments. (2)")
+        eq("TR11 the same again within 10 s: (2)", last_message(W), "Shipments arranged: 1 of 1. (2)")
         W.env.advance(W.env.now + 3)
         frames(W, 2)
         click(sv, "sellore", "more")
         frames(W)
         arrange(W, sv)
-        eq("TR11 and again: (3)", last_message(W), "Arranged 1 of 1 shipments. (3)")
+        eq("TR11 and again: (3)", last_message(W), "Shipments arranged: 1 of 1. (3)")
         W.env.advance(W.env.now + 11)
         frames(W, 2)
         click(sv, "sellore", "more")
         frames(W)
         arrange(W, sv)
-        eq("TR11 after 10 s: plain", last_message(W), "Arranged 1 of 1 shipments.")
+        eq("TR11 after 10 s: plain", last_message(W), "Shipments arranged: 1 of 1.")
 
         -- The game's text empty (Buy food) or missing (Sell ore), the good's name empty too: the readable name.
         W = tr_world()
@@ -1168,7 +1168,7 @@ return function(h)
         click(sv, "sellore", "more")
         frames(W)
         arrange(W, sv)
-        eq("TR11 the message", last_message(W), "Arranged 0 of 2 shipments. Buy food: no outpost nearby could sell more. "
+        eq("TR11 the message", last_message(W), "Shipments arranged: 0 of 2. Buy food: no outpost nearby could sell more. "
             .. "Sell ore: no outpost nearby could buy more.")
     end)
 

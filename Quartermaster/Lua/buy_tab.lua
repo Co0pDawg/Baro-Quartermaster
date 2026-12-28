@@ -87,7 +87,9 @@ M.BUY_STATUS_INTERVAL = 0.5
 M.BUY_BUTTON_PAD = 10
 M.BUY_GAP = 6
 M.BUY_QTY_WIDTH = 0.05
-M.BUY_NAME_MIN = 0.08
+M.BUY_NAME_MIN = 0.18
+-- The pixels kept between a row's name and the number after it, which may fill its cell up to the name's own padding.
+M.BUY_NAME_GAP = 6
 -- The panel's heights, as shares of it before its layout group stretches them to fill it: the list and the footer (ui.footer's
 -- 0.08) as they were before the header row. With BuyOwnedColumn on, the header row takes BUY_HEAD_SHARE and the list gives
 -- up that and the 0.01 gap the header adds, so the footer and the stretch factor stay as they were.
@@ -218,7 +220,6 @@ local function get_texts()
             buy_reading = text("quartermaster.buyreading", "Reading what the stores sell..."),
             buy_read_failed = text("quartermaster.buyreadfailed", "Could not read what the stores sell. See the console (F3)."),
             buy_empty = text("quartermaster.buyempty", "The stores here have nothing for sale."),
-            buy_stores = text("quartermaster.buystores", "[count] stores"),
             buy_reputation = text("quartermaster.buyreputation", "Needs [count] reputation with [faction]."),
             buy_reputation_unknown = text("quartermaster.buyreputationunknown", "Your reputation is too low here."),
             buy_all = text("quartermaster.buyall", "All"),
@@ -296,7 +297,6 @@ local function get_texts()
                 owned = text("quartermaster.buyheadowned", "Aboard"),
                 avail = { text("quartermaster.buyheadavail", "Stock"), text("quartermaster.buyheadavailshort", "Left"), },
                 price = { text("quartermaster.buyheadprice", "Price mk"), text("quartermaster.buyheadpriceshort", "mk"), },
-                store = text("quartermaster.buyheadstore", "Store"),
                 total = text("quartermaster.buyheadtotal", "Total mk"),
             },
             buy_not_sold = text("quartermaster.buynotsold", "None to buy here now."),
@@ -432,6 +432,11 @@ local function rep_text(line, texts)
     if rep.need == nil then return texts.buy_reputation_unknown end
     local faction = text("faction." .. rep.faction, rep.faction)
     return fill_tag(fill(texts.buy_reputation, math.floor(rep.need)), "faction", faction)
+end
+
+-- A row's or a line's name with why it cannot be bought after it (nil: it can); cut, the whole of it is the tooltip.
+local function with_why(name, why)
+    return why ~= nil and (name .. ": " .. why) or name
 end
 
 -- The purchase ------------------------------------------------------------------------------------------------------
@@ -926,25 +931,24 @@ end
 
 -- The columns of a row and of a line, each a share of its width, so a line's sit under its row's: the icon (the
 -- row) or an indent (a line), the name or the store, how many are aboard (BuyOwnedColumn on; a line has an empty
--- space there), how many are left, the price, the store or why it is greyed, the picker (buy_columns) and the total.
--- The text columns' shares add up to the same 0.42 with the aboard column as without it, so the name column is as wide
--- either way (OW3): the others give up what they had to spare. The header row (build_header) has these columns too, one
+-- space there), how many are left, the price, the picker (buy_columns) and the total. No column names a row's store:
+-- a type sold by two stores or more has a line for each, named there, and why one cannot be bought follows its name
+-- (with_why). The name column takes what the others leave. The header row (build_header) has these columns too, one
 -- block for each of a row's, so its titles sit over them. With the column on, the aboard cell holds its number alone
--- and the price and the total hold theirs without " mk": the header's titles ("Aboard", "Stock", "Price mk", "Store",
+-- and the price and the total hold theirs without " mk": the header's titles ("Aboard", "Stock", "Price mk",
 -- "Total mk") carry the words. What each column holds at each screen size, in the game's small font (Exo2-SemiBold, which
 -- the terminal font is scaled to: ui.lua, "The look") and its text blocks' padding (10 pixels each side; a right-aligned
 -- text ends that far from its block's right edge, GUITextBlock.SetTextPos), is the table in docs/development.md, "Buy list
 -- columns", which OW14 and OW20 check at six screens (3840x2160 is worked out only). The rules it uses:
 -- the left count, the price and the total are never cut (a number too wide for its column runs left into the one before
 -- it) and the aboard number is cut to its cell's whole width (its whole text is the tooltip), so each of them needs its
--- text's width, for the padding cancels between
--- right-aligned neighbours; the store is cut to its column less the padding, so it needs its text's width and 20; and the
--- row's total has the None button to its left, BUY_GAP away, so its text has the width less 4. Of the titles only
+-- text's width, for the padding cancels between right-aligned neighbours; and the row's total has the None button to its
+-- left, BUY_GAP away, so its text has the width less 4. Of the titles only
 -- "Stock" and "Price mk" sit beside another title (a right-aligned one on their left), so only they must fit their
--- column, less BUY_HEAD_GAP; "Aboard", "Store" and "Total mk" spill over blank blocks. A title that does not fit is its
+-- column, less BUY_HEAD_GAP; "Aboard" and "Total mk" spill over blank blocks. A title that does not fit is its
 -- shorter form ("Left", "mk") or "..." alone (head_title), the whole title its tooltip.
-local PLAIN_SHARES = { avail = 0.07, price = 0.1, note = 0.15, total = 0.1, owned = 0, }
-local OWNED_SHARES = { avail = 0.062, price = 0.088, note = 0.116, total = 0.09, owned = 0.064, }
+local PLAIN_SHARES = { avail = 0.07, price = 0.1, total = 0.1, owned = 0, }
+local OWNED_SHARES = { avail = 0.062, price = 0.088, total = 0.09, owned = 0.064, }
 M.BUY_OWNED_SHARES = OWNED_SHARES
 
 -- A label's width in pixels on a GUIButtonSmall (ui.button_px), BUY_BUTTON_PAD each side.
@@ -953,22 +957,21 @@ local function button_px(label)
 end
 
 -- The columns' shares of a row width pixels wide (the same for a row and a line, so their columns line up): { name,
--- owned (nil without the aboard column), avail, price, note, total, less, qty, more, all, none, gap }. The buttons keep
+-- owned (nil without the aboard column), avail, price, total, less, qty, more, all, none, gap }. The buttons keep
 -- their widths: the name column takes what is left; when that is less than BUY_NAME_MIN, the text columns (aboard,
--- left, price, store, total) give up the rest in proportion, so the row is never stretched below its buttons' widths.
+-- left, price, total) give up the rest in proportion, so the row is never stretched below its buttons' widths.
 local function buy_columns(width, texts, owned_on)
     local px = math.max(width, 1)
     local shares = owned_on and OWNED_SHARES or PLAIN_SHARES
     local cols = { qty = M.BUY_QTY_WIDTH, gap = M.BUY_GAP / px, less = button_px("-") / px, more = button_px("+") / px,
         all = button_px(texts.buy_all) / px, none = button_px(texts.buy_none) / px, avail = shares.avail,
-        price = shares.price, note = shares.note, total = shares.total, owned = owned_on and shares.owned or nil, }
+        price = shares.price, total = shares.total, owned = owned_on and shares.owned or nil, }
     local fixed = win.ROW_ICON_SIZE[1] + cols.less + cols.qty + cols.more + cols.all + cols.none + 6 * cols.gap
-    local texts_share = shares.avail + shares.price + shares.note + shares.total + shares.owned
+    local texts_share = shares.avail + shares.price + shares.total + shares.owned
     local room = 1 - fixed - M.BUY_NAME_MIN
     if room < texts_share then
         local k = math.max(room, 0) / texts_share
-        cols.avail, cols.price, cols.note, cols.total = shares.avail * k, shares.price * k, shares.note * k,
-            shares.total * k
+        cols.avail, cols.price, cols.total = shares.avail * k, shares.price * k, shares.total * k
         if owned_on then cols.owned = shares.owned * k end
         cols.name = M.BUY_NAME_MIN
     else
@@ -1016,10 +1019,10 @@ local function head_title(room, forms)
 end
 
 -- The header row's blocks, one for each of a data row's, in its order and at its shares (the same rounding), with the
--- titles in the aboard, left, price, store and total columns; the rest are blank, which a title that is wider than its
--- column spills over ("Aboard" to the left over the name, "Store" to the right and "Total mk" to the left over the
--- picker). The row is as wide as the list's rows (bv.width) and starts where they do, the list's padding in: a spacer of
--- that width before it. Made again when the width or the texts change.
+-- titles in the aboard, left, price and total columns; the rest are blank, which a title that is wider than its
+-- column spills over ("Aboard" to the left over the name, "Total mk" to the left over the picker). The row is as wide
+-- as the list's rows (bv.width) and starts where they do, the list's padding in: a spacer of that width before it.
+-- Made again when the width or the texts change.
 local function build_header(bv, texts)
     local cols = columns_of(bv, texts)
     local holder = bv.holder
@@ -1041,7 +1044,6 @@ local function build_header(bv, texts)
         owned = ui.block(row, cols.owned, "qm_buy_header_owned", GUI.Alignment.CenterRight),
         avail = ui.block(row, cols.avail, "qm_buy_header_avail", GUI.Alignment.CenterRight),
         price = ui.block(row, cols.price, "qm_buy_header_price", GUI.Alignment.CenterRight),
-        store = ui.block(row, cols.note, "qm_buy_header_store"),
     }
     -- The picker's gap, buttons and quantity as a row has them (buy_picker), blank.
     for _, share in ipairs({ cols.gap, cols.less, cols.gap, cols.qty, cols.gap, cols.more, cols.gap, cols.all, cols.gap,
@@ -1136,7 +1138,7 @@ local function money_writer(bv)
 end
 
 -- An item type's row: its icon, name, how many are aboard (BuyOwnedColumn), how many are left in all, the lowest price,
--- its store (one store) or how many stores, its picker for the type as a whole (set_row) and the total of its lines.
+-- its picker for the type as a whole (set_row) and the total of its lines.
 local function add_buy_head(bv, pid, icon, texts)
     local cols = columns_of(bv, texts)
     local layout = ui.row(bv.list, bv.width, ui.row_height(), "qm_buy_head:" .. pid)
@@ -1150,7 +1152,6 @@ local function add_buy_head(bv, pid, icon, texts)
     end
     entry.avail = ui.block(layout, cols.avail, "qm_buy_avail", GUI.Alignment.CenterRight)
     entry.price = ui.block(layout, cols.price, "qm_buy_price", GUI.Alignment.CenterRight)
-    entry.store = ui.block(layout, cols.note, "qm_buy_store")
     local function group_now()
         return buy_result ~= nil and buy_result.by_pid[pid] or nil
     end
@@ -1173,7 +1174,7 @@ local function add_buy_head(bv, pid, icon, texts)
     entry.total = ui.block(layout, cols.total, "qm_buy_row_total", GUI.Alignment.CenterRight)
     layout.Recalculate()
     entry.name_fit = ui.fit_of(entry.name)
-    entry.store_fit = ui.fit_of(entry.store)
+    entry.name_fit.width = math.max(entry.name_fit.width - M.BUY_NAME_GAP, 1)
     if entry.owned ~= nil then
         -- The number has the whole cell, not the cell less its padding: right-aligned, it reaches only as far left as the
         -- name's own padding, which the name's text (cut to its fit) never uses.
@@ -1194,7 +1195,6 @@ local function add_buy_line(bv, line, texts)
     if cols.owned ~= nil then ui.block(layout, cols.owned, nil) end -- under its row's aboard column
     entry.avail = ui.block(layout, cols.avail, "qm_buy_avail", GUI.Alignment.CenterRight)
     entry.price = ui.block(layout, cols.price, "qm_buy_price", GUI.Alignment.CenterRight)
-    entry.note = ui.block(layout, cols.note, "qm_buy_note")
     local picker = buy_picker(layout, "qm_buy_", cols, texts, {
         less = function() set_cart(key, (cart[key] or 0) - 1) end,
         more = function() set_cart(key, (cart[key] or 0) + 1) end,
@@ -1208,7 +1208,7 @@ local function add_buy_line(bv, line, texts)
     entry.total = ui.block(layout, cols.total, "qm_buy_total", GUI.Alignment.CenterRight)
     layout.Recalculate()
     entry.label_fit = ui.fit_of(entry.label)
-    entry.note_fit = ui.fit_of(entry.note)
+    entry.label_fit.width = math.max(entry.label_fit.width - M.BUY_NAME_GAP, 1)
     return entry
 end
 
@@ -1324,8 +1324,8 @@ local function owned_check()
 end
 
 -- A row's texts and buttons; nothing is formatted or written when the read, the texts, the cart and the cap are the
--- ones it last showed (the aboard cell has its own check, update_owned). One store: the row carries its line (its store,
--- or why it is greyed, and its text greyed).
+-- ones it last showed (the aboard cell has its own check, update_owned). One store: the row carries its line (why it is
+-- greyed, after the name, and its text greyed).
 local function update_buy_head(entry, group, texts)
     update_owned(entry, group, texts)
     local qty, money = 0, 0
@@ -1340,20 +1340,12 @@ local function update_buy_head(entry, group, texts)
         return
     end
     local max = row_max(group)
-    ui.set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
+    local why = group.n_lines == 1 and rep_text(group.lines[1], texts) or nil
+    ui.set_fit(entry, "name_text", entry.name, entry.name_fit, with_why(group.name, why))
     ui.set_number(entry, "avail_text", entry.avail, tostring(group.total))
     ui.set_number(entry, "price_text", entry.price, entry.money(group.best or group.lowest))
-    local store_text = fill(texts.buy_stores, group.n_lines)
-    local greyed = false
-    if group.n_lines == 1 then
-        local line = group.lines[1]
-        local why = rep_text(line, texts)
-        store_text = why ~= nil and (line.store_name .. ": " .. why) or line.store_name
-        greyed = why ~= nil
-    end
-    ui.set_fit(entry, "store_text", entry.store, entry.store_fit, store_text, group.n_lines > 1)
-    for _, field in ipairs({ "avail", "price", "store", }) do
-        ui.set_enabled(entry, field .. "_on", entry[field], not greyed)
+    for _, field in ipairs({ "name", "avail", "price", }) do
+        ui.set_enabled(entry, field .. "_on", entry[field], why == nil)
     end
     ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
     ui.set_number(entry, "total_text", entry.total, entry.money(money), 4)
@@ -1370,11 +1362,10 @@ local function update_buy_line(entry, line, texts)
     if entry.shown_version == buy_version and entry.shown_texts == texts and entry.shown_qty == qty then return end
     local max = line_max(line)
     local greyed = line.rep ~= nil
-    ui.set_fit(entry, "label_text", entry.label, entry.label_fit, line.store_name)
+    ui.set_fit(entry, "label_text", entry.label, entry.label_fit, with_why(line.store_name, rep_text(line, texts)))
     ui.set_number(entry, "avail_text", entry.avail, tostring(line.available))
     ui.set_number(entry, "price_text", entry.price, entry.money(line.price))
-    ui.set_fit(entry, "note_text", entry.note, entry.note_fit, rep_text(line, texts) or "")
-    for _, field in ipairs({ "label", "avail", "price", "note", }) do
+    for _, field in ipairs({ "label", "avail", "price", }) do
         ui.set_enabled(entry, field .. "_on", entry[field], not greyed)
     end
     ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
@@ -1396,18 +1387,19 @@ local function add_buy_info(bv, pid)
     return entry
 end
 
--- A type Suggest would fill that no store here sells, greyed in a narrowed list with no picker: its icon, name, Suggest's line and
--- "None to buy here now."
+-- A type Suggest would fill that no store here sells, greyed in a narrowed list with no picker: its icon, name (two
+-- thirds of a row's, for the two texts beside it to be whole), Suggest's line and "None to buy here now."
 local function add_buy_missing(bv, m, texts)
     local cols = columns_of(bv, texts)
     local layout = ui.row(bv.list, bv.width, ui.row_height(), "qm_buy_missing:" .. m.pid)
     local entry = { comp = layout, }
     local icon_size = win.ROW_ICON_SIZE
     if not ui.icon(layout, m.icon, icon_size, "qm_buy_icon") then ui.block(layout, icon_size[1], "qm_buy_no_icon") end
-    entry.name = ui.block(layout, cols.name, "qm_buy_name", nil, true)
-    local rest = math.max(1 - icon_size[1] - cols.name, 0)
-    entry.info = ui.block(layout, rest * 0.6, "qm_buy_info_text")
-    entry.note = ui.block(layout, rest * 0.4, "qm_buy_note")
+    local name_share = cols.name * 2 / 3
+    entry.name = ui.block(layout, name_share, "qm_buy_name", nil, true)
+    local rest = math.max(1 - icon_size[1] - name_share, 0)
+    entry.info = ui.block(layout, rest * 0.56, "qm_buy_info_text")
+    entry.note = ui.block(layout, rest * 0.44, "qm_buy_note")
     layout.Recalculate()
     for _, field in ipairs({ "name", "info", "note", }) do
         entry[field .. "_fit"] = ui.fit_of(entry[field])

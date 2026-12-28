@@ -135,7 +135,6 @@
   <quartermaster.buyreading>Reading what the stores sell...</quartermaster.buyreading>
   <quartermaster.buyreadfailed>Could not read what the stores sell. See the console (F3).</quartermaster.buyreadfailed>
   <quartermaster.buyempty>The stores here have nothing for sale.</quartermaster.buyempty>
-  <quartermaster.buystores>[count] stores</quartermaster.buystores>
   <quartermaster.buyreputation>Needs [count] reputation with [faction].</quartermaster.buyreputation>
   <quartermaster.buyreputationunknown>Your reputation is too low here.</quartermaster.buyreputationunknown>
   <quartermaster.buyall>All</quartermaster.buyall>
@@ -187,7 +186,6 @@
   <quartermaster.buyheadavailshort>Left</quartermaster.buyheadavailshort>
   <quartermaster.buyheadprice>Price mk</quartermaster.buyheadprice>
   <quartermaster.buyheadpriceshort>mk</quartermaster.buyheadpriceshort>
-  <quartermaster.buyheadstore>Store</quartermaster.buyheadstore>
   <quartermaster.buyheadtotal>Total mk</quartermaster.buyheadtotal>
   <quartermaster.buynotsold>None to buy here now.</quartermaster.buynotsold>
   <quartermaster.tabheal>Heal</quartermaster.tabheal>

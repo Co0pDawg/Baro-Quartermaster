@@ -25,7 +25,7 @@ per frame.
   1920x1080 share their fonts' sizes, but not the widths the footers were fitted to. With the font missing, or not measurable, each text keeps the font it had, in green.
 - **A text that would not fit.** Every character of the terminal font is as wide as a digit, the comma, the slash and the space too,
   which are narrow in Exo2. So a number with a comma can be wider than it was (`8,888` at 1280x720: 30 pixels, 26 before). A text
-  that is never cut (the numbers, a cart's text) and a text of the mod's own that was whole before (`12 stores`, a title) is drawn
+  that is never cut (the numbers, a cart's text) and a text of the mod's own that was whole before (a title) is drawn
   a little smaller while it does not fit its room, never narrower than it was before (`ui.scale_for`). So every number column holds
   what it held. A name is cut, never shrunk.
 - **Texts that scale themselves** (`AutoScaleHorizontal`: the Manifest's total, the Transfer counts): the game starts each new text at
@@ -47,13 +47,13 @@ the aboard column on.
 
 | Screen | Manifest | Sell | Buy | Transfer |
 |---|---|---|---|---|
-| 1280x720 | 18 (72%) | 19 (75%) | 2 (0%) | 14 (44%) |
-| 1366x768 | 17 (65%) | 17 (65%) | 2 (0%) | 13 (38%) |
-| 1600x900 | 20 (80%) | 21 (83%) | 3 (0%) | 16 (57%) |
-| 1920x1080 | 25 (91%) | 26 (93%) | 10 (16%) | 20 (80%) |
-| 2560x1440 | 27 (94%) | 28 (95%) | 18 (72%) | 21 (83%) |
-| 3440x1440 | 24 (90%) | 25 (91%) | 13 (38%) | 19 (75%) |
-| 3840x2160 | 25 (91%) | 26 (93%) | 18 (72%) | 20 (80%) |
+| 1280x720 | 18 (72%) | 19 (75%) | 7 (6%) | 14 (44%) |
+| 1366x768 | 17 (65%) | 17 (65%) | 7 (6%) | 13 (38%) |
+| 1600x900 | 20 (80%) | 21 (83%) | 11 (22%) | 16 (57%) |
+| 1920x1080 | 25 (91%) | 26 (93%) | 20 (80%) | 20 (80%) |
+| 2560x1440 | 27 (94%) | 28 (95%) | 28 (95%) | 21 (83%) |
+| 3440x1440 | 24 (90%) | 25 (91%) | 22 (86%) | 19 (75%) |
+| 3840x2160 | 25 (91%) | 26 (93%) | 27 (94%) | 20 (80%) |
 
 `OW28` checks the scale, the number columns and the labels of Buy at six of the screens, `TN17` and `OA3` the numbers and the cart
 texts of Sell, Trades and Transfer at all seven; `OW29`, `OA3` and `TN14` walk each screen's
@@ -61,9 +61,11 @@ built parts and check that every one is styled; `TN15` the texts that scale, `TN
 
 ## Buy list columns
 
-The Buy list's text columns (aboard, left, price, store and total) share 0.42 of the row, `OWNED_SHARES` in `Lua/buy_tab.lua`
-(`0.064, 0.062, 0.088, 0.116, 0.09`; without the aboard column `0.07, 0.10, 0.15, 0.10` for left, price, store and total), so the name
-column, what is left of the row after the icon, the buttons and their gaps, is as wide with the column as without it. The header row
+The Buy list's number columns (aboard, left, price and total) share 0.304 of the row, `OWNED_SHARES` in `Lua/buy_tab.lua`
+(`0.064, 0.062, 0.088, 0.09`; without the aboard column `0.07, 0.10, 0.10`, 0.27, for left, price and total), and the name column has
+what is left of the row after the icon, the buttons and their gaps. No column names the store: an item two stores or more sell has a
+line for each, named there, and why one cannot be bought follows its name (`Clown store: Needs 30 reputation with ...`, greyed). A name
+is cut `BUY_NAME_GAP` (6) pixels before its column's padding, so it never touches the number after it. The header row
 has a block for each of a row's, at the same shares. This is what each column holds, worked out offline: nothing here has been
 seen in the game except the 3440x1440 screenshot the model was calibrated on (its columns fall within about 5 pixels of the
 model's, the picker's buttons within a pixel), and the list's width at each size follows from the same rules.
@@ -80,45 +82,42 @@ model's, the picker's buttons within a pixel), and the list's width at each size
   comma, a slash or a space is drawn smaller where it would not fit, so it still fits where these widths do ("The terminal look").
 - **What a column needs.** The left count, the price and the total are never cut (a number too wide for its column runs left
   into the column before it), and the aboard number is cut to its cell's whole width (its whole text is the tooltip), so each
-  needs its text's width: the padding cancels between right-aligned neighbours. A text that is cut to its column less the
-  padding (a store's name, `12 stores`) needs its width and the text block's 10 pixels of padding each side. The row's total has
+  needs its text's width: the padding cancels between right-aligned neighbours. The row's total has
   the None button 6 pixels (`BUY_GAP`) to its left, so its text needs the column less 4. A title that must fit its column
   (**Stock**, **Price mk**: each sits beside another title) needs its width and `BUY_HEAD_GAP` (6); the other titles are written
   over the blank blocks beside them. A title none of whose forms fits shows `...` alone, not the start of its last form (`L...`
   for `Left` would say nothing, and which start fits depends on the font to the pixel). The prices and the totals are numbers
   with no unit (`1,500`).
-- **The squeeze.** The buttons keep their widths and the name column keeps 8% of the row at least (`BUY_NAME_MIN`); below that the
+- **The squeeze.** The buttons keep their widths and the name column keeps 18% of the row at least (`BUY_NAME_MIN`); below that the
   text columns give up the rest in proportion. This happens at 1280x720 and 1366x768 only.
 
-What each column holds with the aboard column on (digits are the widest digit; money is `d,ddd`, `ddd,ddd`...; the store column is
-its width less the padding):
+What each column holds with the aboard column on (digits are the widest digit; money is `d,ddd`, `ddd,ddd`...; the name
+is its column, of which the padding and the gap take 26):
 
-| Screen | Row | Font / SmallFont | Name | Aboard | Stock | Price and total | Store | Stock and price titles |
-|---|---|---|---|---|---|---|---|---|
-| 1280x720 | 406 | 12 / 10 | 32 px (the least) | 3 digits (`8/10` within a pixel) | 3 digits | 4 digits (`8,888`) | 20 px | `...` and `mk` |
-| 1366x768 | 434 | 14 / 12 | 35 px (the least) | 2 digits (`8/10` a pixel too wide) | 2 digits | 3 digits | 23 px | `...` and `mk` |
-| 1600x900 | 513 | 14 / 12 | 46 px | 4 digits, `10/10` (`99/99` 1 pixel too wide) | 3 digits | 5 digits (total 4) | 40 px | `Left` and `mk` |
-| 1920x1080 | 619 | 14 / 12 | 95 px | 4 digits, `99/99` | 4 digits | 6 digits (`888,888`) | 52 px | `Stock` and `Price mk` |
-| 2560x1440 | 833 | 16 / 14 | 183 px | 5 digits, `99/99` | 5 digits | 7 digits | 77 px | `Stock` and `Price mk` |
-| 3440x1440 | 833 | 21 / 17 | 156 px | 4 digits, `99/99` | 4 digits | 6 digits | 77 px | `Stock`, `Price mk` (on the edge: 67 pixels in 67) |
-| 3840x2160 | 1261 | 32 / 25 | 293 px | 5 digits, `99/99` | 4 digits | 6 digits | 126 px | `Stock` and `Price mk` |
+| Screen | Row | Font / SmallFont | Name | Aboard | Stock | Price and total | Stock and price titles |
+|---|---|---|---|---|---|---|---|
+| 1280x720 | 406 | 12 / 10 | 73 px (the least) | 3 digits (`8/10` within a pixel) | 3 digits | 4 digits (`8,888`) | `...` and `mk` |
+| 1366x768 | 434 | 14 / 12 | 78 px (the least) | 2 digits (`8/10` a pixel too wide) | 2 digits | 3 digits | `...` and `mk` |
+| 1600x900 | 513 | 14 / 12 | 105 px | 4 digits, `10/10` (`99/99` 1 pixel too wide) | 3 digits | 5 digits (total 4) | `Left` and `mk` |
+| 1920x1080 | 619 | 14 / 12 | 167 px | 4 digits, `99/99` | 4 digits | 6 digits (`888,888`) | `Stock` and `Price mk` |
+| 2560x1440 | 833 | 16 / 14 | 280 px | 5 digits, `99/99` | 5 digits | 7 digits | `Stock` and `Price mk` |
+| 3440x1440 | 833 | 21 / 17 | 253 px | 4 digits, `99/99` | 4 digits | 6 digits | `Stock`, `Price mk` (on the edge: 67 pixels in 67) |
+| 3840x2160 | 1261 | 32 / 25 | 439 px | 5 digits, `99/99` | 4 digits | 6 digits | `Stock` and `Price mk` |
 
-With **Aboard column on the Buy tab** off (the Buy list as it was before the column: 0.3.0), the same name column and:
+With **Aboard column on the Buy tab** off (no header, prices with `mk`), a name column 0.034 of the row wider
+(from 1600x900 up) and, at least:
 
-| Screen | Left | Price (with `mk`) | Total (with `mk`) | Store |
-|---|---|---|---|---|
-| 1280x720 | 3 digits | 3 digits | 2 digits | 31 px |
-| 1366x768 | 3 digits | 2 digits | 1 digit | 36 px |
-| 1600x900 | 4 digits | 3 digits | 3 digits | 57 px |
-| 1920x1080 | 5 digits | 4 digits | 4 digits | 73 px |
-| 2560x1440 | 6 digits | 6 digits | 6 digits | 105 px |
-| 3440x1440 | 5 digits | 4 digits | 4 digits | 105 px |
-| 3840x2160 | 5 digits | 4 digits | 4 digits | 169 px |
+| Screen | Left | Price (with `mk`) | Total (with `mk`) |
+|---|---|---|---|
+| 1280x720 | 3 digits | 3 digits | 2 digits |
+| 1366x768 | 3 digits | 2 digits | 1 digit |
+| 1600x900 | 4 digits | 3 digits | 3 digits |
+| 1920x1080 | 5 digits | 4 digits | 4 digits |
+| 2560x1440 | 6 digits | 6 digits | 6 digits |
+| 3440x1440 | 5 digits | 4 digits | 4 digits |
+| 3840x2160 | 5 digits | 4 digits | 4 digits |
 
-So the left count is one digit shorter than without the column from 1366x768 up, the store column about a quarter narrower
-(`Store` fits at 1600x900 and up, `Armory`, `9 stores` and `12 stores` at 1920x1080 and up; a name as long as `Outpost store` is
-cut sooner than before, at 2560x1440 for one; `Medical Supplies` and `Engineering Supplies` are cut at every size, with the column
-off too, though `Medical Supplies` at 2560x1440 is 110 pixels in 105 there, inside the model's error of about 5), and the price
+So the left count is one digit shorter than without the column from 1366x768 up, and the price
 and the total hold more digits, for the unit is gone. 1366x768 and 1600x900 are the tight sizes.
 
 A desired amount in the aboard cell (`8/10`, orange while short) is wider than a number by its slash and second number. It is
@@ -126,14 +125,14 @@ whole for `99/99` from 1920x1080 up (34 pixels in a cell of 40 there, 69 in 81 a
 33), and at 1280x720 `8/10` is within a pixel of its cell (21 in 22), at 1366x768 a pixel over (25 in 24). A text the cell is too
 narrow for ends in `...` and its tooltip says it whole (`8 aboard, 10 desired.`).
 
-What is cut and what is not: the aboard number, a store's name or count, and a title that does not fit end in `...` (a title in
+What is cut and what is not: the aboard number, a name (an item's or a store's), and a title that does not fit end in `...` (a title in
 `...` alone) with the whole text on hover; the left count, the price and the total are never cut, so one that is too wide for its
 column (more digits than the tables above) runs left into the column before it.
 
 `OW14` checks each column's width at six of the screens (1280x720 to 3440x1440; 3840x2160 is worked out here only) against what
 its text needs, from the numbers in `OW_SCREENS` in `tests/run_tests.lua` (the real widths of the picker's labels at each size,
 and the text widths above); `OW20` checks which titles show at each (`Price mk` at 3440x1440 is left out: it is on the edge).
-A new share set must keep the sum at 0.42, so the name column does not move.
+`OW30` checks the gap between a name and the number after it.
 
 ### Pinned-first order
 
