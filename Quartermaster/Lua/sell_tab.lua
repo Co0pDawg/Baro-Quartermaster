@@ -17,6 +17,7 @@ local core = SBQ.core
 local shared = SBQ.shared
 local sell = dofile(SBQ.Path .. "/Lua/sell.lua")
 local materials = dofile(SBQ.Path .. "/Lua/materials.lua")
+local outpost = dofile(SBQ.Path .. "/Lua/outpost.lua")
 
 local M = {}
 M.sell = sell
@@ -26,6 +27,7 @@ M.materials = materials
 -- errors are logged under ("Sell.render", ...).
 M.id = "sell"
 M.name = "Sell"
+M.menu_order = 1
 -- The Sell list's work one frame does at most (seconds of the window's clock): building rows and lines and bringing
 -- their texts up to date stop once it has passed, after one row at least.
 M.SELL_FRAME_BUDGET = 0.003
@@ -77,7 +79,7 @@ local frame_on, frame_quick, frame_suggest = false, false, false
 -- Whether a sale may be made now (sell.status: state, ctx) and when that was checked; the read in progress, the last
 -- complete one (sell.read_step's result) and when the last read ended (sell_read_at); the cart ({ [line key] = qty }),
 -- shared by every window; and the allocation of the cart over the stores for that result and cart.
-local sell_state, sell_ctx, sell_checked = "off", nil, nil
+local sell_state, sell_ctx, sell_checked, sell_docked = "off", nil, nil, false
 local sell_read, sell_result, sell_read_at = nil, nil, nil
 local sell_version = 0 -- bumped with sell_result
 local sell_read_failed = false -- the last read threw (sell_result is then nil): the list says it could not be read
@@ -142,6 +144,8 @@ local function get_texts()
         texts_cache = {
             -- The tab's button and its tooltips by sell.status's state.
             tab_sell = text("quartermaster.tabsell", "Sell"),
+            menu_sell = text("quartermaster.menusell", "SELL"),
+            strip_sell = text("quartermaster.stripsell", "SELL"),
             sell = {
                 ok = text("quartermaster.selltab", "Sell items from the sub to this outpost's stores."),
                 unavailable = text("quartermaster.sellunavailable",
@@ -151,6 +155,15 @@ local function get_texts()
                     "Selling works only while the sub is docked at a friendly outpost with a store."),
                 permission = text("quartermaster.sellpermission", "You do not have permission to sell the sub's items."),
                 merchant = text("quartermaster.sellmerchant", "Stand next to a merchant to sell."),
+            },
+            sell_note = {
+                ok = text("quartermaster.sellnoteok", "sell to this outpost's stores"),
+                unavailable = text("quartermaster.sellnoteunavailable", "not available"),
+                campaign = text("quartermaster.sellnotecampaign", "campaign only"),
+                outpost = text("quartermaster.sellnoteoutpost", "not docked"),
+                no_store = text("quartermaster.sellnotenostore", "no friendly store here"),
+                permission = text("quartermaster.sellnotepermission", "no permission"),
+                merchant = text("quartermaster.sellnotemerchant", "stand by a merchant"),
             },
             sell_reading = text("quartermaster.sellreading", "Reading what can be sold..."),
             sell_read_failed = text("quartermaster.sellreadfailed", "Could not read what can be sold. See the console (F3)."),
@@ -1212,7 +1225,7 @@ local function take_sell_result(result)
 end
 
 local function reset_sell()
-    sell_state, sell_ctx, sell_checked = "off", nil, nil
+    sell_state, sell_ctx, sell_checked, sell_docked = "off", nil, nil, false
     sell_read, sell_result, sell_read_at = nil, nil, nil
     sell_read_failed, sell_list_time, sell_left = false, 0, false
     sell_version = sell_version + 1
@@ -1250,6 +1263,12 @@ local function step_sell_status(now)
         sell_version = sell_version + 1
     end
     sell_state, sell_ctx = state, ctx
+    if state == "outpost" then
+        local ok_d, docked = pcall(outpost.is_docked_at_outpost)
+        sell_docked = ok_d and docked == true
+    else
+        sell_docked = false
+    end
 end
 
 -- A list call slower than sell.SLOW_LIST, said once per load with the read's numbers.
@@ -1305,6 +1324,14 @@ function M.label()
     return get_texts().tab_sell
 end
 
+function M.menu_label()
+    return get_texts().menu_sell
+end
+
+function M.strip_label()
+    return get_texts().strip_sell
+end
+
 -- The tooltip once the window has turned the tab off (it threw).
 function M.unavailable()
     return get_texts().sell.unavailable
@@ -1333,14 +1360,20 @@ function M.state(now)
         step_sell_status(now)
     elseif sell_state ~= "off" then
         -- Off: checked again as soon as it is back on, so the tab comes back at once.
-        sell_state, sell_ctx, sell_read, sell_checked = "off", nil, nil, nil
+        sell_state, sell_ctx, sell_read, sell_checked, sell_docked = "off", nil, nil, nil, false
     end
     frame_suggest = frame_on and switch_on(M.SUGGEST_SETTING)
     frame_quick = frame_on and switch_on(M.QUICK_SELL_SETTING)
     local texts = get_texts()
     local tip = texts.sell[sell_state] or texts.sell.unavailable
     if sell_state == "off" then return "hidden", tip end
-    return sell_state == "ok" and "ok" or "greyed", tip
+    local note
+    if sell_state == "outpost" then
+        note = sell_docked and texts.sell_note.no_store or texts.sell_note.outpost
+    else
+        note = texts.sell_note[sell_state] or texts.sell_note.unavailable
+    end
+    return sell_state == "ok" and "ok" or "greyed", tip, note
 end
 
 -- Suggest needs a complete Manifest count: with its switch on, the window finishes a count in flight while it has
@@ -1441,6 +1474,7 @@ function M.install(window)
     suggest.key, suggest.version, suggest.counted, suggest.prefs_key = false, 0, false, false
     materials.install(win)
     sell.install(win.try)
+    pcall(outpost.install)
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
     return win.add_tab(M)
 end

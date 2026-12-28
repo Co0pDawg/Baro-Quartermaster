@@ -25,16 +25,34 @@
 --   name          string: the context its errors are logged under ("<name>.render", ...).
 --   label()       its button's text, read when a window's buttons are built.
 --   state(now)    once a frame while a window is open, the tab's only cost while it is not shown: "hidden" (its
---                 switch off, or nothing to show here: the button hidden and its row laid out again), "greyed" (on but not usable now: the
---                 button greyed) or "ok", and the button's tooltip (why, when greyed).
+--                 switch off in the settings: the button and menu line hidden), "greyed" (on but not usable now:
+--                 greyed in the bar/strip and dimmed on the menu) or "ok", the tooltip (why, when greyed), and an
+--                 optional short note for the Outpost menu line's right side (greyed with no note shows the tooltip
+--                 cut to the column, ui.cut_text, with the whole text as tooltip).
 --   unavailable() the tooltip once the window has turned the tab off.
---   build(view)   its panel, built the first time view shows it: a table whose panel is a GUI component in
---                 view.body beside the category column (size 1 - CATEGORY_COLUMN_WIDTH by 1), built hidden with
---                 IgnoreLayoutGroups; the window shows it in place of the Manifest's list. Its list, when it has one,
---                 is scrolled to the top when the category changes.
---   render(view, panel)  one frame of its panel's redraw while view shows it, within its own time budget; returns
---                 whether the redraw is left to finish.
+--   build(view)   its panel, built the first time view shows it (not needed when menu_only is true): a table whose
+--                 panel is a GUI component in view.body beside the category column (size 1 - CATEGORY_COLUMN_WIDTH by
+--                 1, or 1 by 1 when plain is true), built hidden with IgnoreLayoutGroups; the window shows it in place
+--                 of the Manifest's list. Its list, when it has one, is scrolled to the top when the category changes.
+--   render(view, panel)  one frame of its panel's redraw while view shows it (not needed when menu_only is true),
+--                 within its own time budget; returns whether the redraw is left to finish.
 --   Optional:
+--   is_menu       true for the Outpost menu tab: the top bar shows Manifest, Item Finder and it, hiding every other
+--                 tab module's bar button; if no menu tab loaded or it broke, the bar falls back to showing every
+--                 non-menu_only tab module as before.
+--   menu_order    number ordering lines on the Outpost menu and sibling buttons on the strip (sell 1, buy 2, heal 3,
+--                 transfer 4, trade 5, manager 6; absent: after numbered tabs, in add order).
+--   menu_label()  the line's label on the Outpost menu (absent: label() in capitals).
+--   strip_label() the button's label on the sub-screen strip (absent: menu_label(), else label() in capitals).
+--   plain         true to hide the search row and category column (taking no space) while this tab is shown.
+--   menu_only     true for an action on the Outpost menu that is never a screen (no build/render needed, never in the
+--                 top bar or strip).
+--   back_key      true when key 0 returns to the Outpost menu from this tab (strip back button reads "< [0] OUTPOST").
+--   menu_read(now, shown)  called while any window shows the menu (for non-hidden tabs, within their own budget), then
+--                 once with shown false when no window shows the menu or the tab hides.
+--   menu_status() list of { name, value } entries shown in the Outpost menu's status area (nil/empty when none).
+--   ask()         for a menu_only action: returns question_text, opaque offer[, cancel_text], or nil and a reason.
+--   confirm(offer)  runs the confirmed offer; returns log_line and whether it is a warning.
 --   read(now, shown)     after state, each frame the tab is the one that reads, with shown true (a window shows it,
 --                 its state is "ok" and its view needs no Manifest count; only one tab reads in a frame, and two such
 --                 tabs, in two windows, take turns a frame each; a frame a tab reads counts no Manifest for it), within
@@ -124,6 +142,7 @@ local manifest = dofile(SBQ.Path .. "/Lua/manifest.lua")
 local locate = dofile(SBQ.Path .. "/Lua/locate.lua")
 local item_prefs = dofile(SBQ.Path .. "/Lua/item_prefs.lua")
 local ui = dofile(SBQ.Path .. "/Lua/ui.lua")
+local terminal = dofile(SBQ.Path .. "/Lua/terminal.lua")
 ui.set_separator(manifest.HEADER_SEPARATOR)
 
 local M = {}
@@ -131,6 +150,8 @@ M.manifest = manifest
 M.locate = locate
 M.item_prefs = item_prefs
 M.ui = ui
+M.terminal = terminal
+SBQ.terminal = terminal
 
 M.TABLET_ID = manifest.TABLET_ID
 M.REFRESH_INTERVAL = 1.0 -- seconds from the end of one pass (finishing included) to the next, while a window is open
@@ -188,6 +209,9 @@ M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
 -- Finder 103 pixels of its 108, so with every tab on the labels are drawn slightly smaller there
 -- (AutoScaleHorizontal). The window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
 M.ROOT_SIZE = { 0.92, 0.9, }
+M.HEADER_HEIGHT = 0.08
+M.STRIP_HEIGHT = 0.055
+M.SEARCH_HEIGHT = 0.07
 M.HEADER_TITLE_WIDTH = 0.36
 M.HEADER_TAB_WIDTH = 0.18
 M.HEADER_CLOSE_WIDTH = 0.1
@@ -222,7 +246,8 @@ for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame",
     "is_hotkey", "tab", "finder_state", "locate_on", "pins_on", "amounts_on", "amounts_left", "entries", "placeholders", "note",
     "layout", "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate",
-    "rendered_pins", "root",
+    "rendered_pins", "root", "header", "strip", "strip_group", "strip_back", "strip_buttons", "strip_row", "strip_laid_px",
+    "strip_back_text", "root_strip_on", "root_search_on",
     "tab_buttons", "tab_seen", "close_button", "row", "group", "laid_px", "search", "body", "category_column",
     "category_buttons", "list",
     "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_ids",
@@ -293,6 +318,8 @@ local tab_status = {}
 local broken = {}
 local last_reader = nil
 local last_readers = {}
+local last_menu_readers = {}
+local strip = { ordered = nil, menu_a = {}, menu_b = {}, } -- menu/strip helpers (kept in one table for Lua's 200-local limit)
 -- The places (M.add_place), in the order added; by id; each one's this-frame status ({ [id] = { ok, sub, finder } }); the ones
 -- that threw ({ [id] = true }); the listed place's id and its sub (nil for the submarine); whether any place is "ok"; and
 -- a version bumped whenever which places are "ok", or the listed one, changes (each window's switch follows it).
@@ -415,6 +442,9 @@ local function get_texts()
                 "Could not look for a Quartermaster Tablet. See the console (F3)."),
             -- A tab module's tooltip once the window turned it off, when the tab gives none.
             tab_unavailable = text("quartermaster.tabunavailable", "Not available. See the console (F3)."),
+            -- The sub-screen strip's back button ("< OUTPOST", or "< [0] OUTPOST" on Manage).
+            strip_back = text("quartermaster.stripback", "< OUTPOST"),
+            strip_back_key = text("quartermaster.stripbackkey", "< [0] OUTPOST"),
             -- The condition states' words (manifest.CONDITION_STATES).
             conditions = {
                 empty = text("quartermaster.condempty", "empty"),
@@ -981,13 +1011,179 @@ local function fit_tab_rows(view)
     for _, set in ipairs(tab_sets(view)) do
         if set.laid_px ~= set.group.Rect.Width then layout_row(set) end
     end
+    if view.strip ~= nil and view.strip.Visible == true and view.strip_laid_px ~= view.strip_group.Rect.Width then
+        strip.layout(view)
+    end
+end
+
+-- The active menu tab (is_menu == true and not broken), or nil when none loaded or it broke (fallback to full bar).
+function strip.active_menu()
+    for i = 1, #tabs do
+        local tab = tabs[i]
+        if tab.is_menu == true and broken[tab.id] == nil then return tab end
+    end
+    return nil
+end
+
+-- Non-menu tabs sorted by menu_order ascending, with tabs lacking a numeric menu_order after them in add order.
+-- Cached until M.add_tab adds a tab (or M.install resets).
+function strip.ordered_tabs()
+    if strip.ordered ~= nil then return strip.ordered end
+    local list = {}
+    local idx = {}
+    local n = 0
+    for i = 1, #tabs do
+        local tab = tabs[i]
+        if tab.is_menu ~= true then
+            n = n + 1
+            list[n] = tab
+            idx[tab] = i
+        end
+    end
+    table.sort(list, function(a, b)
+        local oa = type(a.menu_order) == "number" and a.menu_order or math.huge
+        local ob = type(b.menu_order) == "number" and b.menu_order or math.huge
+        if oa ~= ob then return oa < ob end
+        return idx[a] < idx[b]
+    end)
+    strip.ordered = list
+    return list
+end
+
+local tab_call
+
+-- Label for a tab on the sub-screen strip: strip_label(), else menu_label(), else label() in capitals.
+function strip.label_for(tab)
+    local lbl = tab.strip_label ~= nil and tab_call(tab, "strip_label") or nil
+    if type(lbl) == "string" and lbl ~= "" then return lbl end
+    lbl = tab.menu_label ~= nil and tab_call(tab, "menu_label") or nil
+    if type(lbl) == "string" and lbl ~= "" then return lbl end
+    lbl = tab_call(tab, "label")
+    if type(lbl) == "string" and lbl ~= "" then return string.upper(lbl) end
+    return string.upper(tab.id)
+end
+
+-- Lays out the sub-screen strip from each part's share before Recalculate, resetting TextScale to 1.0.
+function strip.layout(view)
+    local group = view.strip_group
+    if group == nil then return end
+    view.strip_laid_px = group.Rect.Width
+    for _, part in ipairs(view.strip_row) do
+        part[1].RectTransform.RelativeSize = Vector2(part[2], 1.0)
+    end
+    group.Recalculate()
+    for _, part in ipairs(view.strip_row) do
+        if part.is_btn and part[1].Visible then
+            pcall(function() part[1].TextBlock.TextScale = 1.0 end)
+        end
+    end
+end
+
+-- Applies terminal colours to a strip button according to its state ("on", "ok", "dim").
+function strip.style_button(entry, mode)
+    if entry.mode == mode then return end
+    entry.mode = mode
+    local b = entry.button
+    local c = terminal.colors()
+    pcall(function()
+        if mode == "on" then
+            b.Color = c.GREEN
+            b.HoverColor = c.GREEN
+            b.PressedColor = c.GREEN
+            b.SelectedColor = c.GREEN
+            local tc = c.ON_TEXT
+            b.TextBlock.OverrideTextColor(tc)
+            b.TextBlock.PressedTextColor = tc
+            b.TextBlock.HoverSelectedTextColor = tc
+        elseif mode == "ok" then
+            b.Color = c.CLEAR
+            b.HoverColor = c.HOVER
+            b.PressedColor = c.HOVER
+            b.SelectedColor = c.CLEAR
+            local tc = c.GREEN
+            b.TextBlock.OverrideTextColor(tc)
+            b.TextBlock.PressedTextColor = tc
+            b.TextBlock.HoverSelectedTextColor = tc
+        else
+            b.Color = c.CLEAR
+            b.HoverColor = c.CLEAR
+            b.PressedColor = c.CLEAR
+            b.SelectedColor = c.CLEAR
+            local tc = c.DIM
+            b.TextBlock.OverrideTextColor(tc)
+            b.TextBlock.PressedTextColor = tc
+            b.TextBlock.HoverSelectedTextColor = tc
+        end
+    end)
+end
+
+-- Updates the sub-screen strip's back label, sibling buttons (shown/dimmed/selected/tooltips) and layout.
+function strip.update(view)
+    if view.strip == nil then return end
+    local texts = get_texts()
+    local module = tab_by_id[view.tab]
+    local back_text = (module ~= nil and module.back_key == true) and texts.strip_back_key or texts.strip_back
+    local changed = false
+    if view.strip_back_text ~= back_text then
+        view.strip_back_text = back_text
+        view.strip_back.Text = make_raw_lstring(back_text)
+        changed = true
+    end
+    for _, entry in ipairs(view.strip_buttons) do
+        local id = entry.id
+        local seen = view.tab_seen[id]
+        local state, tip = seen ~= nil and seen.state or "hidden", seen ~= nil and seen.tip or ""
+        if broken[id] ~= nil then state, tip = "greyed", broken[id] end
+        local visible = state ~= "hidden"
+        if entry.visible ~= visible then
+            entry.visible = visible
+            entry.button.Visible = visible
+            entry.button.IgnoreLayoutGroups = not visible
+            changed = true
+        end
+        local on = view.tab == id
+        entry.button.Selected = on
+        entry.button.Enabled = state == "ok"
+        if entry.tip ~= tip then
+            entry.tip = tip
+            entry.button.ToolTip = make_rich_string(tip, false)
+        end
+        strip.style_button(entry, on and "on" or (state == "ok" and "ok" or "dim"))
+    end
+    if changed then try("strip.layout", function() strip.layout(view) end) end
+end
+
+-- Shows or hides the strip and the search row on view.root, resetting vertical shares before Recalculate so the header
+-- keeps its height and body takes all freed space.
+function strip.layout_root(view)
+    local menu = strip.active_menu()
+    local module = tab_by_id[view.tab]
+    local strip_on = menu ~= nil and module ~= nil and module.is_menu ~= true
+    local plain = module ~= nil and module.plain == true
+    local search_on = not plain
+    local search_comp = view.place_row or view.search
+    if not search_on then pcall(function() view.search.Deselect() end) end
+    view.strip.Visible = strip_on
+    view.strip.IgnoreLayoutGroups = not strip_on
+    search_comp.Visible = search_on
+    search_comp.IgnoreLayoutGroups = not search_on
+    if view.place_row ~= nil then view.search.Visible = search_on end
+    view.header.RectTransform.RelativeSize = Vector2(1.0, M.HEADER_HEIGHT)
+    view.strip.RectTransform.RelativeSize = Vector2(1.0, strip_on and M.STRIP_HEIGHT or 0)
+    search_comp.RectTransform.RelativeSize = Vector2(1.0, search_on and M.SEARCH_HEIGHT or 0)
+    local body_h = 1.0 - M.HEADER_HEIGHT - (strip_on and M.STRIP_HEIGHT or 0) - (search_on and M.SEARCH_HEIGHT or 0)
+    view.body.RectTransform.RelativeSize = Vector2(1.0, body_h)
+    view.root_strip_on, view.root_search_on = strip_on, search_on
+    view.root.Recalculate()
 end
 
 -- Highlights the shown tab's button on both frames. The Item Finder's is greyed when it cannot be shown, with why, and
--- hidden with the FinderTab switch off; a tab module's as its state (tab_seen, its state check's) says: hidden, greyed
--- with why, or live; greyed for good once the window turned it off.
+-- hidden with the FinderTab switch off. When an active menu tab (is_menu) is present, the top bar shows Manifest, Item
+-- Finder and the menu tab (highlighted while on the menu or any sub-screen) and hides every other tab module's bar
+-- button; if no menu tab loaded or it broke, every non-menu_only tab module's bar button shows as a fallback.
 local function update_tab_buttons(view)
     local texts = get_texts()
+    local menu = strip.active_menu()
     for _, set in ipairs(tab_sets(view)) do
         set.manifest.Selected = view.tab == M.TAB_MANIFEST
         set.finder.Selected = view.tab == M.TAB_FINDER
@@ -1001,31 +1197,53 @@ local function update_tab_buttons(view)
             if broken[id] ~= nil then state, tip = "greyed", broken[id] end
             local button = set[id]
             if button ~= nil then
-                button.Selected = view.tab == id
+                local visible
+                if menu ~= nil then
+                    if tab == menu then
+                        button.Selected = view.tab == id or tab_by_id[view.tab] ~= nil
+                        visible = state ~= "hidden"
+                    else
+                        button.Selected = view.tab == id
+                        visible = false
+                    end
+                else
+                    button.Selected = view.tab == id
+                    visible = tab.is_menu ~= true and state ~= "hidden"
+                end
                 button.Enabled = state == "ok"
                 button.ToolTip = make_rich_string(tip, false)
-                if show_button(set, id, state ~= "hidden") then changed = true end
+                if show_button(set, id, visible) then changed = true end
             end
         end
         if changed then try("tabs.layout", function() layout_row(set) end) end
     end
+    strip.update(view)
 end
 
--- A tab module's panel shown in place of the Manifest's list while view shows that tab, else the list again, in the
--- same body row, so the search box and the category buttons serve every tab.
+-- A tab module's panel shown in place of the Manifest's list while view shows that tab, else the list again. Plain
+-- tabs hide the search row and category column (taking no space); non-menu tab modules show the strip under the header.
 local function show_panels(view)
-    local on_module = tab_by_id[view.tab] ~= nil
+    local module = tab_by_id[view.tab]
+    local on_module = module ~= nil
+    local plain = on_module and module.plain == true
+    view.category_column.Visible = not plain
+    view.category_column.IgnoreLayoutGroups = plain
+    view.category_column.RectTransform.RelativeSize = Vector2(M.CATEGORY_COLUMN_WIDTH, 1.0)
     view.list.Visible = not on_module
     view.list.IgnoreLayoutGroups = on_module
+    view.list.RectTransform.RelativeSize = Vector2(1.0 - M.CATEGORY_COLUMN_WIDTH, 1.0)
     for _, tab in ipairs(tabs) do
         local p = view[tab.id]
         if p ~= nil then
             local on = view.tab == tab.id
             p.panel.Visible = on
             p.panel.IgnoreLayoutGroups = not on
+            p.panel.RectTransform.RelativeSize = Vector2(tab.plain == true and 1.0 or (1.0 - M.CATEGORY_COLUMN_WIDTH), 1.0)
         end
     end
+    strip.layout_root(view)
     view.body.Recalculate()
+    strip.update(view)
 end
 
 local update_category_buttons
@@ -1034,22 +1252,24 @@ local set_place
 
 -- Calls a tab module's function (the contract's what) under the window's guard: one that throws turns the tab off for
 -- this load (break_tab). Nothing for a tab turned off, or one without that (optional) function.
-local function tab_call(tab, what, ...)
+tab_call = function(tab, what, ...)
     local fn = tab[what]
     if fn == nil or broken[tab.id] ~= nil then return nil end
-    local ok, a, b = pcall(fn, ...)
-    if ok then return a, b end
+    local ok, a, b, c = pcall(fn, ...)
+    if ok then return a, b, c end
     break_tab(tab, what, a)
     return nil
 end
 
 -- Shows a tab: the Item Finder's only when the view's finder can be shown (finder_state "ok"), a tab module's only when
--- its state is "ok" (its panel built the first time: the contract's build), else the Manifest.
+-- its state is "ok" and it is not menu_only (its panel built the first time: the contract's build), else the Manifest.
 local function show_tab(view, tab)
     local f = view.finder
     if tab == M.TAB_FINDER and (f == nil or view.finder_state ~= "ok") then tab = M.TAB_MANIFEST end
     local module = tab_by_id[tab]
-    if module ~= nil and (broken[tab] ~= nil or view.tab_seen[tab].state ~= "ok") then tab, module = M.TAB_MANIFEST, nil end
+    if module ~= nil and (module.menu_only == true or broken[tab] ~= nil or view.tab_seen[tab].state ~= "ok") then
+        tab, module = M.TAB_MANIFEST, nil
+    end
     if module ~= nil and view[tab] == nil then
         local panel = tab_call(module, "build", view)
         if type(panel) == "table" and panel.panel ~= nil then
@@ -1087,10 +1307,12 @@ local function show_tab(view, tab)
 end
 
 -- A tab module that threw: logged once (its name and the call), turned off for this load (greyed with its unavailable
--- tooltip), its yes/no box closed, and every window on it back on the Manifest; the other tabs keep working.
+-- tooltip), its yes/no box closed, and every window on it back on the Manifest; the other tabs keep working. If the
+-- menu module breaks, every window falls back to the full top bar and hides the strip.
 break_tab = function(tab, what, err)
     if broken[tab.id] ~= nil then return end
     log_error_once(tab.name .. "." .. what, err)
+    terminal.disarm(tab.id)
     local ok, tip = pcall(tab.unavailable)
     broken[tab.id] = (ok and type(tip) == "string") and tip or get_texts().tab_unavailable
     tab_status[tab.id] = nil
@@ -1099,7 +1321,12 @@ break_tab = function(tab, what, err)
     for _, view in pairs(views) do all[#all + 1] = view end
     if hotkey_view ~= nil then all[#all + 1] = hotkey_view end
     for _, view in ipairs(all) do
-        if view.tab == tab.id then show_tab(view, M.TAB_MANIFEST) else update_tab_buttons(view) end
+        if view.tab == tab.id then
+            show_tab(view, M.TAB_MANIFEST)
+        else
+            update_tab_buttons(view)
+            if tab.is_menu == true then strip.layout_root(view) end
+        end
     end
 end
 
@@ -1125,8 +1352,10 @@ local function add_tab_buttons(set, parent_rt, on_pick)
     local texts = get_texts()
     local specs = { { M.TAB_MANIFEST, texts.tab_manifest, }, { M.TAB_FINDER, texts.tab_finder, }, }
     for _, tab in ipairs(tabs) do
-        local label = tab_call(tab, "label")
-        specs[#specs + 1] = { tab.id, type(label) == "string" and label or tab.id, }
+        if tab.menu_only ~= true then
+            local label = tab_call(tab, "label")
+            specs[#specs + 1] = { tab.id, type(label) == "string" and label or tab.id, }
+        end
     end
     local total = 0
     for _, spec in ipairs(specs) do
@@ -1297,6 +1526,7 @@ end
 -- On a tab module the same for its list (its count).
 update_category_buttons = function(view)
     local module = tab_by_id[view.tab]
+    if module ~= nil and module.plain == true then return end
     for _, cb in ipairs(view.category_buttons) do
         local selected = cb.flag == view.category
         cb.button.Selected = selected
@@ -1348,6 +1578,7 @@ end
 -- Sizes the category buttons again when their column's width or height changed (the window's size or the
 -- resolution): one read of the column's size per open window per frame.
 local function fit_category_buttons(view)
+    if view.category_column.Visible ~= true then return end
     local rect = view.category_column.Rect
     if rect.Width == view.column_width and rect.Height == view.column_height then return end
     view.column_width, view.column_height = rect.Width, rect.Height
@@ -1406,6 +1637,123 @@ local keep_bar_space = ui.keep_bar_space
 -- walk (the redraw in progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state,
 -- rendered_category, rendered_locate (locate.version), rendered_pins (item_prefs.version) (what the redraw in progress,
 -- or the last one, was for) }.
+
+-- Calls a tab's state(now) and updates its tab_status entry in place (hoisted out of tick: zero closures per frame).
+function strip.poll_state(tab, now)
+    local state, tip, note = tab_call(tab, "state", now)
+    if broken[tab.id] == nil then
+        if state ~= "ok" and state ~= "greyed" then state = "hidden" end
+        local st = tab_status[tab.id]
+        if st == nil then
+            st = {}
+            tab_status[tab.id] = st
+        end
+        st.state = state
+        st.tip = type(tip) == "string" and tip or ""
+        st.note = type(note) == "string" and note or nil
+    end
+end
+
+-- Builds the sub-screen strip (under the header, hidden on Manifest/Outpost/fallback): "< OUTPOST" on the left, a
+-- spacer, and one button per non-menu_only tab module in menu_order on the right. Built at STRIP_HEIGHT and hidden
+-- afterwards so no label is sized against a zero-height parent.
+function strip.build(view)
+    local texts = get_texts()
+    local c = terminal.colors()
+    local font = terminal.mono_font()
+    local bar = GUI.Frame(GUI.RectTransform(Vector2(1.0, M.STRIP_HEIGHT), view.root.RectTransform), nil)
+    bar.UserData = "qm_strip"
+    bar.CanBeFocused = false
+    pcall(function()
+        bar.Color = c.BACKGROUND
+        bar.HoverColor = c.BACKGROUND
+    end)
+    local group = GUI.LayoutGroup(GUI.RectTransform(Vector2(0.98, 1.0), bar.RectTransform, GUI.Anchor.Center), true,
+        GUI.Anchor.CenterLeft)
+    group.Stretch = true
+    group.RelativeSpacing = 0.01
+    group.CanBeFocused = false
+    group.UserData = "qm_strip_row"
+
+    local back_px = ui.button_px(texts.strip_back_key, 4)
+    local siblings = {}
+    local sibling_total = 0
+    for _, tab in ipairs(strip.ordered_tabs()) do
+        if tab.menu_only ~= true then
+            local lbl = strip.label_for(tab)
+            local px = ui.button_px(lbl, 4)
+            siblings[#siblings + 1] = { tab = tab, label = lbl, px = px, }
+            sibling_total = sibling_total + px
+        end
+    end
+    local total_px = math.max(1, back_px + sibling_total)
+    local spacer_share = 0.12
+    local btns_share = 1.0 - spacer_share
+
+    local back_share = btns_share * (back_px / total_px)
+    local back = GUI.Button(GUI.RectTransform(Vector2(back_share, 1.0), group.RectTransform),
+        make_raw_lstring(texts.strip_back), GUI.Alignment.CenterLeft, nil)
+    back.UserData = "qm_strip:back"
+    pcall(function()
+        back.TextBlock.Font = font
+        back.TextBlock.AutoScaleHorizontal = true
+        back.Color = c.CLEAR
+        back.HoverColor = c.HOVER
+        back.PressedColor = c.HOVER
+        back.SelectedColor = c.CLEAR
+        back.TextBlock.OverrideTextColor(c.GREEN)
+        back.TextBlock.PressedTextColor = c.GREEN
+        back.TextBlock.HoverSelectedTextColor = c.GREEN
+    end)
+    back.OnClicked = function()
+        try("strip.back", function()
+            local menu = strip.active_menu()
+            if menu ~= nil then pick_tab(view, menu.id) end
+        end)
+        return true
+    end
+
+    local spacer = GUI.TextBlock(GUI.RectTransform(Vector2(spacer_share, 1.0), group.RectTransform),
+        make_rich_string("", false))
+    spacer.CanBeFocused = false
+
+    local row = { { back, back_share, is_btn = true, }, { spacer, spacer_share, }, }
+    local buttons = {}
+    for _, s in ipairs(siblings) do
+        local tab = s.tab
+        local id = tab.id
+        local share = btns_share * (s.px / total_px)
+        local btn = GUI.Button(GUI.RectTransform(Vector2(share, 1.0), group.RectTransform),
+            make_raw_lstring(s.label), GUI.Alignment.Center, nil)
+        btn.UserData = "qm_strip:" .. id
+        btn.Visible = false
+        btn.IgnoreLayoutGroups = true
+        pcall(function()
+            btn.TextBlock.Font = font
+            btn.TextBlock.AutoScaleHorizontal = true
+        end)
+        btn.OnClicked = function()
+            try("strip.OnClicked", function()
+                if btn.Enabled then pick_tab(view, id) end
+            end)
+            return true
+        end
+        local entry = { id = id, button = btn, visible = false, mode = nil, tip = nil, }
+        buttons[#buttons + 1] = entry
+        row[#row + 1] = { btn, share, is_btn = true, }
+    end
+
+    bar.Visible = false
+    bar.IgnoreLayoutGroups = true
+    view.strip = bar
+    view.strip_group = group
+    view.strip_back = back
+    view.strip_back_text = texts.strip_back
+    view.strip_buttons = buttons
+    view.strip_row = row
+    view.strip_laid_px = nil
+end
+
 local function build_view(item, frame)
     remove_stale_roots(frame)
     -- A new frame can come from a language change: a 0 row's name is looked up again.
@@ -1443,18 +1791,22 @@ local function build_view(item, frame)
 
     local root = GUI.LayoutGroup(GUI.RectTransform(Vector2(M.ROOT_SIZE[1], M.ROOT_SIZE[2]), frame.RectTransform,
         GUI.Anchor.Center), false)
-    for _, tab in ipairs(tabs) do view.tab_seen[tab.id] = { state = "hidden", tip = "", } end
+    for _, tab in ipairs(tabs) do view.tab_seen[tab.id] = { state = "hidden", tip = "", note = nil, } end
 
     root.UserData = ROOT_TAG
     root.RelativeSpacing = 0.015
     root.Stretch = true
     view.root = root
 
-    local header = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.08), root.RectTransform), true, GUI.Anchor.CenterLeft)
+    local header = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, M.HEADER_HEIGHT), root.RectTransform), true,
+        GUI.Anchor.CenterLeft)
+    view.header = header
     view.tab_buttons = build_tab_row(header, function(tab) pick_tab(view, tab) end, function() close_view(view) end)
     view.close_button = view.tab_buttons.close
 
-    local search = make_search_box(GUI.RectTransform(Vector2(1.0, 0.07), root.RectTransform))
+    strip.build(view)
+
+    local search = make_search_box(GUI.RectTransform(Vector2(1.0, M.SEARCH_HEIGHT), root.RectTransform))
     search.UserData = "qm_search"
     view.search = search
 
@@ -1474,7 +1826,7 @@ local function build_view(item, frame)
     keep_bar_space(list)
     view.list = list
 
-    root.Recalculate()
+    strip.layout_root(view)
     body.Recalculate()
     -- Sized from the column once the layout has its height.
     add_category_buttons(view)
@@ -2729,6 +3081,12 @@ local function tick(dt)
     if #open == 0 then
         -- Closed: no scanning. A pass in progress, finishing work included, is dropped (a tab's read by its tick), and
         -- so is a count request.
+        local close_now = get_time()
+        for tab in pairs(last_menu_readers) do
+            tab_call(tab, "menu_read", close_now, false)
+            last_menu_readers[tab] = nil
+        end
+        terminal.disarm()
         drop_count_request()
         pass = nil
         stats = nil
@@ -2755,18 +3113,14 @@ local function tick(dt)
         for _, tab in ipairs(tabs) do tab_call(tab, "on_open") end
     end
 
-    -- Each tab module's state, once a frame: its only cost while no window shows it.
-    for _, tab in ipairs(tabs) do
-        local state, tip = tab_call(tab, "state", now)
-        if broken[tab.id] == nil then
-            if state ~= "ok" and state ~= "greyed" then state = "hidden" end
-            local st = tab_status[tab.id]
-            if st == nil then
-                st = {}
-                tab_status[tab.id] = st
-            end
-            st.state, st.tip = state, type(tip) == "string" and tip or ""
-        end
+    -- Each tab module's state, once a frame: non-menu tabs first so is_menu sees their current frame state.
+    for i = 1, #tabs do
+        local tab = tabs[i]
+        if tab.is_menu ~= true then strip.poll_state(tab, now) end
+    end
+    for i = 1, #tabs do
+        local tab = tabs[i]
+        if tab.is_menu == true then strip.poll_state(tab, now) end
     end
     -- Each place's state, once a frame (none added: nothing).
     if places[1] ~= nil then update_places(now) end
@@ -2819,6 +3173,37 @@ local function tick(dt)
     end
     if reader ~= nil then tab_call(reader, "read", now, true) end
     last_reader, last_readers = reader, readers
+    -- While any window shows the active menu tab, non-hidden tabs with menu_read run within their own budget; once
+    -- no window shows the menu (or a tab hides), each gets one menu_read(now, false) call.
+    local menu_shown = false
+    local menu_mod = strip.active_menu()
+    if menu_mod ~= nil then
+        for i = 1, #open do
+            if open[i].tab == menu_mod.id then
+                local st = tab_status[menu_mod.id]
+                if st ~= nil and st.state == "ok" then menu_shown = true end
+            end
+        end
+    end
+    local menu_readers = last_menu_readers == strip.menu_a and strip.menu_b or strip.menu_a
+    for tab in pairs(menu_readers) do menu_readers[tab] = nil end
+    if menu_shown then
+        for i = 1, #tabs do
+            local tab = tabs[i]
+            if tab.is_menu ~= true and tab.menu_read ~= nil and broken[tab.id] == nil then
+                local st = tab_status[tab.id]
+                if st ~= nil and st.state ~= "hidden" then menu_readers[tab] = true end
+            end
+        end
+    end
+    for tab in pairs(last_menu_readers) do
+        if not menu_readers[tab] then tab_call(tab, "menu_read", now, false) end
+    end
+    for i = 1, #tabs do
+        local tab = tabs[i]
+        if menu_readers[tab] then tab_call(tab, "menu_read", now, true) end
+    end
+    last_menu_readers = menu_readers
     if not manifest_needed then
         pass = nil
         stats = nil
@@ -2878,11 +3263,12 @@ local function tick(dt)
         for _, tab in ipairs(tabs) do
             local st = tab_status[tab.id]
             local seen = view.tab_seen[tab.id]
-            if st ~= nil and (seen.state ~= st.state or seen.tip ~= st.tip) then
-                seen.state, seen.tip = st.state, st.tip
+            if st ~= nil and (seen.state ~= st.state or seen.tip ~= st.tip or seen.note ~= st.note) then
+                local btn_changed = seen.state ~= st.state or seen.tip ~= st.tip
+                seen.state, seen.tip, seen.note = st.state, st.tip, st.note
                 if view.tab == tab.id and st.state ~= "ok" then
                     show_tab(view, M.TAB_MANIFEST)
-                else
+                elseif btn_changed then
                     update_tab_buttons(view)
                 end
             end
@@ -2998,6 +3384,10 @@ function M.round_end()
     place_device, place_device_id = nil, nil
     places_version = places_version + 1
     device_holdables = {}
+    for tab in pairs(strip.menu_a) do strip.menu_a[tab] = nil end
+    for tab in pairs(strip.menu_b) do strip.menu_b[tab] = nil end
+    last_menu_readers = strip.menu_a
+    terminal.round_end()
     -- The tab modules forget this round's too.
     for _, tab in ipairs(tabs) do tab_call(tab, "round_end") end
 end
@@ -3011,11 +3401,14 @@ function M.add_tab(tab)
         error("a tab needs an id and a name", 0)
     end
     if RESERVED_IDS[tab.id] or tab_by_id[tab.id] ~= nil then error("the tab id " .. tab.id .. " is taken", 0) end
-    for _, what in ipairs({ "label", "state", "unavailable", "build", "render", }) do
+    local req = tab.menu_only == true and { "label", "state", "unavailable", }
+        or { "label", "state", "unavailable", "build", "render", }
+    for _, what in ipairs(req) do
         if type(tab[what]) ~= "function" then error("the tab " .. tab.id .. " has no " .. what, 0) end
     end
     tabs[#tabs + 1] = tab
     tab_by_id[tab.id] = tab
+    strip.ordered = nil
     return true
 end
 
@@ -3062,8 +3455,11 @@ function M.show_tab(view, id)
     if view == nil then return false end
     if id == M.TAB_FINDER and (view.finder == nil or view.finder_state ~= "ok") then return view.tab == id end
     if id ~= M.TAB_MANIFEST and id ~= M.TAB_FINDER then
+        local mod = tab_by_id[id]
         local seen = view.tab_seen[id]
-        if tab_by_id[id] == nil or broken[id] ~= nil or seen == nil or seen.state ~= "ok" then return view.tab == id end
+        if mod == nil or mod.menu_only == true or broken[id] ~= nil or seen == nil or seen.state ~= "ok" then
+            return view.tab == id
+        end
     end
     pick_tab(view, id)
     return view.tab == id
@@ -3071,6 +3467,29 @@ end
 
 function M.close_view(view)
     if view ~= nil then close_view(view) end
+end
+
+-- The registered tab modules (for the menu tab), sorted for the menu, a tab's current status, guarded call, and
+-- whether an active menu tab is loaded and not broken.
+function M.get_tabs()
+    return tabs
+end
+
+function M.menu_tabs()
+    return strip.ordered_tabs()
+end
+
+function M.tab_status(id)
+    if broken[id] ~= nil then return "greyed", broken[id], nil, true end
+    local st = tab_status[id]
+    if st == nil then return "hidden", "", nil, false end
+    return st.state, st.tip, st.note, false
+end
+
+M.tab_call = tab_call
+
+function M.has_menu()
+    return strip.active_menu() ~= nil
 end
 
 M.try = try
@@ -3152,7 +3571,10 @@ function M.install()
     gene_words_cache = nil
     logged_errors = {}
     tabs, tab_by_id, tab_status, broken = {}, {}, {}, {}
-    last_reader, last_readers = nil, {}
+    strip.ordered, strip.menu_a, strip.menu_b = nil, {}, {}
+    last_reader, last_readers, last_menu_readers = nil, {}, strip.menu_a
+    SBQ.terminal = terminal
+    terminal.install(M)
     places, place_by_id, place_status, broken_places = {}, {}, {}, {}
     place_id, place_sub, any_place_ok, places_version, place_recount = M.PLACE_SUB, nil, false, 0, false
     place_device, place_device_id = nil, nil

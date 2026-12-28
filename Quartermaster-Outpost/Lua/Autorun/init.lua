@@ -27,9 +27,9 @@ QO.Path = ...
 -- settings (Config/Settings.xml).
 local mod_info = select(2, ...)
 QO.Package = type(mod_info) == "table" and mod_info.Package or nil
-QO.VERSION = "0.3.1"
+QO.VERSION = "0.4.0"
 -- The Quartermaster version whose plug-in points the add-on needs.
-QO.NEEDS = "0.3.0"
+QO.NEEDS = "0.5.0"
 -- The terminal's identifier (Items/quartermasterterminal.xml).
 QO.TERMINAL_ID = "quartermasterterminal"
 -- Seconds after the autorun before an older Quartermaster that loaded later is looked for (it never sends the signal).
@@ -66,6 +66,7 @@ function QO.missing(qm)
     local function need(ok, name) if not ok then missing[#missing + 1] = name end end
     local tablet = type(qm) == "table" and qm.tablet or nil
     local sell_tab = type(qm) == "table" and qm.sell_tab or nil
+    local terminal = type(qm) == "table" and qm.terminal or nil
     need(type(tablet) == "table", "tablet")
     if type(tablet) == "table" then
         for _, name in ipairs({ "add_place", "add_device", "add_tab", "place", "try", "find_switches", "read_switch", }) do
@@ -77,6 +78,13 @@ function QO.missing(qm)
         need(type(manifest) == "table" and type(manifest.check_item) == "function", "tablet.manifest.check_item")
         need(type(tablet.locate) == "table" and type(tablet.locate.set_place) == "function", "tablet.locate")
         need(type(tablet.ui) == "table" and type(tablet.ui.picker) == "function", "tablet.ui")
+    end
+    need(type(terminal) == "table", "terminal")
+    if type(terminal) == "table" then
+        for _, name in ipairs({ "build_panel", "lay_out", "show", "format_columns", "draw_log", "draw_prompt", "arm",
+            "disarm", "step_keys", "ensure_patch", "are_keys_free", "armed_until", "keys", }) do
+            need(type(terminal[name]) == "function", "terminal." .. name)
+        end
     end
     need(type(sell_tab) == "table", "sell_tab")
     if type(sell_tab) == "table" then

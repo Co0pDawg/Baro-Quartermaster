@@ -42,13 +42,40 @@
   <quartermaster.needtablet>A Quartermaster Tablet is needed aboard.</quartermaster.needtablet>
   <quartermaster.tabletlookupfailed>Could not look for a Quartermaster Tablet. See the console (F3).</quartermaster.tabletlookupfailed>
   <quartermaster.tabunavailable>Not available. See the console (F3).</quartermaster.tabunavailable>
+  <quartermaster.stripback>&lt; OUTPOST</quartermaster.stripback>
+  <quartermaster.stripbackkey>&lt; [0] OUTPOST</quartermaster.stripbackkey>
+  <quartermaster.taboutpost>Outpost</quartermaster.taboutpost>
+  <quartermaster.outposttab>Open the Outpost terminal.</quartermaster.outposttab>
+  <quartermaster.outpostunavailable>The Outpost menu is off until the next load after an error. See the console (F3).</quartermaster.outpostunavailable>
+  <quartermaster.outposttitle>OUTPOST TERMINAL</quartermaster.outposttitle>
+  <quartermaster.outpostdocked>DOCKED AT</quartermaster.outpostdocked>
+  <quartermaster.outpostnotdocked>NOT DOCKED</quartermaster.outpostnotdocked>
+  <quartermaster.outpostbalance>BALANCE</quartermaster.outpostbalance>
+  <quartermaster.outpostunknown>?</quartermaster.outpostunknown>
+  <quartermaster.outpostnumbered>[[n]] [command]</quartermaster.outpostnumbered>
+  <quartermaster.outpostdimmed>[command]: [reason].</quartermaster.outpostdimmed>
+  <quartermaster.outpostyes>[Y] YES</quartermaster.outpostyes>
+  <quartermaster.outpostno>[N] NO</quartermaster.outpostno>
+  <quartermaster.outpostcancelled>Cancelled.</quartermaster.outpostcancelled>
+  <quartermaster.outpostnotshown>[command] could not be opened.</quartermaster.outpostnotshown>
+  <quartermaster.outpostkeysoff>The number keys may not work (F3): click the commands instead.</quartermaster.outpostkeysoff>
+  <quartermaster.outpostnotavailable>not available</quartermaster.outpostnotavailable>
   <quartermaster.tabsell>Sell</quartermaster.tabsell>
+  <quartermaster.menusell>SELL</quartermaster.menusell>
+  <quartermaster.stripsell>SELL</quartermaster.stripsell>
   <quartermaster.selltab>Sell items from the sub to this outpost's stores.</quartermaster.selltab>
   <quartermaster.sellunavailable>Selling from the window is not available. See the console (F3).</quartermaster.sellunavailable>
   <quartermaster.sellcampaign>Selling works only in a campaign.</quartermaster.sellcampaign>
   <quartermaster.selloutpost>Selling works only while the sub is docked at a friendly outpost with a store.</quartermaster.selloutpost>
   <quartermaster.sellpermission>You do not have permission to sell the sub's items.</quartermaster.sellpermission>
   <quartermaster.sellmerchant>Stand next to a merchant to sell.</quartermaster.sellmerchant>
+  <quartermaster.sellnoteok>sell to this outpost's stores</quartermaster.sellnoteok>
+  <quartermaster.sellnoteunavailable>not available</quartermaster.sellnoteunavailable>
+  <quartermaster.sellnotecampaign>campaign only</quartermaster.sellnotecampaign>
+  <quartermaster.sellnoteoutpost>not docked</quartermaster.sellnoteoutpost>
+  <quartermaster.sellnotenostore>no friendly store here</quartermaster.sellnotenostore>
+  <quartermaster.sellnotepermission>no permission</quartermaster.sellnotepermission>
+  <quartermaster.sellnotemerchant>stand by a merchant</quartermaster.sellnotemerchant>
   <quartermaster.sellreading>Reading what can be sold...</quartermaster.sellreading>
   <quartermaster.sellreadfailed>Could not read what can be sold. See the console (F3).</quartermaster.sellreadfailed>
   <quartermaster.sellempty>Nothing aboard can be sold here.</quartermaster.sellempty>
@@ -89,12 +116,21 @@
   <quartermaster.sellsuggesttipdesiredonly>Desired amount [keep].</quartermaster.sellsuggesttipdesiredonly>
   <quartermaster.sellmarkedtip>[count] marked for sale.</quartermaster.sellmarkedtip>
   <quartermaster.tabbuy>Buy</quartermaster.tabbuy>
+  <quartermaster.menubuy>BUY</quartermaster.menubuy>
+  <quartermaster.stripbuy>BUY</quartermaster.stripbuy>
   <quartermaster.buytab>Buy from this outpost's stores; the goods go where the settings say.</quartermaster.buytab>
   <quartermaster.buyunavailable>Buying from the window is not available. See the console (F3).</quartermaster.buyunavailable>
   <quartermaster.buycampaign>Buying works only in a campaign.</quartermaster.buycampaign>
   <quartermaster.buyoutpost>Buying works only while the sub is docked at a friendly outpost with a store.</quartermaster.buyoutpost>
   <quartermaster.buymerchant>Stand next to a merchant to buy.</quartermaster.buymerchant>
   <quartermaster.buycharacter>You control no character.</quartermaster.buycharacter>
+  <quartermaster.buynoteshort>[count] below desired</quartermaster.buynoteshort>
+  <quartermaster.buynoteunavailable>not available</quartermaster.buynoteunavailable>
+  <quartermaster.buynotecampaign>campaign only</quartermaster.buynotecampaign>
+  <quartermaster.buynoteoutpost>not docked</quartermaster.buynoteoutpost>
+  <quartermaster.buynotenostore>no friendly store here</quartermaster.buynotenostore>
+  <quartermaster.buynotemerchant>stand by a merchant</quartermaster.buynotemerchant>
+  <quartermaster.buynotecharacter>no character</quartermaster.buynotecharacter>
   <quartermaster.buyreading>Reading what the stores sell...</quartermaster.buyreading>
   <quartermaster.buyreadfailed>Could not read what the stores sell. See the console (F3).</quartermaster.buyreadfailed>
   <quartermaster.buyempty>The stores here have nothing for sale.</quartermaster.buyempty>
@@ -154,19 +190,33 @@
   <quartermaster.buyheadtotal>Total mk</quartermaster.buyheadtotal>
   <quartermaster.buynotsold>None to buy here now.</quartermaster.buynotsold>
   <quartermaster.tabheal>Heal</quartermaster.tabheal>
+  <quartermaster.menuheal>HEAL CREW</quartermaster.menuheal>
   <quartermaster.healtab>Have this outpost's doctor heal the whole crew from here.</quartermaster.healtab>
+  <quartermaster.healaway>Healing works only while docked at an outpost.</quartermaster.healaway>
   <quartermaster.healunavailable>Healing from the window is not available. See the console (F3).</quartermaster.healunavailable>
   <quartermaster.healmultiplayer>Healing from the window works only in single player. Visit the doctor.</quartermaster.healmultiplayer>
   <quartermaster.healnodoctor>This outpost has no doctor to heal your crew.</quartermaster.healnodoctor>
   <quartermaster.healhostile>This outpost is hostile, so its doctor will not heal your crew.</quartermaster.healhostile>
+  <quartermaster.healnoteaway>not docked</quartermaster.healnoteaway>
+  <quartermaster.healnoteunavailable>not available</quartermaster.healnoteunavailable>
+  <quartermaster.healnotemultiplayer>single player only</quartermaster.healnotemultiplayer>
+  <quartermaster.healnotenodoctor>no doctor</quartermaster.healnotenodoctor>
+  <quartermaster.healnotehostile>outpost is hostile</quartermaster.healnotehostile>
+  <quartermaster.healnotebusy>doctor is busy</quartermaster.healnotebusy>
+  <quartermaster.healnotereading>asking the doctor...</quartermaster.healnotereading>
+  <quartermaster.healnotereadfailed>could not read price</quartermaster.healnotereadfailed>
+  <quartermaster.healnotehealthy>nobody is hurt</quartermaster.healnotehealthy>
+  <quartermaster.healnotefighting>ongoing incident</quartermaster.healnotefighting>
+  <quartermaster.healnotelocked>one moment</quartermaster.healnotelocked>
+  <quartermaster.healnoteshort>[count] hurt, [money]: not enough</quartermaster.healnoteshort>
+  <quartermaster.healnoteoffer>[count] hurt, [money]</quartermaster.healnoteoffer>
   <quartermaster.healbusy>The doctor cannot see anyone right now.</quartermaster.healbusy>
   <quartermaster.healreading>Asking the doctor...</quartermaster.healreading>
   <quartermaster.healreadfailed>Could not read the price. See the console (F3).</quartermaster.healreadfailed>
   <quartermaster.healhealthy>Nobody in the crew needs healing.</quartermaster.healhealthy>
-  <quartermaster.healoffer>Crew to heal: [count]\nPrice: [money]\nYou have: [balance]</quartermaster.healoffer>
   <quartermaster.healshort>Not enough money to heal the crew.</quartermaster.healshort>
-  <quartermaster.healbutton>Heal crew</quartermaster.healbutton>
-  <quartermaster.healbuttonprice>Heal crew for [money]</quartermaster.healbuttonprice>
+  <quartermaster.healquestion>HEAL [count] CREW FOR [money]?</quartermaster.healquestion>
+  <quartermaster.healcancelled>Nobody was healed.</quartermaster.healcancelled>
   <quartermaster.healdone>Healed [count] crew for [money].</quartermaster.healdone>
   <quartermaster.healchanged>The price went up, so nobody was healed.</quartermaster.healchanged>
   <quartermaster.healfailed>The healing went wrong, and your money may have been taken. See the console (F3).</quartermaster.healfailed>
@@ -194,9 +244,9 @@
   <Quartermaster.BuyOwnedColumn.Description>Shows how many of each item you have aboard on every row of the Buy tab, under a header row that names the columns, so you can see what you are low on.</Quartermaster.BuyOwnedColumn.Description>
   <Quartermaster.BuyOwnedColumn.Tooltip>When on, the Buy tab has a header row above its list (Aboard, Stock, Price mk, Store, Total mk) and each row shows how many of that item are aboard, as the Manifest counts them (the sub, docked ships of your crew and the crew, crates included), as a number under Aboard; hover the number to read it in words. An item with a desired amount of your own shows what counts toward it, as the Manifest does ("8/10", orange while short; empty copies are not counted). The prices and totals show the number alone, as the header gives the unit. The count is the Manifest's last one: it is made again after a purchase that put goods aboard, and each time the Buy tab is shown. Goods bought for the next round are not counted until they arrive. When off, the header and the column are gone, the prices and totals read "78 mk" again and the other columns take the width back.</Quartermaster.BuyOwnedColumn.Tooltip>
   <Quartermaster.BuyOwnedColumn.DisplayCategory>Quartermaster</Quartermaster.BuyOwnedColumn.DisplayCategory>
-  <Quartermaster.HealTab.DisplayName>Heal tab in the window</Quartermaster.HealTab.DisplayName>
-  <Quartermaster.HealTab.Description>Adds a Heal tab at outposts that has the outpost's doctor heal your whole crew, without walking there.</Quartermaster.HealTab.Description>
-  <Quartermaster.HealTab.Tooltip>When on, the window has a Heal tab while your sub is docked at an outpost in a campaign. It shows what the outpost's doctor would charge to heal the whole crew, and one button pays it and heals them. The game's own clinic is used, so who is healed, of what and at what price is the doctor's. Greyed where there is no doctor, at a hostile outpost and in multiplayer. When off, the tab is gone.</Quartermaster.HealTab.Tooltip>
+  <Quartermaster.HealTab.DisplayName>Heal crew in the window</Quartermaster.HealTab.DisplayName>
+  <Quartermaster.HealTab.Description>Adds a Heal Crew line to the Outpost menu that has the outpost's doctor heal your whole crew, without walking there.</Quartermaster.HealTab.Description>
+  <Quartermaster.HealTab.Tooltip>When on, the Outpost menu includes a Heal Crew line showing how many crew are hurt and what the outpost's doctor would charge; picking it asks Y/N and heals the whole crew. The game's own clinic is used, so who is healed, of what and at what price is the doctor's. Dimmed while undocked, where there is no doctor, at a hostile outpost, when nobody is hurt and in multiplayer. When off, the line is gone.</Quartermaster.HealTab.Tooltip>
   <Quartermaster.HealTab.DisplayCategory>Features</Quartermaster.HealTab.DisplayCategory>
   <Quartermaster.HotkeyEnabled.DisplayName>Open the manifest with a hotkey</Quartermaster.HotkeyEnabled.DisplayName>
   <Quartermaster.HotkeyEnabled.Description>Lets the hotkey open and close the Quartermaster window without holding the tablet.</Quartermaster.HotkeyEnabled.Description>

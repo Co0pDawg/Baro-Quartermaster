@@ -32,6 +32,7 @@ local SBQ = Quartermaster
 local shared = SBQ.shared
 local buy = dofile(SBQ.Path .. "/Lua/buy.lua")
 local materials = dofile(SBQ.Path .. "/Lua/materials.lua")
+local outpost = dofile(SBQ.Path .. "/Lua/outpost.lua")
 
 local M = {}
 M.buy = buy
@@ -41,6 +42,7 @@ M.materials = materials
 -- errors are logged under ("Buy.render", ...).
 M.id = "buy"
 M.name = "Buy"
+M.menu_order = 2
 -- The Buy list's work one frame does at most (seconds of the window's clock), after one row at least.
 M.BUY_FRAME_BUDGET = 0.003
 -- The time one frame of Suggest's fill may take (seconds of buy.clock), after one copy at least.
@@ -115,7 +117,7 @@ local texts_cache = nil -- the tab's texts, read again each time a window opens 
 -- Whether a purchase may be made now (buy.status: state, ctx), when that was checked, the player's money then and the
 -- delivery the setting gives (buy.delivery: immediate decides the multiplayer cap); the read in progress, the last
 -- complete one and when the last read ended; the cart ({ [line key] = qty }), shared by every window.
-local buy_state, buy_ctx, buy_checked = "off", nil, nil
+local buy_state, buy_ctx, buy_checked, buy_docked = "off", nil, nil, false
 local balance, balance_version = 0, 0
 local plan = nil -- buy.delivery's, for the setting as last checked
 local buy_read, buy_result, buy_read_at = nil, nil, nil
@@ -154,6 +156,7 @@ local narrow_epoch, frame_no = 0, 0
 local EMPTY_GROUPS = {}
 local order_cache = nil -- { result, pins_on, version, groups, count, pinned_n, stamp }
 local order_counter = 0
+local note_cache = nil -- { seq, pver, rows, texts, n, text }: below-desired note cached per Manifest count and prefs version
 
 -- Helpers ---------------------------------------------------------------------------------------------------------
 
@@ -190,6 +193,8 @@ local function get_texts()
     if texts_cache == nil then
         texts_cache = {
             tab_buy = text("quartermaster.tabbuy", "Buy"),
+            menu_buy = text("quartermaster.menubuy", "BUY"),
+            strip_buy = text("quartermaster.stripbuy", "BUY"),
             buy = {
                 ok = text("quartermaster.buytab", "Buy from this outpost's stores; the goods go where the settings say."),
                 unavailable = text("quartermaster.buyunavailable",
@@ -199,6 +204,15 @@ local function get_texts()
                     "Buying works only while the sub is docked at a friendly outpost with a store."),
                 merchant = text("quartermaster.buymerchant", "Stand next to a merchant to buy."),
                 character = text("quartermaster.buycharacter", "You control no character."),
+            },
+            buy_note = {
+                short = text("quartermaster.buynoteshort", "[count] below desired"),
+                unavailable = text("quartermaster.buynoteunavailable", "not available"),
+                campaign = text("quartermaster.buynotecampaign", "campaign only"),
+                outpost = text("quartermaster.buynoteoutpost", "not docked"),
+                no_store = text("quartermaster.buynotenostore", "no friendly store here"),
+                merchant = text("quartermaster.buynotemerchant", "stand by a merchant"),
+                character = text("quartermaster.buynotecharacter", "no character"),
             },
             buy_reading = text("quartermaster.buyreading", "Reading what the stores sell..."),
             buy_read_failed = text("quartermaster.buyreadfailed", "Could not read what the stores sell. See the console (F3)."),
@@ -1826,7 +1840,7 @@ local function take_buy_result(result)
 end
 
 local function reset_buy()
-    buy_state, buy_ctx, buy_checked = "off", nil, nil
+    buy_state, buy_ctx, buy_checked, buy_docked = "off", nil, nil, false
     balance, balance_version = 0, balance_version + 1
     plan = nil
     buy_read, buy_result, buy_read_at = nil, nil, nil
@@ -1841,6 +1855,7 @@ local function reset_buy()
     owned_ask_reads, owned_data, owned_request, owned_failed = nil, nil, nil, nil
     owned_version = owned_version + 1
     order_cache = nil
+    note_cache = nil
 end
 
 -- Whether a purchase may be made now (buy.status), the player's money and the delivery the setting gives, checked at
@@ -1882,6 +1897,12 @@ local function step_buy_status(now)
     local was_immediate = plan ~= nil and plan.immediate
     plan = new_plan
     buy_state, buy_ctx = state, ctx
+    if state == "outpost" then
+        local ok_d, docked = pcall(outpost.is_docked_at_outpost)
+        buy_docked = ok_d and docked == true
+    else
+        buy_docked = false
+    end
     if (plan ~= nil and plan.immediate) ~= was_immediate and multiplayer() then
         buy_version = buy_version + 1
         clamp_cart()
@@ -1956,10 +1977,57 @@ local function find_spend()
     return nil
 end
 
+-- How many item types with a desired amount above 0 are short in the last complete Manifest count; cached per count
+-- and prefs version, never starting a count.
+local function below_desired_note(texts)
+    if not win.is_amounts_enabled() or win.item_prefs == nil then return "" end
+    local rows, rows_by_pid, count_seq = win.counted()
+    if rows == nil then return "" end
+    local ok, pver = pcall(win.item_prefs.version)
+    if not ok then return "" end
+    if note_cache ~= nil and note_cache.seq == count_seq and note_cache.pver == pver and note_cache.rows == rows
+        and note_cache.texts == texts then
+        return note_cache.text
+    end
+    local ok_a, amounts = pcall(win.item_prefs.amounts)
+    if not ok_a or type(amounts) ~= "table" then return "" end
+    local n = 0
+    if next(amounts) ~= nil then
+        local rows_by_lower = nil
+        for lpid, desired in pairs(amounts) do
+            if desired > 0 then
+                local row = rows_by_pid ~= nil and rows_by_pid[lpid] or nil
+                if row == nil then
+                    if rows_by_lower == nil then
+                        rows_by_lower = {}
+                        for _, r in ipairs(rows) do rows_by_lower[string.lower(r.pid)] = r end
+                    end
+                    row = rows_by_lower[lpid]
+                end
+                local total = row ~= nil and row.total or 0
+                local empty = row ~= nil and win.manifest.empty_count(row) or 0
+                local _, short = win.item_prefs.have_text(total, empty, desired)
+                if short then n = n + 1 end
+            end
+        end
+    end
+    local formatted = n > 0 and fill(texts.buy_note.short, n) or ""
+    note_cache = { seq = count_seq, pver = pver, rows = rows, texts = texts, n = n, text = formatted, }
+    return formatted
+end
+
 -- The tab (tablet.lua's tab contract) -------------------------------------------------------------------------------
 
 function M.label()
     return get_texts().tab_buy
+end
+
+function M.menu_label()
+    return get_texts().menu_buy
+end
+
+function M.strip_label()
+    return get_texts().strip_buy
 end
 
 function M.unavailable()
@@ -1997,12 +2065,19 @@ function M.state(now)
     if frame_on then
         step_buy_status(now)
     elseif buy_state ~= "off" then
-        buy_state, buy_ctx, buy_read, buy_checked = "off", nil, nil, nil
+        buy_state, buy_ctx, buy_read, buy_checked, buy_docked = "off", nil, nil, nil, false
     end
     local texts = get_texts()
     local tip = texts.buy[buy_state] or texts.buy.unavailable
     if buy_state == "off" then return "hidden", tip end
-    return buy_state == "ok" and "ok" or "greyed", tip
+    if buy_state == "ok" then return "ok", tip, below_desired_note(texts) end
+    local note
+    if buy_state == "outpost" then
+        note = buy_docked and texts.buy_note.no_store or texts.buy_note.outpost
+    else
+        note = texts.buy_note[buy_state] or texts.buy_note.unavailable
+    end
+    return "greyed", tip, note
 end
 
 -- The recipes Suggest needs are read once per load (materials.step), from the first frame the tab is shown with
@@ -2074,6 +2149,7 @@ function M.install(window)
     reads_done, reads_failed = 0, 0
     materials.install(win)
     buy.install(win.try)
+    pcall(outpost.install)
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
     delivery_setting = find_delivery()
     spend_setting = find_spend()

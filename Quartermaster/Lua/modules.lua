@@ -22,11 +22,13 @@ return {
     { name = "store", round_end = { hook = "Quartermaster.roundEnd", call = "reset_round", }, },
     -- The Quartermaster window: the Manifest and the Item Finder tabs.
     { name = "tablet", },
+    -- The window's Outpost terminal menu (lists Sell, Buy, Heal and any add-on tabs).
+    { name = "outpost_menu", parent = "tablet", },
     -- The window's Sell tab.
     { name = "sell_tab", parent = "tablet", },
     -- The window's Buy tab (off until BuyingEnabled is turned on).
     { name = "buy_tab", parent = "tablet", },
-    -- The window's Heal tab (shown only at an outpost).
+    -- The window's Heal action (on the Outpost menu).
     { name = "heal_tab", parent = "tablet", },
     -- Organize buttons on storage cabinets.
     { name = "organize", },

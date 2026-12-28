@@ -33,6 +33,7 @@ local M = {}
 
 M.id = "outpost_transfer"
 M.name = "Transfer"
+M.menu_order = 4
 M.TRANSFER_SETTING = "OutpostTransfer"
 M.KEEP_SETTING = "OutpostKeep"
 M.SIDE_TAKE, M.SIDE_SEND = "take", "send"
@@ -108,7 +109,15 @@ local function get_texts()
     if texts_cache == nil then
         texts_cache = {
             tab = text("qmoutpost.tab", "Transfer"),
+            menu_label = text("qmoutpost.menulabel", "TRANSFER ITEMS"),
+            strip_label = text("qmoutpost.striplabel", "TRANSFER"),
             tab_tip = text("qmoutpost.tabtip", "Move items between the outpost and the submarine."),
+            own_outpost = text("qmoutpost.ownoutpost", "Transfer works only at your own outpost."),
+            note_ok = text("qmoutpost.noteok", "outpost <-> sub"),
+            note_own_outpost = text("qmoutpost.noteownoutpost", "your own outpost only"),
+            note_missing_outpost = text("qmoutpost.notemissingoutpost", "needs outpost terminal"),
+            note_missing_sub = text("qmoutpost.notemissingsub", "needs sub terminal"),
+            note_missing_both = text("qmoutpost.notemissingboth", "needs outpost and sub terminals"),
             missing_outpost = text("qmoutpost.missingoutpost",
                 "Attach a Quartermaster Terminal at the outpost to use this tab."),
             missing_sub = text("qmoutpost.missingsub", "Attach a Quartermaster Terminal on the submarine to use this tab."),
@@ -1162,26 +1171,35 @@ function M.label()
     return get_texts().tab
 end
 
+function M.menu_label()
+    return get_texts().menu_label
+end
+
+function M.strip_label()
+    return get_texts().strip_label
+end
+
 function M.unavailable()
     return get_texts().unavailable
 end
 
--- Hidden with OutpostTransfer off or away from the own outpost; greyed, naming where a terminal is missing, until one
--- is attached at the outpost and one on the submarine.
+-- Hidden only with OutpostTransfer off; greyed away from the own outpost or until a terminal is attached at the
+-- outpost and on the submarine; else ok.
 function M.state(now)
     frame_no = frame_no + 1
     frame_ok = false
     if not transfer_on() then return "hidden", "" end
     local w = site.frame(now, "tab")
-    if not w.here then return "hidden", "" end
     local texts = get_texts()
+    if not w.here then return "greyed", texts.own_outpost, texts.note_own_outpost end
     local f = w.found
     if f.outpost and f.sub then
         frame_ok = true
-        return "ok", texts.tab_tip
+        return "ok", texts.tab_tip, texts.note_ok
     end
-    if not f.outpost and not f.sub then return "greyed", texts.missing_both end
-    return "greyed", f.outpost and texts.missing_sub or texts.missing_outpost
+    if not f.outpost and not f.sub then return "greyed", texts.missing_both, texts.note_missing_both end
+    if f.outpost then return "greyed", texts.missing_sub, texts.note_missing_sub end
+    return "greyed", texts.missing_outpost, texts.note_missing_outpost
 end
 
 -- Shown: reads (when due: the tab shown, a window opened or a transfer ended, the first read, or READ_INTERVAL after the

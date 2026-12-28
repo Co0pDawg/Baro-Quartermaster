@@ -23,6 +23,8 @@ local M = {}
 
 M.id = "trade"
 M.name = "Trade"
+M.menu_order = 5
+M.plain = true
 M.SETTING = "OutpostTrade"
 -- Seconds between two reads of the stock while the tab is shown.
 M.STOCK_INTERVAL = 2
@@ -59,6 +61,7 @@ local cart, cart_version = {}, 0
 local box = nil -- the open yes/no box ({ box, close })
 local job = nil -- the job running ({ job (trade.new_job) }); round end stops it (M.round_end)
 local last_said = nil -- the last message said ({ text, at, n })
+local note_w_val, note_w_stock, note_w_texts, note_w_str = nil, nil, nil, nil
 
 -- Helpers -----------------------------------------------------------------------------------------------------------
 
@@ -103,7 +106,14 @@ local function get_texts()
     if texts_cache == nil then
         texts_cache = {
             tab = text("qmtrade.tab", "Trade"),
+            menu_label = text("qmtrade.menulabel", "ARRANGE TRADES"),
+            strip_label = text("qmtrade.striplabel", "TRADES"),
             tab_tip = text("qmtrade.tabtip", "Arrange the outpost manager's trades with the neighbouring outposts."),
+            own_outpost = text("qmtrade.ownoutpost", "Arranging trades works only at your own outpost."),
+            note_own_outpost = text("qmtrade.noteownoutpost", "your own outpost only"),
+            note_missing_outpost = text("qmtrade.notemissingoutpost", "needs outpost terminal"),
+            note_no_trades = text("qmtrade.notenotrades", "not available"),
+            note_wealth = text("qmtrade.notewealth", "Wealth [wealth]"),
             missing_outpost = text("qmoutpost.missingoutpost",
                 "Attach a Quartermaster Terminal at the outpost to use this tab."),
             no_trades = text("qmtrade.notrades", "The game's trades could not be read. See the console (F3)."),
@@ -427,8 +437,7 @@ end
 
 local function build_panel(view)
     local texts = get_texts()
-    local panel = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0 - win.CATEGORY_COLUMN_WIDTH, 1.0), view.body.RectTransform),
-        false)
+    local panel = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 1.0), view.body.RectTransform), false)
     panel.UserData = "qm_trade_panel"
     panel.RelativeSpacing = 0.01
     panel.Stretch = true
@@ -562,22 +571,49 @@ function M.label()
     return get_texts().tab
 end
 
+function M.menu_label()
+    return get_texts().menu_label
+end
+
+function M.strip_label()
+    return get_texts().strip_label
+end
+
 function M.unavailable()
     return get_texts().unavailable
 end
 
--- Hidden with OutpostTrade off or away from the own outpost; greyed without a terminal attached at the outpost, or
--- once the game's trades could not be read; else ok.
+-- Hidden only with OutpostTrade off; greyed away from the own outpost, without a terminal attached at the outpost, or
+-- once the game's trades could not be read; else ok (with Wealth from Manager's status or own stock as note).
 function M.state(now)
     frame_ok = false
     if not trade_on() then return "hidden", "" end
     local w = site.frame(now, "trade")
-    if not w.here then return "hidden", "" end
     local texts = get_texts()
-    if not w.found.outpost then return "greyed", texts.missing_outpost end
-    if trades_failed ~= nil then return "greyed", texts.no_trades end
+    if not w.here then return "greyed", texts.own_outpost, texts.note_own_outpost end
+    if not w.found.outpost then return "greyed", texts.missing_outpost, texts.note_missing_outpost end
+    if trades_failed ~= nil then return "greyed", texts.no_trades, texts.note_no_trades end
     frame_ok = true
-    return "ok", texts.tab_tip
+    local w_str = nil
+    if QO.manager_tab ~= nil and type(QO.manager_tab.menu_wealth) == "function" then
+        w_str = QO.manager_tab.menu_wealth()
+    end
+    local note = ""
+    if w_str ~= nil then
+        if note_w_val ~= w_str or note_w_texts ~= texts then
+            note_w_val, note_w_stock, note_w_texts = w_str, nil, texts
+            note_w_str = fill(texts.note_wealth, { wealth = w_str, })
+        end
+        note = note_w_str
+    elseif stock ~= nil and stock.wealth ~= nil then
+        local sw = stock.wealth
+        if note_w_val ~= nil or note_w_stock ~= sw or note_w_texts ~= texts then
+            note_w_val, note_w_stock, note_w_texts = nil, sw, texts
+            note_w_str = fill(texts.note_wealth, { wealth = shown_number(sw), })
+        end
+        note = note_w_str
+    end
+    return "ok", texts.tab_tip, note
 end
 
 -- Shown: the trades built (once a round), then the stock read when due (at once, synced first, when the tab was just
@@ -634,6 +670,7 @@ function M.round_end()
     close_box_now()
     trades, trades_failed = nil, nil
     stock, stock_at, sync_due, names_cache = nil, nil, true, nil
+    note_w_val, note_w_stock, note_w_texts, note_w_str = nil, nil, nil, nil
     stock_version = stock_version + 1
     cart, cart_version = {}, cart_version + 1
 end
@@ -669,6 +706,7 @@ function M.install(quartermaster, addon)
     stock_said, said_left_out, names_cache = false, {}, nil
     cart, cart_version = {}, 0
     box, job, last_said = nil, nil, nil
+    note_w_val, note_w_stock, note_w_texts, note_w_str = nil, nil, nil, nil
     -- cl_reloadlua: the old Lua state's think hook is gone with it, so the job in progress is stopped, said, from the
     -- "stop" hook while that state still runs (GUI.AddMessage keeps the message in the game's own list).
     local hooked, why = pcall(function()

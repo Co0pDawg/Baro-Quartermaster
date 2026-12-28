@@ -475,11 +475,15 @@ return function(h)
         eq("TR2 on again: ok", (state()), "ok")
         W.docked = false
         settle()
-        eq("TR2 undocked: hidden", (state()), "hidden")
+        local su, tipu, noteu = tab().state(W.env.now)
+        eq("TR2 undocked: greyed", su .. "/" .. tostring(noteu), "greyed/your own outpost only")
+        eq("TR2 undocked why", tipu, "Arranging trades works only at your own outpost.")
         W.docked = true
         W.env.level.IsLoadedTeam1Outpost = false
         settle()
-        eq("TR2 another outpost: hidden", (state()), "hidden")
+        local sa, tipa, notea = tab().state(W.env.now)
+        eq("TR2 another outpost: greyed", sa .. "/" .. tostring(notea), "greyed/your own outpost only")
+        eq("TR2 another outpost why", tipa, "Arranging trades works only at your own outpost.")
         W.env.level.IsLoadedTeam1Outpost = true
         settle()
         eq("TR2 back: ok", (state()), "ok")
@@ -870,7 +874,7 @@ return function(h)
         W.no_prefab = true
         tr_open(W)
         eq("TR7 no event: greyed", table.concat({ tab().state(W.env.now) }, "/"),
-            "greyed/The game's trades could not be read. See the console (F3).")
+            "greyed/The game's trades could not be read. See the console (F3)./not available")
         eq("TR7 no event: said", #logs_with(W.env, ADDON_LOG .. "the game's trades could not be read: the event "
             .. "outpostmanagerconversation was not found"), 1)
         local view = h.qm_tablet_view(W)
@@ -953,7 +957,7 @@ return function(h)
         eq("TR8 the add-on installed", QuartermasterOutpost.installed, true)
         eq("TR8 the Trade tab left out", QuartermasterOutpost.trade_tab, nil)
         eq("TR8 said", #logs_with(W.env, ADDON_LOG .. "the Trade tab is off: simulated add_tab failure"), 1)
-        eq("TR8 the load line still", #logs_with(W.env, ADDON_LOG .. "loaded (v0.3.1)."), 1)
+        eq("TR8 the load line still", #logs_with(W.env, ADDON_LOG .. "loaded (v0.4.0)."), 1)
         frames(W, 5)
         local view = h.qm_tablet_view(W)
         eq("TR8 the Transfer tab there", qm_find(view.root, "qm_tab:outpost_transfer") ~= nil, true)
@@ -998,8 +1002,8 @@ return function(h)
         eq("TR9 under Features", english:match("<" .. P .. "DisplayCategory>([^<]*)<"), "Features")
         check("TR9 the setting, bool, on", read("Config/Settings.xml"):find('<Setting Name="OutpostTrade" Type="bool" '
             .. 'Value="true" />', 1, true) ~= nil)
-        eq("TR9 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.3.1")
-        eq("TR9 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.3.1")
+        eq("TR9 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.4.0")
+        eq("TR9 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.4.0")
     end)
 
     run_test("TR10 the yes/no box's life: one box however often Arrange is clicked; Escape, leaving the tab, closing the "

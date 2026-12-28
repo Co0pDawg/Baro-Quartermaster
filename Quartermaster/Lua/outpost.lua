@@ -114,10 +114,24 @@ function M.docked_to_outpost()
     local start = loaded.StartOutpost
     if start == nil then return false end
     local id = start.ID
-    for sub in iter_clr(main.GetConnectedSubs()) do
+    local subs = main.GetConnectedSubs()
+    if type(subs) == "table" then
+        for i = 1, #subs do
+            local sub = subs[i]
+            if sub ~= nil and sub.ID == id then return true end
+        end
+        return false
+    end
+    for sub in iter_clr(subs) do
         if sub ~= nil and sub.ID == id then return true end
     end
     return false
+end
+
+-- Whether the crew's sub is docked to a loaded outpost (friendly or not, with or without stores).
+function M.is_docked_at_outpost()
+    if Level == nil then return false end
+    return (Level.IsLoadedOutpost == true or Level.IsLoadedFriendlyOutpost == true) and M.docked_to_outpost()
 end
 
 -- Where the crew is: "campaign" (not in a campaign), "outpost" (not docked at a friendly outpost with a store:

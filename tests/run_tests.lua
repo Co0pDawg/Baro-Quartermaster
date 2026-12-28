@@ -1038,7 +1038,8 @@ local function new_env(opts)
     end
     GUI = {
         yScale = env.y_scale,
-        Style = { SmallFont = stub_font, Font = stub_font, },
+        Style = { SmallFont = stub_font, Font = stub_font,
+            MonospacedFont = setmetatable({ monospaced = true, }, { __index = stub_font, }), },
         Anchor = { TopCenter = "TopCenter", Center = "Center", TopLeft = "TopLeft", CenterLeft = "CenterLeft",
             TopRight = "TopRight", },
         Alignment = { Center = "Center", CenterLeft = "CenterLeft", CenterRight = "CenterRight", Left = "Left", },
@@ -1176,7 +1177,12 @@ local function new_env(opts)
     -- (:734-736), which empties it and leaves each box's Closed as it was.
     env.message_boxes = {}
     local open_boxes = {}
-    GUI.MessageBox = setmetatable({ MessageBoxes = open_boxes, }, { __call = function(_, header, text, buttons)
+    local function box_type(name) return setmetatable({}, { __tostring = function() return name end, }) end
+    GUI.MessageBox = setmetatable({
+        MessageBoxes = open_boxes,
+        Type = { Default = box_type("Default"), InGame = box_type("InGame"), Vote = box_type("Vote"),
+            Hint = box_type("Hint"), },
+    }, { __call = function(_, header, text, buttons)
         local box = { header = header, text = text, buttons = {}, Buttons = {}, Closed = false, }
         for i, label in ipairs(buttons or {}) do
             box.buttons[i] = type(label) == "table" and label.Value or tostring(label)
@@ -1219,12 +1225,28 @@ local function new_env(opts)
     env.item_hud_open = false
     env.health_window_open = false
     env.command_interface_open = false
-    Keys = { Escape = { _clr_type = "Microsoft.Xna.Framework.Input.Keys", name = "Escape", }, }
+    env.key_hit = {}
+    env.dialog_open = false
+    env.statics["Barotrauma.CrewManager"] = setmetatable({}, { __index = function(_, key)
+        if key == "IsCommandInterfaceOpen" then return env.command_interface_open == true end
+        error("Cannot access field " .. tostring(key), 0)
+    end, })
+    env.statics["Barotrauma.ConversationAction"] = setmetatable({}, { __index = function(_, key)
+        if key == "IsDialogOpen" then return env.dialog_open == true end
+        error("Cannot access field " .. tostring(key), 0)
+    end, })
+    local function make_key(name) return { _clr_type = "Microsoft.Xna.Framework.Input.Keys", name = name, } end
+    Keys = { Escape = make_key("Escape"), Y = make_key("Y"), N = make_key("N"), }
+    for i = 0, 9 do
+        Keys["D" .. i] = make_key("D" .. i)
+        Keys["NumPad" .. i] = make_key("NumPad" .. i)
+    end
     InputType = { Deselect = { _clr_type = "Barotrauma.InputType", name = "Deselect", }, }
     PlayerInput = {
         KeyHit = function(key)
             if key == nil then error("KeyHit(nil)") end
-            return key == Keys.Escape and env.escape_down == true
+            if key == Keys.Escape and env.escape_down == true then return true end
+            return env.key_hit[key.name] == true
         end,
     }
     -- GUI.TogglePauseMenu()'s body (GUI.cs:2441-2449): nothing on the main menu (env.main_menu) or while
@@ -13568,15 +13590,18 @@ run_test("SL3 the Sell tab (A): a third tab on both frames and in the hotkey's w
     qm_think(env)
     local view = sl_view(W)
     local button = view.tab_buttons.sell
-    check("SL3 a Sell button in the header", button ~= nil and button.UserData == "qm_tab:sell")
+    local strip_sell = qm_find(view.root, "qm_strip:sell")
+    check("SL3 a Sell button in the header (hidden under Outpost menu)", button ~= nil and button.UserData == "qm_tab:sell")
     eq("SL3 its text", button.Text.Value, "Sell")
+    check("SL3 Outpost menu button in the header", view.tab_buttons.outpost ~= nil and view.tab_buttons.outpost.Visible == true)
     local group = qm_finder_group(mm)
     local finder_sell = group ~= nil and group.FindChild("qm_tab:sell", false) or nil
     check("SL3 and on the finder's frame", finder_sell ~= nil)
-    eq("SL3 not at an outpost: shown, greyed", tostring(button.Visible) .. "/" .. tostring(button.Enabled), "true/false")
+    eq("SL3 not at an outpost: bar hidden under menu, strip greyed",
+        tostring(button.Visible) .. "/" .. tostring(strip_sell.Visible) .. "/" .. tostring(strip_sell.Enabled), "false/true/false")
     eq("SL3 why", button.ToolTip.SanitizedValue,
         "Selling works only while the sub is docked at a friendly outpost with a store.")
-    eq("SL3 the finder's button too", tostring(finder_sell.Visible) .. "/" .. tostring(finder_sell.Enabled), "true/false")
+    eq("SL3 the finder's button too", tostring(finder_sell.Visible) .. "/" .. tostring(finder_sell.Enabled), "false/false")
     eq("SL3 greyed: nothing read", W.reads, 0)
     -- A click on the greyed button shows nothing.
     button.OnClicked()
@@ -13592,8 +13617,9 @@ run_test("SL3 the Sell tab (A): a third tab on both frames and in the hotkey's w
     eq("SL3 shown", view.tab, "sell")
     eq("SL3 the list in place of the Manifest's", tostring(view.list.Visible) .. "/" .. tostring(view.sell.panel.Visible),
         "false/true")
-    eq("SL3 its button selected", tostring(button.Selected) .. "/" .. tostring(view.tab_buttons.manifest.Selected),
-        "true/false")
+    eq("SL3 Outpost selected on bar, Sell selected on strip",
+        tostring(view.tab_buttons.outpost.Selected) .. "/" .. tostring(strip_sell.Selected) .. "/"
+        .. tostring(view.tab_buttons.manifest.Selected), "true/true/false")
     -- No store: greyed and back to the Manifest.
     local stores = env.location.Stores
     env.location.Stores = {}
@@ -13608,21 +13634,22 @@ run_test("SL3 the Sell tab (A): a third tab on both frames and in the hotkey's w
     qm_frame(env)
     eq("SL3 no campaign: why", button.ToolTip.SanitizedValue, "Selling works only in a campaign.")
     Game.GameSession.Campaign = W.w.campaign
-    -- SellFromWindow off: the tab is gone from both frames and nothing is read or asked.
+    -- SellFromWindow off: the tab is gone from both frames and strip and nothing is read or asked.
     env.settings.SellFromWindow.Value = false
     local reads, asks = W.reads, W.info.price_asks
     for _ = 1, 5 do
         env.now = env.now + 1
         qm_frame(env)
     end
-    eq("SL3 off: hidden and out of the row", tostring(button.Visible) .. "/" .. tostring(button.IgnoreLayoutGroups), "false/true")
+    eq("SL3 off: hidden and out of the row", tostring(strip_sell.Visible) .. "/" .. tostring(strip_sell.IgnoreLayoutGroups),
+        "false/true")
     eq("SL3 off: on the finder's frame too", finder_sell.Visible, false)
     eq("SL3 off: nothing read or priced", (W.reads - reads) .. "/" .. (W.info.price_asks - asks), "0/0")
     eq("SL3 off: state", Quartermaster.sell_tab.get_sell().state, "off")
     env.settings.SellFromWindow.Value = true
     env.now = env.now + 1
     qm_frame(env)
-    eq("SL3 on again: back", tostring(button.Visible) .. "/" .. tostring(button.Enabled), "true/true")
+    eq("SL3 on again: back", tostring(strip_sell.Visible) .. "/" .. tostring(strip_sell.Enabled), "true/true")
     -- The hotkey's window has it too.
     W.put_away(W.captain)
     qm_frame(env)
@@ -18097,17 +18124,20 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     qm_think(env)
     local view = sl_view(W)
     local button = view.tab_buttons.stub
+    local strip_stub = qm_find(view.root, "qm_strip:stub")
+    local strip_sell = qm_find(view.root, "qm_strip:sell")
     eq("MD2 its button", button ~= nil and button.UserData, "qm_tab:stub")
     eq("MD2 its label", button.Text.Value, "Buy")
     local header = button.Parent
     eq("MD2 after Sell in the header", header._children[#header._children - 1], button)
-    -- The shipped tab modules come first, in the list's order: Sell, Buy (hidden while BuyingEnabled is off), Heal.
-    eq("MD2 the header's Heal before it", header._children[#header._children - 2], view.tab_buttons.heal)
-    eq("MD2 the header's Buy before that", header._children[#header._children - 3], view.tab_buttons.buy)
-    eq("MD2 the header's Sell before that", header._children[#header._children - 4], view.tab_buttons.sell)
-    eq("MD2 live", md_look(button), "visible/true")
-    eq("MD2 its tooltip", button.ToolTip.SanitizedValue, "Stub tip")
-    eq("MD2 on the finder's frame too", md_look(md_finder_button(mm, "stub")), "visible/true")
+    -- The shipped non-menu_only tab modules come first, in the list's order: Outpost, Sell, Buy (Heal is menu_only).
+    eq("MD2 the header's Buy before it", header._children[#header._children - 2], view.tab_buttons.buy)
+    eq("MD2 the header's Sell before that", header._children[#header._children - 3], view.tab_buttons.sell)
+    eq("MD2 the header's Outpost before that", header._children[#header._children - 4], view.tab_buttons.outpost)
+    eq("MD2 Outpost shown in bar, stub live on strip",
+        md_look(view.tab_buttons.outpost) .. "," .. md_look(strip_stub), "visible/true,visible/true")
+    eq("MD2 its tooltip", strip_stub.ToolTip.SanitizedValue, "Stub tip")
+    eq("MD2 Outpost on the finder's frame too", md_look(md_finder_button(mm, "outpost")), "visible/true")
 
     -- Not shown: its state each frame and nothing else.
     stub.calls = {}
@@ -18145,19 +18175,19 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     for _ = 1, 3 do qm_frame(env) end
     eq("MD2 then not read", stub.calls.read .. "/" .. stub.calls.drop, read_calls .. "/1")
 
-    -- Its switch off, live: hidden on both frames, out of the row; a window on it back on the Manifest.
+    -- Its switch off, live: hidden on the strip, out of the row; a window on it back on the Manifest.
     button.OnClicked()
     qm_frame(env)
     eq("MD2 back on it", view.tab, "stub")
     env.settings.StubTab.Value = false
     qm_frame(env)
     eq("MD2 switch off: on the Manifest", view.tab, "manifest")
-    eq("MD2 switch off: hidden", md_look(button), "hidden")
+    eq("MD2 switch off: hidden", md_look(strip_stub), "hidden")
     eq("MD2 switch off: hidden on the finder's frame", md_look(md_finder_button(mm, "stub")), "hidden")
-    eq("MD2 switch off: Sell still shown", md_look(view.tab_buttons.sell), "visible/true")
+    eq("MD2 switch off: Sell still shown", md_look(strip_sell), "visible/true")
     env.settings.StubTab.Value = true
     qm_frame(env)
-    eq("MD2 switch on: back", md_look(button) .. "," .. md_look(md_finder_button(mm, "stub")), "visible/true,visible/true")
+    eq("MD2 switch on: back", md_look(strip_stub) .. "," .. md_look(view.tab_buttons.outpost), "visible/true,visible/true")
 
     -- A render that throws: logged once, the tab off for this load (greyed with why), the window back on the
     -- Manifest; the stub is not called again, and the other tabs keep working.
@@ -18167,8 +18197,8 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     qm_frame(env)
     eq("MD2 a throw: logged once", qm_count_logs(env, "tablet error", "Stub.render", "simulated stub render failure"), 1)
     eq("MD2 a throw: on the Manifest", view.tab, "manifest")
-    eq("MD2 a throw: greyed", md_look(button) .. "," .. md_look(md_finder_button(mm, "stub")), "visible/false,visible/false")
-    eq("MD2 a throw: why", button.ToolTip.SanitizedValue, "Stub off for this load.")
+    eq("MD2 a throw: greyed", md_look(strip_stub), "visible/false")
+    eq("MD2 a throw: why", strip_stub.ToolTip.SanitizedValue, "Stub off for this load.")
     eq("MD2 a throw: off for the load", Quartermaster.tablet.is_tab_broken("stub"), true)
     stub.calls = {}
     button.OnClicked()
@@ -18197,9 +18227,11 @@ run_test("MD3 a tab module needs nothing of selling: with the store not loaded a
     local mm = qm_finder_tablet(env, W, W.tablet)
     qm_think(env)
     local view = sl_view(W)
-    eq("MD3 Sell hidden", md_look(view.tab_buttons.sell) .. "," .. md_look(md_finder_button(mm, "sell")), "hidden,hidden")
+    local strip_sell = qm_find(view.root, "qm_strip:sell")
+    local strip_stub = qm_find(view.root, "qm_strip:stub")
+    eq("MD3 Sell hidden", md_look(strip_sell) .. "," .. md_look(md_finder_button(mm, "sell")), "hidden,hidden")
     eq("MD3 the outpost checks: docked at a friendly outpost with a store", stub.place, "ok")
-    eq("MD3 the stub live", md_look(view.tab_buttons.stub), "visible/true")
+    eq("MD3 the stub live", md_look(strip_stub), "visible/true")
     view.tab_buttons.stub.OnClicked()
     stub.calls = {}
     qm_frame(env)
@@ -18210,9 +18242,9 @@ run_test("MD3 a tab module needs nothing of selling: with the store not loaded a
     -- Undocked: the shared check greys it, with why.
     W.undock(Submarine.MainSub, W.outpost)
     qm_frame(env)
-    eq("MD3 undocked: greyed, back on the Manifest", md_look(view.tab_buttons.stub) .. "/" .. view.tab,
+    eq("MD3 undocked: greyed, back on the Manifest", md_look(strip_stub) .. "/" .. view.tab,
         "visible/false/manifest")
-    eq("MD3 undocked: why", view.tab_buttons.stub.ToolTip.SanitizedValue, "Stub: outpost")
+    eq("MD3 undocked: why", strip_stub.ToolTip.SanitizedValue, "Stub: outpost")
     eq("MD3 nothing logged", #qm_tablet_logs(env), 0)
     eq("MD3 Sell not read", W.reads, 0)
 end)
@@ -18272,6 +18304,7 @@ run_test("MD4b SellingEnabled, live with a window on the Sell tab: off, the tab 
     local mm = qm_finder_tablet(env, W, W.tablet)
     qm_think(env)
     local view = sl_view(W)
+    local strip_sell = qm_find(view.root, "qm_strip:sell")
     sl_open(env, view)
     eq("MD4b on Sell", view.tab, "sell")
     check("MD4b Suggest shown", qm_find(view.sell.panel, "qm_sell_suggest") ~= nil)
@@ -18282,7 +18315,7 @@ run_test("MD4b SellingEnabled, live with a window on the Sell tab: off, the tab 
     eq("MD4b off, no frame: the quick sell sells nothing", #W.sales, 0)
     qm_frame(env)
     eq("MD4b off: on the Manifest", view.tab, "manifest")
-    eq("MD4b off: hidden on both frames", md_look(view.tab_buttons.sell) .. "," .. md_look(md_finder_button(mm, "sell")),
+    eq("MD4b off: hidden on strip and finder", md_look(strip_sell) .. "," .. md_look(md_finder_button(mm, "sell")),
         "hidden,hidden")
     local reads = W.reads
     env.now = env.now + 30
@@ -18293,8 +18326,8 @@ run_test("MD4b SellingEnabled, live with a window on the Sell tab: off, the tab 
     -- On again, no time passing: back the next frame.
     env.settings.SellingEnabled.Value = true
     qm_frame(env)
-    eq("MD4b on again: live on both frames the next frame",
-        md_look(view.tab_buttons.sell) .. "," .. md_look(md_finder_button(mm, "sell")), "visible/true,visible/true")
+    eq("MD4b on again: live on strip and Outpost on finder the next frame",
+        md_look(strip_sell) .. "," .. md_look(md_finder_button(mm, "outpost")), "visible/true,visible/true")
     sl_open(env, view)
     eq("MD4b on again: the tab", view.tab, "sell")
     sl_line(view, "divingknife", 0).FindChild("qm_sell_one", false).OnClicked()
@@ -18304,10 +18337,10 @@ run_test("MD4b SellingEnabled, live with a window on the Sell tab: off, the tab 
     qm_frame(env)
     env.settings.SellingEnabled.Value = false
     qm_frame(env)
-    eq("MD4b off again: hidden", md_look(view.tab_buttons.sell), "hidden")
+    eq("MD4b off again: hidden", md_look(strip_sell), "hidden")
     env.settings.SellingEnabled.Value = true
     qm_frame(env)
-    eq("MD4b on at once: live the next frame", md_look(view.tab_buttons.sell), "visible/true")
+    eq("MD4b on at once: live the next frame", md_look(strip_sell), "visible/true")
     eq("MD4b nothing logged", #qm_tablet_logs(env), 0)
 end)
 
@@ -18380,7 +18413,9 @@ run_test("MD6b a window opened with Sell off and a tab module on: Sell hidden on
     local env = new_env({ multiplayer = false, })
     env.settings.SellingEnabled.Value = false
     local stub = md_stub_tab(env)
-    md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
+    -- Exercise the full multi-tab fallback row (menu module absent).
+    md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, },
+        { qm_stub_tab = stub, outpost_menu = "simulated menu absent", })
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18509,8 +18544,9 @@ run_test("MD8 the Item Finder row's close button is as wide as the Manifest's an
     local env = new_env({ multiplayer = false, })
     local stub = md_stub_tab(env)
     local stub2 = md_stub_tab(env, { id = "stub2", switch = "Stub2Tab", label = "Crew", })
+    -- Exercise 2..5 tabs on both rows (fallback bar with menu module absent).
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, { name = "qm_stub2_tab", parent = "tablet", }, },
-        { qm_stub_tab = stub, qm_stub2_tab = stub2, })
+        { qm_stub_tab = stub, qm_stub2_tab = stub2, outpost_menu = "simulated menu absent", })
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -19357,8 +19393,9 @@ local function buy_tests()
         local mm = qm_finder_tablet(env, W, W.tablet)
         qm_think(env)
         local view = sl_view(W)
+        local strip_buy = qm_find(view.root, "qm_strip:buy")
         eq("BY1a off by default", env.settings.BuyingEnabled.Value, false)
-        eq("BY1a off: hidden on both frames", md_look(view.tab_buttons.buy) .. "," .. md_look(md_finder_button(mm, "buy")),
+        eq("BY1a off: hidden on strip and finder", md_look(strip_buy) .. "," .. md_look(md_finder_button(mm, "buy")),
             "hidden,hidden")
         view.tab_buttons.buy.OnClicked()
         qm_frame(env)
@@ -19366,14 +19403,14 @@ local function buy_tests()
         eq("BY1a off: nothing read", W.calls.count, 0)
         env.settings.BuyingEnabled.Value = true
         qm_frame(env)
-        eq("BY1a on: live on both frames", md_look(view.tab_buttons.buy) .. "," .. md_look(md_finder_button(mm, "buy")),
+        eq("BY1a on: live on strip and Outpost on finder", md_look(strip_buy) .. "," .. md_look(md_finder_button(mm, "outpost")),
             "visible/true,visible/true")
-        eq("BY1a on: the tab's tip", view.tab_buttons.buy.ToolTip.SanitizedValue, BW_TIP)
+        eq("BY1a on: the tab's tip", strip_buy.ToolTip.SanitizedValue, BW_TIP)
         bw_open(env, view)
         eq("BY1a on: the list", view.tab .. "/" .. bw_list(view), "buy/" .. BW_ALL)
         env.settings.BuyingEnabled.Value = false
         qm_frame(env)
-        eq("BY1a off again: on the Manifest, hidden", view.tab .. "/" .. md_look(view.tab_buttons.buy), "manifest/hidden")
+        eq("BY1a off again: on the Manifest, hidden", view.tab .. "/" .. md_look(strip_buy), "manifest/hidden")
         local n = W.calls.count
         env.now = env.now + 30
         for _ = 1, 5 do qm_frame(env) end
@@ -19391,8 +19428,9 @@ local function buy_tests()
         local mm = qm_finder_tablet(env, W, W.tablet)
         qm_think(env)
         local view = sl_view(W)
-        eq("BY1b Sell hidden, Buy live", md_look(view.tab_buttons.sell) .. "," .. md_look(view.tab_buttons.buy) .. ","
-            .. md_look(md_finder_button(mm, "buy")), "hidden,visible/true,visible/true")
+        eq("BY1b Sell hidden, Buy live on strip, Outpost on finder",
+            md_look(qm_find(view.root, "qm_strip:sell")) .. "," .. md_look(qm_find(view.root, "qm_strip:buy")) .. ","
+            .. md_look(md_finder_button(mm, "outpost")), "hidden,visible/true,visible/true")
         bw_open(env, view)
         eq("BY1b listed", bw_list(view), BW_ALL)
         bw_row_click(view, "captainscap1", "more")
@@ -19407,7 +19445,8 @@ local function buy_tests()
         .. "outpost with a store, no merchant in reach with BuyNeedsMerchant on (then only its store); live again at once",
         function()
         local env, W, view = bw_ready()
-        local function look() return md_look(view.tab_buttons.buy) .. "/" .. view.tab_buttons.buy.ToolTip.SanitizedValue end
+        local strip_buy = qm_find(view.root, "qm_strip:buy")
+        local function look() return md_look(strip_buy) .. "/" .. strip_buy.ToolTip.SanitizedValue end
         local function after(edit)
             edit()
             bw_after_status(env)
@@ -19446,11 +19485,12 @@ local function buy_tests()
         qm_finder_tablet(env, W, W.tablet)
         qm_think(env)
         local view = sl_view(W)
-        eq("BY2b greyed, why", md_look(view.tab_buttons.buy) .. "/" .. view.tab_buttons.buy.ToolTip.SanitizedValue,
+        local strip_buy = qm_find(view.root, "qm_strip:buy")
+        eq("BY2b greyed, why", md_look(strip_buy) .. "/" .. strip_buy.ToolTip.SanitizedValue,
             "visible/false/Buying from the window is not available. See the console (F3).")
         eq("BY2b logged once", qm_count_logs(env, "Buy.install"), 1)
         eq("BY2b no redirect patch", env.count_buy_patches(), 0)
-        eq("BY2b Sell live", md_look(view.tab_buttons.sell), "visible/true")
+        eq("BY2b Sell live", md_look(qm_find(view.root, "qm_strip:sell")), "visible/true")
     end)
 
     run_test("BY3 the list (Store.cs RefreshStoreBuyList): every store's stock the store screen would show, one row per item "
@@ -19865,7 +19905,8 @@ local function buy_tests()
         eq("BY9 the rest kept", bw_cart(), "captainscap1/merchantresearch=1,clownmask/merchantoutpost=1")
         eq("BY9 logged once", qm_count_logs(env, "simulated PurchaseItems failure"), 1)
         bw_after_status(env)
-        eq("BY9 off for this load", md_look(view.tab_buttons.buy) .. "/" .. view.tab_buttons.buy.ToolTip.SanitizedValue,
+        local strip_buy = qm_find(view.root, "qm_strip:buy")
+        eq("BY9 off for this load", md_look(strip_buy) .. "/" .. strip_buy.ToolTip.SanitizedValue,
             "visible/false/Buying from the window is not available. See the console (F3).")
         -- The first store's call raising: nothing bought.
         env, W, view = bw_ready()
@@ -20182,7 +20223,7 @@ local function buy_tests()
             n = n + 1
             eq("BY13 " .. tag, english:match("<quartermaster%." .. tag .. ">([^<]*)</quartermaster%." .. tag .. ">"), fallback)
         end
-        eq("BY13 every text read", n, 65)
+        eq("BY13 every text read", n, 74)
     end)
 
     run_test("BY14 timing: 4 stores selling 400 item types each (vanilla merchants list up to about 370): the read spread "
@@ -23735,7 +23776,7 @@ local function buy_tests()
                 -- The window closes with no controlled character; the tab's state as a window would read it.
                 env.now = env.now + Quartermaster.buy_tab.BUY_STATUS_INTERVAL
                 eq(label .. ": greyed with why", table.concat({ Quartermaster.buy_tab.state(env.now), }, "/"),
-                    "greyed/You control no character.")
+                    "greyed/You control no character./no character")
                 Character.Controlled = captain
                 env.now = env.now + Quartermaster.buy_tab.BUY_STATUS_INTERVAL
                 eq(label .. ": live again", (Quartermaster.buy_tab.state(env.now)), "ok")
@@ -24958,8 +24999,9 @@ local function outpost_tests()
         local env = new_env({ multiplayer = false, })
         local buy = md_stub_tab(env, { id = "stub", label = "Buy", })
         local transfer = md_stub_tab(env, { id = "transfer", switch = "TransferTab", label = "Transfer", })
+        -- Exercise 5-tab fallback bar when menu module did not load.
         md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, { name = "qm_stub2_tab", parent = "tablet", }, },
-            { qm_stub_tab = buy, qm_stub2_tab = transfer, })
+            { qm_stub_tab = buy, qm_stub2_tab = transfer, outpost_menu = "simulated menu absent", })
         local W = sl_world(env)
         W.sellable(W.P.knife, 0)
         local mm = qm_finder_tablet(env, W, W.tablet)
@@ -26939,8 +26981,8 @@ desired_amount_tests()
 -- The Heal tab (tests/heal_tab.lua), given this harness.
 dofile(script_dir .. "/heal_tab.lua")({
     run_test = run_test, check = check, eq = eq, new_env = new_env, sl_world = sl_world, sl_view = sl_view,
-    qm_frame = qm_frame, qm_think = qm_think, qm_block_text = qm_block_text, qm_count_logs = qm_count_logs,
-    md_look = md_look, mod_dir = mod_dir,
+    qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_block_text = qm_block_text,
+    qm_count_logs = qm_count_logs, md_look = md_look, mod_dir = mod_dir,
 })
 
 -- The add-on Quartermaster H&H - Outpost (tests/outpost_addon.lua), given this harness.
@@ -26956,6 +26998,14 @@ dofile(script_dir .. "/outpost_trade.lua")({
     run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, qm_world = qm_world,
     qm_frame = qm_frame, qm_find = qm_find, qm_tablet_view = qm_tablet_view, qm_tablet_logs = qm_tablet_logs,
     QM_CAT = QM_CAT, addon_dir = script_dir .. "/../Quartermaster-Outpost",
+})
+-- The 3-tab bar, Outpost terminal menu, strip, shared terminal.lua and fallback (tests/terminal_nav.lua).
+dofile(script_dir .. "/terminal_nav.lua")({
+    run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, sl_world = sl_world,
+    sl_view = sl_view, qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_logs = qm_tablet_logs,
+    qm_finder_tablet = qm_finder_tablet, md_look = md_look, md_load = md_load, md_stub_tab = md_stub_tab,
+    md_finder_button = md_finder_button, QM_CAT = QM_CAT, addon_dir = script_dir .. "/../Quartermaster-Outpost",
+    mod_dir = mod_dir,
 })
 
 -- Summary -----------------------------------------------------------------------------------------
