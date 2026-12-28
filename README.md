@@ -37,7 +37,7 @@ Each feature has its own switch in **Settings → Mods**, under Quartermaster; t
 
 ## Add-on: Quartermaster H&H - Outpost
 
-A separate package in this repo (`Quartermaster-Outpost`, version 0.4.0) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.5.0 or later, Lua For Barotrauma and the DLC. Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3861966086), or copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, its three lines stay dimmed on the Outpost menu (`your own outpost only`); without the add-on, they are absent.
+A separate package in this repo (`Quartermaster-Outpost`, version 0.4.0) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.6.0 or later, Lua For Barotrauma and the DLC. Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3861966086), or copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, its three lines stay dimmed on the Outpost menu (`your own outpost only`); without the add-on, they are absent.
 
 - **Quartermaster Terminal.** A wall-mounted window made at the fabricator from 1 Terminal, 1 FPGA circuit and 2 electrical wire of any color (electrical 30; no store sells it, it needs no power, a wrench detaches it, it deconstructs into a Terminal). Select it to open the Quartermaster window. The Transfer screen needs one attached at your outpost and one on your submarine; the Trade and Manager tabs and the outpost list need only the one at the outpost.
 - **Submarine | Outpost.** With a terminal attached at your own outpost and your sub docked there, any Quartermaster window (tablet, hotkey or terminal) gets a switch by the Manifest's search box that lists the outpost's items. With **Outpost** selected, the hotkey's window shows the outpost terminal's map on its Item Finder tab, even from aboard the sub, and Locate on an outpost row marks the item there.
@@ -72,7 +72,7 @@ A container picked by hand (a crate, a toolbox) moves with what is in it and cou
 
 - The Lua logic has offline tests run under MoonSharp, the Lua engine LuaCs uses.
 - In game: played in a single-player campaign for several days, with the Outpost add-on's terminal, outpost list and Transfer, Trade and Manager tabs (taxes collected, an expedition sent, the catalogs issued). The checklist is in [TESTING.md](TESTING.md).
-- Heal crew on the Outpost menu has not been tried in the game yet.
+- The 0.6.0 window (three tabs, the Outpost menu, a crew heal from it, the green lists): played by the author in a single-player campaign.
 - Multiplayer is not yet confirmed.
 
 ## Compatibility and known limits

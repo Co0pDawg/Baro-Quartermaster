@@ -927,7 +927,7 @@ function M.install(quartermaster, addon)
     win = qm.tablet
     term = qm.terminal
     if type(win.show_tab) ~= "function" or type(win.close_view) ~= "function" or type(term) ~= "table" then
-        error("needs Quartermaster's tablet.show_tab, tablet.close_view and terminal (Quartermaster 0.5.0)", 0)
+        error("needs Quartermaster's tablet.show_tab, tablet.close_view and terminal (Quartermaster 0.6.0)", 0)
     end
     M.ARM_SECONDS = term.ARM_SECONDS
     M.BLINK_SECONDS = term.BLINK_SECONDS

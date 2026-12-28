@@ -971,7 +971,7 @@ return function(h)
         return entry.here_text .. "/" .. entry.other_text .. "/" .. entry.qty_text .. "/" .. (entry.reason_text or "")
     end
 
-    run_test("OA1 loading: after Quartermaster, before it (the loaded hook), with an older one (one line naming 0.3.0, "
+    run_test("OA1 loading: after Quartermaster, before it (the loaded hook), with an older one (one line naming 0.6.0, "
         .. "whichever loads first), with plug-in points missing, and without it", function()
         -- After Quartermaster: installed at once.
         local W = ox_world()
@@ -1002,12 +1002,12 @@ return function(h)
         W.env.advance(W.env.now + 2)
         eq("OA1 before: nothing else said", #logs_with(W.env, ADDON_LOG), 1)
 
-        -- An older Quartermaster that loaded first: no signal, so one line naming 0.5.0, and nothing installed.
+        -- An older Quartermaster that loaded first: no signal, so one line naming 0.6.0, and nothing installed.
         W = ox_world({ order = "none", })
         Quartermaster = { VERSION = "0.2.4", Path = "x", }
         W.load_addon()
         eq("OA1 older first: off", QuartermasterOutpost.installed, false)
-        eq("OA1 older first: one line", #logs_with(W.env, ADDON_LOG .. "needs Quartermaster 0.5.0 or later (found 0.2.4)"), 1)
+        eq("OA1 older first: one line", #logs_with(W.env, ADDON_LOG .. "needs Quartermaster 0.6.0 or later (found 0.2.4)"), 1)
         W.env.advance(W.env.now + 2)
         eq("OA1 older first: said once", #logs_with(W.env, ADDON_LOG), 1)
 
@@ -1018,7 +1018,7 @@ return function(h)
         eq("OA1 older after: nothing said yet", #logs_with(W.env, ADDON_LOG), 0)
         Quartermaster = { VERSION = "0.2.4", }
         W.env.advance(W.env.now + 2)
-        eq("OA1 older after: one line", #logs_with(W.env, ADDON_LOG .. "needs Quartermaster 0.5.0 or later"), 1)
+        eq("OA1 older after: one line", #logs_with(W.env, ADDON_LOG .. "needs Quartermaster 0.6.0 or later"), 1)
         eq("OA1 older after: off", QuartermasterOutpost.installed, false)
 
         -- A Quartermaster that loaded without a plug-in point (including terminal.lua's): one line naming it, nothing installed.
@@ -1029,7 +1029,7 @@ return function(h)
         W.load_addon()
         eq("OA1 missing point: off", QuartermasterOutpost.installed, false)
         eq("OA1 missing point: the line names it",
-            #logs_with(W.env, "(found 0.5.0; missing: terminal.lay_out, sell_tab.use_marks); the add-on is off."), 1)
+            #logs_with(W.env, "(found 0.6.0; missing: terminal.lay_out, sell_tab.use_marks); the add-on is off."), 1)
 
         -- Without Quartermaster: nothing happens, nothing throws, nothing is said.
         W = ox_world({ order = "none", })
@@ -3437,7 +3437,7 @@ return function(h)
         eq("OA37 nothing logged", table.concat(h.qm_tablet_logs(W.env), " | "), "")
     end)
 
-    run_test("OA38 desired amounts in Transfer Suggest (Quartermaster 0.5.0)", function()
+    run_test("OA38 desired amounts in Transfer Suggest (Quartermaster 0.6.0)", function()
         local W = ox_station()
         local P = W.P
         ox_material(W)
@@ -3549,8 +3549,8 @@ return function(h)
             ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "4/6")
         eq("OA38 switch off: crowbar not suggested", st.cart.take["crowbar|0"], nil)
 
-        -- Quartermaster 0.5.0 requirement (QO.NEEDS = 0.5.0).
-        eq("OA38 QO.NEEDS is 0.5.0", QuartermasterOutpost.NEEDS, "0.5.0")
+        -- Quartermaster 0.6.0 requirement (QO.NEEDS = 0.6.0).
+        eq("OA38 QO.NEEDS is 0.6.0", QuartermasterOutpost.NEEDS, "0.6.0")
         eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), crew_logs)
     end)
 
@@ -4236,7 +4236,7 @@ return function(h)
         Quartermaster.tablet.show_tab = nil
         W.load_addon()
         eq("MG2 missing plug-in point: one line", #logs_with(W.env, ADDON_LOG .. "the Manager tab is off: needs "
-            .. "Quartermaster's tablet.show_tab, tablet.close_view and terminal (Quartermaster 0.5.0)"), 1)
+            .. "Quartermaster's tablet.show_tab, tablet.close_view and terminal (Quartermaster 0.6.0)"), 1)
         eq("MG2 the rest stays", tostring(QuartermasterOutpost.manager_tab) .. "/"
             .. tostring(QuartermasterOutpost.trade_tab ~= nil) .. "/" .. tostring(QuartermasterOutpost.installed),
             "nil/true/true")

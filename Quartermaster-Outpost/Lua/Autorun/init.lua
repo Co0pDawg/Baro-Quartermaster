@@ -2,7 +2,7 @@
 -- outpost, with a Quartermaster Terminal attached there (and one on the submarine for the Transfer tab), the window's
 -- Manifest can list the outpost (Submarine | Outpost) and a Transfer tab moves items between the outpost's storage and
 -- the submarine's, with a Suggest button that leaves the outpost what it needs and takes its surplus. Needs
--- Quartermaster 0.5.0 or later (its plug-in points: the loaded signal, tablet.add_place, add_device, add_tab,
+-- Quartermaster 0.6.0 or later (its plug-in points: the loaded signal, tablet.add_place, add_device, add_tab,
 -- Quartermaster.terminal and the Sell tab's marks), Lua For Barotrauma and the DLC. Client-side only; does nothing
 -- on a server. At the own outpost,
 -- with a terminal attached there, a Trade tab arranges the outpost manager's trades (trade_tab.lua) and a Manager tab
@@ -13,7 +13,7 @@
 -- Loading works whichever of the two autoruns runs first (all mods share one Lua state and their autoruns run one after
 -- another): Quartermaster sets Quartermaster.loaded and calls the hook "Quartermaster.loaded" once it has loaded. Found
 -- loaded: installed now; else installed when the hook comes. An older Quartermaster (no signal, or a plug-in point
--- missing) gets one console line naming 0.5.0 and the add-on stays off; with no Quartermaster nothing happens. A
+-- missing) gets one console line naming 0.6.0 and the add-on stays off; with no Quartermaster nothing happens. A
 -- Quartermaster new enough whose window or Sell tab did not load (Quartermaster.works) gets one line naming those,
 -- and the add-on stays off.
 --
@@ -30,7 +30,7 @@ local mod_info = select(2, ...)
 QO.Package = type(mod_info) == "table" and mod_info.Package or nil
 QO.VERSION = "0.4.0"
 -- The Quartermaster version whose plug-in points the add-on needs.
-QO.NEEDS = "0.5.0"
+QO.NEEDS = "0.6.0"
 -- The terminal's identifier (Items/quartermasterterminal.xml).
 QO.TERMINAL_ID = "quartermasterterminal"
 -- Seconds after the autorun before an older Quartermaster that loaded later is looked for (it never sends the signal).
@@ -132,7 +132,7 @@ local function say_window(names)
         .. "); see its console lines above. The add-on is off.")
 end
 
--- An older Quartermaster never sends the loaded signal: one found loaded without it says so. A 0.5.0 or later one that
+-- An older Quartermaster never sends the loaded signal: one found loaded without it says so. A 0.6.0 or later one that
 -- is not loaded has said why itself (nothing loaded), so nothing more is said.
 function QO.check_old()
     if QO.installed then return end

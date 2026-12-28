@@ -16,7 +16,7 @@ Offline tests cannot launch Barotrauma, so every check below must be verified in
 
 ## Boot & safety
 
-- [ ] **Load:** Start a campaign round at an outpost. Console shows `[Quartermaster] loaded (v0.5.0).` exactly once (the mod's Lua runs once, through `ModConfig.xml`), with zero `[LUA ERROR]` or Harmony patch warnings, no line saying the hotkey is off (`no ConfigService`, `hotkey setting not found` or `reading the hotkey setting ... failed`), and no `setting not found`, `setting SellSuggestKeep ...`, `reading the setting ... failed` or `reading the organize setting ... failed` line.
+- [ ] **Load:** Start a campaign round at an outpost. Console shows `[Quartermaster] loaded (v0.6.0).` exactly once (the mod's Lua runs once, through `ModConfig.xml`), with zero `[LUA ERROR]` or Harmony patch warnings, no line saying the hotkey is off (`no ConfigService`, `hotkey setting not found` or `reading the hotkey setting ... failed`), and no `setting not found`, `setting SellSuggestKeep ...`, `reading the setting ... failed` or `reading the organize setting ... failed` line.
 - [ ] **Reload (`cl_reloadlua`):** Choose 1 Masterwork, then run `cl_reloadlua` while at an outpost (both with the store closed and with the store open). No errors and no stale or duplicate quality lines. The choice made before the reload is cleared (the crate copy shows under the lowest quality), and choices made after the reload are honoured when selling.
 - [ ] **Buy tab untouched:** Open the **Buy** tab (including Daily Specials and Buy Crate). No quality lines appear and owned text matches vanilla.
 - [ ] **Single-quality row:** Have multiple copies of an item with only one quality. 3 Normal `bandage` look identical to vanilla. 2 Masterwork `divingknife` with no other quality show one `Masterwork quality` line and the owned split (`Owned: 2 (2 Masterwork)`).
@@ -225,14 +225,14 @@ Check at your own resolution (then 1280x720 and 1920x1080), at your own outpost 
 - [ ] **Selling off with a sale's box open:** Click **Sell**, then turn **Selling** off: the box closes and nothing is sold; turn it on, and a new sale goes through.
 - [ ] **Item Finder off:** Turn **Item Finder tab in the window** off: its tab is gone from the Manifest's header (no greyed button), the other tabs close up; turn it on: back.
 - [ ] **Tab rows:** At 1920x1080 and at 1280x720, with the three top-bar tabs shown (**Manifest**, **Item Finder**, **Outpost**), every label is whole and about the same size in both rows (the Manifest's header and the Item Finder's), and no tab moves when you switch between the Manifest and the Item Finder. Turn every outpost feature setting off and on a few times: **Outpost** hides and comes back at the same size. A handheld item finder and a status monitor still have their own mode icons.
-- [ ] **Console:** No `[LUA ERROR]` and no `tablet error` line while doing the above, and the load line is `[Quartermaster] loaded (v0.5.0).`
+- [ ] **Console:** No `[LUA ERROR]` and no `tablet error` line while doing the above, and the load line is `[Quartermaster] loaded (v0.6.0).`
 
 ## Add-on: Quartermaster H&H - Outpost
 
 Setup: copy `Quartermaster-Outpost` into `LocalMods` beside `Quartermaster`, enable both (any order) with Lua For Barotrauma and the Home & Harbor DLC, and start or load a campaign with your own outpost. Use `enablecheats` and `spawnitem`.
 
 1. **Load:** the console shows `[Quartermaster H&H - Outpost] loaded (v0.4.0).` once, after Quartermaster's load line, whichever of the two is higher in the mod list; `cl_reloadlua` shows it once again with no `[LUA ERROR]`.
-2. **Old Quartermaster:** with Quartermaster 0.4.x or older instead, the console says `needs Quartermaster 0.5.0 or later (found ...); the add-on is off.` once and nothing else changes.
+2. **Old Quartermaster:** with Quartermaster 0.5.x or older instead, the console says `needs Quartermaster 0.6.0 or later (found ...); the add-on is off.` once and nothing else changes.
 3. **Terminal:** the fabricator offers the Quartermaster Terminal (1 Terminal, 1 FPGA circuit, 2 electrical wire, electrical 30), and wire of two different colors works for the 2; it looks like a brass Terminal, its name and description show, it attaches to a wall, a wrench detaches it, it deconstructs into a Terminal, and no store sells it.
 4. **Terminal window:** select an attached terminal on your sub: the Quartermaster window opens; walking away or the close button closes it; selecting it again opens it.
 5. **Away:** at any other outpost or in a mission, no window has the Submarine | Outpost switch, and the Outpost menu shows `TRANSFER ITEMS`, `ARRANGE TRADES` and `MANAGE OUTPOST` dimmed with `your own outpost only`.
