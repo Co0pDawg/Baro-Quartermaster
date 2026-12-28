@@ -22841,6 +22841,36 @@ local function buy_tests()
             end)
         end)
 
+        run_test("OW31 a type Suggest would fill that no store here sells: its line (\"100 aboard, 128 recommended.\") is whole at "
+            .. "the seven screens, and \"None to buy here now.\" at all but 1366x768, where it is whole on hover", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            local texts = { qm_buy_info_text = "100 aboard, 128 recommended.", qm_buy_note = "None to buy here now.", }
+            local ui = Quartermaster.tablet.ui
+            local set_fit = ui.set_fit
+            ui.set_fit = function(entry, field, block, fit, value, ...)
+                return set_fit(entry, field, block, fit, field == "info_value" and texts.qm_buy_info_text or value, ...)
+            end
+            with_padding(function()
+                look_fits("OW31", {}, function(screen)
+                    qm_frame(env) -- the look measured again: the window built again
+                    view = qm_tablet_view(W)
+                    bw_open(env, view)
+                    ow_size(env, view, screen.row)
+                    bs_suggest(env, view)
+                    local row = qm_find(view.buy.list.Content, "qm_buy_missing:aluminium")
+                    for ud, text in pairs(texts) do
+                        local block = row.FindChild(ud, false)
+                        if ud == "qm_buy_note" and screen.name == "1366x768" then
+                            eq("OW31 whole on hover at 1366x768", block.ToolTip.SanitizedValue, text)
+                        else
+                            eq("OW31 whole at " .. screen.name, block.Text.SanitizedValue, text)
+                        end
+                    end
+                end)
+            end)
+            ui.set_fit = set_fit
+        end)
+
         run_test("OW17 the number alone has the whole cell, not the cell less the text block's padding: with the game's "
             .. "10 pixels each side a desired text of 7 characters is whole in a cell that holds it", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
@@ -22972,8 +23002,8 @@ local function buy_tests()
         -- The header row (qm_buy_header) over the Buy list, shown with BuyOwnedColumn on: it names the columns, so the
         -- aboard cell holds a number alone, and the prices and totals hold theirs without " mk".
         run_test("OW20 the header row names the columns over them (Aboard, Stock, Price mk, Total mk); a title that does "
-            .. "not fit its column is its shorter form (Left, mk) or cut with \"...\", the whole title its tooltip; Aboard, "
-            .. "Store and Total mk spill over the blank blocks beside them, never cut", function()
+            .. "not fit its column is its shorter form (Left, mk) or cut with \"...\", the whole title its tooltip; Aboard "
+            .. "and Total mk spill over the blank blocks beside them, never cut", function()
             local env, _, view = bs_ready(nil, { money = 10000, })
             local function titles(fields)
                 local out = {}
@@ -25312,13 +25342,23 @@ local function outpost_tests()
         eq("OP7 Suggest off: copper (a keep level) says nothing", sg_name_tip(view, "copper"), "")
         env.settings.SellSuggest.Value = true
         sl_settle(env, view)
+        -- The count grows, so the cut name is cut again; its tooltip, the same as before, is still the name and the mark.
+        view.sell.list.Content.Rect = { X = 0, Y = 0, Width = 260, Height = 400, }
+        sl_settle(env, view)
+        local count = sl_head(view, "divingknife").FindChild("qm_sell_count", false)
+        local count_was, tip_was = count.Text.SanitizedValue, sg_name_tip(view, "divingknife")
+        check("OP7 a cut name's tooltip: the name, then the mark", tip_was:find("\n2 marked for sale.", 1, true) ~= nil, tip_was)
+        for _ = 1, 20 do W.sellable(W.P.knife, 0).HasTag = function() return false end end
+        sg_next_read(env, view)
+        check("OP7 the count grew", count.Text.SanitizedValue ~= count_was, count.Text.SanitizedValue)
+        eq("OP7 the cut name's tooltip as it was", sg_name_tip(view, "divingknife"), tip_was)
 
         Quartermaster.sell_tab.use_marks(false)
         local at = calls
         sl_settle(env, view)
         sg_next_read(env, view)
         eq("OP7 off again: no HasTag call", calls, at)
-        eq("OP7 off again: no marked tooltip", sg_name_tip(view, "divingknife"), "")
+        eq("OP7 off again: no marked tooltip, the cut name's own", sg_name_tip(view, "divingknife"), "Diving Knife")
         eq("OP7 nothing logged", qm_count_logs(env, "Sell"), 0)
 
         -- The recipes never read (SellSuggest off from the start): no marked tooltip, as a type's keep level is unknown.

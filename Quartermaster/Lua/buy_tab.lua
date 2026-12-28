@@ -1388,7 +1388,8 @@ local function add_buy_info(bv, pid)
 end
 
 -- A type Suggest would fill that no store here sells, greyed in a narrowed list with no picker: its icon, name (two
--- thirds of a row's, for the two texts beside it to be whole), Suggest's line and "None to buy here now."
+-- thirds of a row's, for the two texts beside it: Suggest's line is whole at every screen size, OW31), Suggest's line and
+-- "None to buy here now."
 local function add_buy_missing(bv, m, texts)
     local cols = columns_of(bv, texts)
     local layout = ui.row(bv.list, bv.width, ui.row_height(), "qm_buy_missing:" .. m.pid)
@@ -1398,8 +1399,8 @@ local function add_buy_missing(bv, m, texts)
     local name_share = cols.name * 2 / 3
     entry.name = ui.block(layout, name_share, "qm_buy_name", nil, true)
     local rest = math.max(1 - icon_size[1] - name_share, 0)
-    entry.info = ui.block(layout, rest * 0.56, "qm_buy_info_text")
-    entry.note = ui.block(layout, rest * 0.44, "qm_buy_note")
+    entry.info = ui.block(layout, rest * 0.58, "qm_buy_info_text")
+    entry.note = ui.block(layout, rest * 0.42, "qm_buy_note")
     layout.Recalculate()
     for _, field in ipairs({ "name", "info", "note", }) do
         entry[field .. "_fit"] = ui.fit_of(entry[field])
@@ -1756,8 +1757,8 @@ local function buy_render(view, bv, suggest_on, owned_on, pins_on)
                     walk.built = walk.built + 1
                 end
                 ui.set_fit(entry, "name_text", entry.name, entry.name_fit, m.name)
-                ui.set_fit(entry, "info_value", entry.info, entry.info_fit, info_text(texts, m))
-                ui.set_fit(entry, "note_value", entry.note, entry.note_fit, texts.buy_not_sold)
+                ui.set_fit(entry, "info_value", entry.info, entry.info_fit, info_text(texts, m), true)
+                ui.set_fit(entry, "note_value", entry.note, entry.note_fit, texts.buy_not_sold, true)
                 local n = walk.n + 1
                 walk.placed[n], walk.keys[n], walk.n = entry.comp, key, n
                 walk.shown = walk.shown + 1

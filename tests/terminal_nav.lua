@@ -2717,7 +2717,8 @@ return function(h)
                     local text = count.Text.SanitizedValue
                     if text == "15" then
                         alone[#alone + 1] = where
-                        eq("TN38 its words on hover at " .. where, count.ToolTip.SanitizedValue, "15 sellable")
+                        eq("TN38 its words on hover at " .. where, count.ToolTip.SanitizedValue .. "|"
+                            .. tostring(count.CanBeFocused), "15 sellable|true")
                     else
                         eq("TN38 the count at " .. where, text, "15 sellable")
                     end
