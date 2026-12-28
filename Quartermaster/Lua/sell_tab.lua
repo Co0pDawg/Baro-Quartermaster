@@ -725,9 +725,7 @@ local function build_sell_panel(view)
     panel.Stretch = true
     panel.Visible = false
     panel.IgnoreLayoutGroups = true
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.9), panel.RectTransform))
-    list.UserData = "qm_sell_list"
-    ui.keep_bar_space(list)
+    local list = ui.list(panel.RectTransform, Vector2(1.0, 0.9), "qm_sell_list")
     local footer = ui.footer(panel.RectTransform, "qm_sell_footer")
     local cart_block = ui.footer_text(footer, M.SELL_CART_WIDTH, "qm_sell_cart")
     -- Beside Clear; shown only with the SellSuggest switch on (sell_render).
@@ -738,7 +736,7 @@ local function build_sell_panel(view)
     suggest_button.IgnoreLayoutGroups = true
     suggest_button.Enabled = false
     -- Its label changes (Show all): GUIButtonSmall's style puts a label changed after the button is built in capitals
-    -- (style.xml's forceuppercase; GUITextBlock.Text, GUITextBlock.cs:136-150), unlike Clear's and Sell's beside it.
+    -- (style.xml's forceuppercase; GUITextBlock.Text, GUITextBlock.cs:136-150), also without the look's font (ui.lua).
     win.try("sell.Suggest label", function()
         suggest_button.ForceUpperCase = LuaUserData.CreateEnumTable("Barotrauma.ForceUpperCase").No
     end)
@@ -771,8 +769,7 @@ local function add_sell_head(sv, pid, icon, texts)
     local cols = sv.quick and quick_columns(sv, texts) or M.COLUMNS
     local icon_size = win.ROW_ICON_SIZE
     if not ui.icon(layout, icon, icon_size, "qm_sell_icon") then ui.block(layout, icon_size[1], "qm_sell_no_icon") end
-    entry.name = ui.block(layout, cols.name - icon_size[1], "qm_sell_name", GUI.Alignment.CenterLeft,
-        GUI.Style.Font)
+    entry.name = ui.block(layout, cols.name - icon_size[1], "qm_sell_name", nil, true)
     entry.count = ui.block(layout, cols.count, "qm_sell_count", GUI.Alignment.CenterRight)
     local function row_now()
         local group = sell_result ~= nil and sell_result.by_pid[pid] or nil
@@ -846,10 +843,10 @@ local function update_sell_head(entry, group, texts, alloc)
     end
     ui.set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
     suggest.set_name_tip(entry, group.name, suggest.tip(group.pid, texts, group.total, group.marked_total))
-    ui.set_text(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
+    ui.set_number(entry, "count_text", entry.count, fill(texts.sell_sellable, group.total))
     local _, _, priced = best_store(group.pid)
-    ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
-    ui.set_text(entry, "total_text", entry.total, format_money(money))
+    ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
+    ui.set_number(entry, "total_text", entry.total, format_money(money), 10)
     ui.set_enabled(entry, "less_on", entry.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.more, priced and qty < group.total)
@@ -883,7 +880,7 @@ local function update_sell_line(entry, line, texts, alloc)
         return
     end
     ui.set_fit(entry, "label_text", entry.label, entry.label_fit, variant_label(line))
-    ui.set_text(entry, "avail_text", entry.avail, tostring(line.count))
+    ui.set_number(entry, "avail_text", entry.avail, tostring(line.count))
     local price, store_text
     local total = 0
     local priced = true
@@ -909,10 +906,10 @@ local function update_sell_line(entry, line, texts, alloc)
         local mark = fill(texts.sell_left_out, share.short)
         store_text = store_text ~= nil and (store_text .. "; " .. mark) or mark
     end
-    ui.set_text(entry, "price_text", entry.price, price ~= nil and format_money(price) or "-")
+    ui.set_number(entry, "price_text", entry.price, price ~= nil and format_money(price) or "-")
     ui.set_fit(entry, "store_text", entry.store, entry.store_fit, store_text)
-    ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
-    ui.set_text(entry, "total_text", entry.total, format_money(total))
+    ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
+    ui.set_number(entry, "total_text", entry.total, format_money(total), 10)
     ui.set_enabled(entry, "less_on", entry.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.more, priced and qty < line.count)
@@ -1052,7 +1049,8 @@ local function sell_render(view, sv, quick, suggest_on)
     local alloc = current_alloc()
     if sv.footer_version ~= sell_version or sv.footer_cart ~= cart_version then
         local count, money = alloc ~= nil and alloc.count or 0, alloc ~= nil and alloc.total or 0
-        ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.sell_cart, count, format_money(money)))
+        ui.set_number(sv, "cart_text", sv.cart_block, fill(texts.sell_cart, count, format_money(money)),
+            20, true)
         ui.set_enabled(sv, "confirm_on", sv.confirm, count > 0)
         ui.set_enabled(sv, "clear_on", sv.clear, next(cart) ~= nil)
         sv.footer_version, sv.footer_cart = sell_version, cart_version
@@ -1075,6 +1073,7 @@ local function sell_render(view, sv, quick, suggest_on)
             local cart_width = visible and M.SELL_CART_WIDTH - M.SELL_SUGGEST_WIDTH or M.SELL_CART_WIDTH
             sv.cart_block.RectTransform.RelativeSize = Vector2(cart_width, 1.0)
             sv.footer.Recalculate()
+            ui.fit_scale(sv, "cart_text", sv.cart_block, sv.cart_text or "", 20, true)
         end
         -- Narrowed, it reads Show all and is never greyed.
         if (sv.suggest_shown == "narrow") ~= (suggest_shown == "narrow") then

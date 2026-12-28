@@ -9,6 +9,58 @@
 - Coding standards: [STANDARDS.md](../STANDARDS.md)
 - In-game boot-test checklist: [TESTING.md](../TESTING.md)
 
+## The terminal look
+
+The Manifest, Sell, Buy, Transfer and Trades screens are drawn in the colours and the font of the Outpost and Manage terminals.
+`Lua/ui.lua` ("The look") alone decides how: the tabs build their texts, buttons, lists and boxes with its helpers and write no
+colour and no font themselves, and an add-on's tab reaches the same helpers through the window's `ui`
+(`Quartermaster.tablet.ui`). The colours are `Lua/terminal.lua`'s. Parts are styled when they are built or change state, never
+per frame.
+
+- **The font** is the game's terminal font (`GUI.Style.MonospacedFont`, SourceCodePro-Semibold), scaled so that a digit is exactly as
+  wide as in SmallFont, the font the number columns were measured for: `TextScale` = the width of `0000000000` in SmallFont over its
+  width in MonospacedFont, never above 1. Names have the same scale. It is measured each time a window is built. The fonts'
+  sizes and the game's scale (`GUI.xScale`, `GUI.yScale`) are looked at about once a second: when the resolution, the HUD scale or a
+  mod changed one, the window is built again, on the Manifest (the carts are kept). The scale counts because 1366x768, 1600x900 and
+  1920x1080 share their fonts' sizes, but not the widths the footers were fitted to. With the font missing, or not measurable, each text keeps the font it had, in green.
+- **A text that would not fit.** Every character of the terminal font is as wide as a digit, the comma, the slash and the space too,
+  which are narrow in Exo2. So a number with a comma can be wider than it was (`8,888` at 1280x720: 30 pixels, 26 before). A text
+  that is never cut (the numbers, a cart's text) and a text of the mod's own that was whole before (`12 stores`, a title) is drawn
+  a little smaller while it does not fit its room, never narrower than it was before (`ui.scale_for`). So every number column holds
+  what it held. A name is cut, never shrunk.
+- **Texts that scale themselves** (`AutoScaleHorizontal`: the Manifest's total, the Transfer counts): the game starts each new text at
+  scale 1 and only shrinks it, so `ui.set_scaled` puts the look's scale back as the upper limit.
+- **The buttons' widths** (`ui.button_px`) are still measured in the game's normal font: some labels are wider in the terminal font (`-`
+  at 1920x1080, `ALL` at 2560x1440) and would take pixels from the name column. Each label fits its button at every size below.
+
+| Screen | Font / SmallFont / MonospacedFont | A digit in SmallFont | A character in MonospacedFont | Scale |
+|---|---|---|---|---|
+| 1280x720 | 12 / 10 / 14 | 6 px | 8 px | 0.75 |
+| 1366x768, 1600x900, 1920x1080 | 14 / 12 / 16 | 7 px | 10 px | 0.70 |
+| 2560x1440 | 16 / 14 / 18 | 9 px | 11 px | 0.82 |
+| 3440x1440 | 21 / 17 / 20 | 10 px | 12 px | 0.83 |
+| 3840x2160 | 32 / 25 / 30 | 15 px | 18 px | 0.83 |
+
+How many characters of an item's name fit, before the look and now, and in brackets the share of the game's 1632 English item names
+(16 characters on average) that are whole. Worked out offline from the game's font files, not seen in the game; the name columns
+themselves are as wide as before (Buy: with the aboard column on).
+
+| Screen | Manifest | Sell | Buy | Transfer |
+|---|---|---|---|---|
+| 1280x720 | 18, now 18 (71%, now 72%) | 19, now 19 (73%, now 75%) | 1, now 2 (0%, now 0%) | 17, now 14 (67%, now 44%) |
+| 1366x768 | 17, now 17 (65%, now 65%) | 18, now 17 (70%, now 65%) | 2, now 2 (0%, now 0%) | 15, now 13 (50%, now 38%) |
+| 1600x900 | 21, now 20 (81%, now 80%) | 21, now 21 (85%, now 83%) | 3, now 3 (0%, now 0%) | 18, now 16 (72%, now 57%) |
+| 1920x1080 | 25, now 25 (92%, now 91%) | 27, now 26 (94%, now 93%) | 10, now 10 (19%, now 16%) | 23, now 20 (88%, now 80%) |
+| 2560x1440 | 31, now 27 (97%, now 94%) | 33, now 28 (98%, now 95%) | 20, now 18 (81%, now 72%) | 28, now 21 (96%, now 83%) |
+| 3440x1440 | 23, now 24 (89%, now 90%) | 24, now 25 (91%, now 91%) | 13, now 13 (36%, now 38%) | 23, now 19 (88%, now 75%) |
+| 3840x2160 | 24, now 25 (90%, now 91%) | 25, now 26 (92%, now 93%) | 17, now 18 (65%, now 72%) | 24, now 20 (91%, now 80%) |
+
+Transfer loses the most because its names were in SmallFont, the others' in the larger Font.
+
+`OW28` checks the scale, the number columns and the labels of Buy at six of the screens, `TN17` and `OA3` the numbers and the cart
+texts of Sell, Trades and Transfer at all seven; `OW29`, `OA3` and `TN14` walk each screen's
+built parts and check that every one is styled; `TN15` the texts that scale, `TN16` the missing font and the resized fonts.
+
 ## Buy list columns
 
 The Buy list's text columns (aboard, left, price, store and total) share 0.42 of the row, `OWNED_SHARES` in `Lua/buy_tab.lua`
@@ -26,7 +78,8 @@ model's, the picker's buttons within a pixel), and the list's width at each size
   (`GUIPrefab.cs`: `(int)(result / 100f * height)`). So 3440x1440, past the last tier, has Font 21 (21.6 cut) and SmallFont 17 on
   a list as wide as 2560x1440's (Font 16, SmallFont 14), and 3840x2160 has Font 32 and SmallFont 25.
 - **Text widths** are the advances of Exo2-SemiBold (`Content/Fonts/Exo2-SemiBold.otf`) with the widest digit at that size
-  (`0` at 10 and 14 pixels, `4` at 12, 17 and 25).
+  (`0` at 10 and 14 pixels, `4` at 12, 17 and 25). The cells are drawn in the terminal font, scaled to the same digit; one with a
+  comma, a slash or a space is drawn smaller where it would not fit, so it still fits where these widths do ("The terminal look").
 - **What a column needs.** The left count, the price and the total are never cut (a number too wide for its column runs left
   into the column before it), and the aboard number is cut to its cell's whole width (its whole text is the tooltip), so each
   needs its text's width: the padding cancels between right-aligned neighbours. A text that is cut to its column less the

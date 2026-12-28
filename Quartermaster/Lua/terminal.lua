@@ -35,12 +35,14 @@ M.PROMPT_COLUMNS = { text = 0.6, yes = 0.2, no = 0.2, }
 M.RULE = string.rep("-", 48)
 -- The one hotbar patch's identifier (Hook.Patch replaces one of the same identifier on the same method).
 M.HOTBAR_PATCH_ID = "Quartermaster.terminal.hotbar"
--- The colours: the panel, the text, a dimmed line, a warning, a hovered line, clear, and dark text on green highlight.
+-- The colours: the panel, the text, a dimmed line, a picture button at rest (brighter than a
+-- dimmed line, well below GREEN), a warning, a hovered line, clear, and dark text on green highlight.
 M.BACKGROUND = { 6, 14, 8, 245, }
 M.GREEN = { 90, 230, 110, 255, }
-M.DIM = { 45, 110, 55, 255, }
+M.DIM = { 60, 140, 74, 255, }
+M.IDLE = { 62, 165, 80, 255, }
 M.WARN = { 235, 190, 80, 255, }
-M.HOVER = { 30, 80, 40, 200, }
+M.HOVER = { 22, 60, 30, 200, }
 M.CLEAR = { 0, 0, 0, 0, }
 M.ON_TEXT = { 6, 16, 8, 255, }
 
@@ -56,7 +58,7 @@ local statics = nil
 local colors = nil
 local keys_failed_logged = false
 
-local COLOR_NAMES = { "BACKGROUND", "GREEN", "DIM", "WARN", "HOVER", "CLEAR", "ON_TEXT", }
+local COLOR_NAMES = { "BACKGROUND", "GREEN", "DIM", "IDLE", "WARN", "HOVER", "CLEAR", "ON_TEXT", }
 
 -- Colours & text helpers ----------------------------------------------------------------------------------------------
 

@@ -445,9 +445,7 @@ local function build_panel(view)
     panel.IgnoreLayoutGroups = true
     local top = ui.footer(panel.RectTransform, "qm_trade_top")
     local wealth_block = ui.footer_text(top, 1.0, "qm_trade_wealth")
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.82), panel.RectTransform))
-    list.UserData = "qm_trade_list"
-    ui.keep_bar_space(list)
+    local list = ui.list(panel.RectTransform, Vector2(1.0, 0.82), "qm_trade_list")
     local footer = ui.footer(panel.RectTransform, "qm_trade_footer")
     local cart_block = ui.footer_text(footer, M.FOOTER.text, "qm_trade_cart")
     local clear = ui.footer_button(footer, M.FOOTER.clear, texts.clear, "qm_trade_clear", "Trade.Clear", clear_cart,
@@ -464,7 +462,7 @@ end
 -- A heading row ("Buy", "Sell").
 local function build_heading(sv, label, dir, width)
     local layout = ui.row(sv.list, width, ui.row_height(), "qm_trade_heading:" .. dir)
-    local block = ui.block(layout, 1.0, "qm_trade_heading_text", nil, GUI.Style.Font)
+    local block = ui.block(layout, 1.0, "qm_trade_heading_text", nil, true)
     block.Text = shared.make_rich_string(label, false)
     layout.Recalculate()
     return layout
@@ -478,7 +476,8 @@ local function build_line(sv, t, width, texts)
     entry.name = ui.block(layout, M.COLUMNS.name, "qm_trade_name")
     local plain = plain_text(t)
     local ok = plain ~= "" and pcall(function() entry.name.Text = RichString.Rich(TextManager.Get(t.text)) end)
-    if not ok then entry.name.Text = shared.make_rich_string(plain ~= "" and plain or fallback_name(t), false) end
+    if plain == "" then plain = fallback_name(t) end
+    if not ok then entry.name.Text = shared.make_rich_string(plain, false) end
     entry.have = ui.block(layout, M.COLUMNS.have, "qm_trade_have", GUI.Alignment.Center)
     local function on_qty(fn)
         return function() set_qty(t, fn(cart[t.key] or 0)) end
@@ -490,6 +489,7 @@ local function build_line(sv, t, width, texts)
         none = on_qty(function() return 0 end),
     }, win.try)
     layout.Recalculate()
+    ui.fit_scale(entry, "name", entry.name, plain, 10)
     return entry
 end
 
@@ -535,9 +535,10 @@ local function render(view, sv)
     local multiplayer = Game ~= nil and Game.IsMultiplayer == true
     local cost, buy, sell = 0, 0, 0
     if trades ~= nil then cost, buy, sell = rules.totals(trades.list, cart) end
-    ui.set_text(sv, "wealth_text", sv.wealth_block, fill(texts.wealth, { wealth = shown_number(wealth_now()),
-        cost = shown_cost(cost), }))
-    ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.cart, { buy = buy, wealth = shown_cost(cost), sell = sell, }))
+    ui.set_number(sv, "wealth_text", sv.wealth_block, fill(texts.wealth, { wealth = shown_number(wealth_now()),
+        cost = shown_cost(cost), }), 20, true)
+    ui.set_number(sv, "cart_text", sv.cart_block, fill(texts.cart, { buy = buy, wealth = shown_cost(cost), sell = sell, }),
+        20, true)
     ui.set_enabled(sv, "clear_on", sv.clear, not running and buy + sell > 0)
     ui.set_enabled(sv, "arrange_on", sv.arrange, not multiplayer and not running and buy + sell > 0)
     local tip = multiplayer and texts.single_player or ""
@@ -553,9 +554,9 @@ local function render(view, sv)
             local t = entry.trade
             local qty = cart[t.key] or 0
             local top = most(t)
-            ui.set_text(entry, "have_text", entry.have, fill(texts.have, { count = shown_number(have ~= nil and have[t.key]
+            ui.set_number(entry, "have_text", entry.have, fill(texts.have, { count = shown_number(have ~= nil and have[t.key]
                 or nil), }))
-            ui.set_text(entry, "qty_text", entry.picker.qty, tostring(qty))
+            ui.set_number(entry, "qty_text", entry.picker.qty, tostring(qty))
             ui.set_enabled(entry, "less_on", entry.picker.less, not running and qty > 0)
             ui.set_enabled(entry, "none_on", entry.picker.none, not running and qty > 0)
             ui.set_enabled(entry, "more_on", entry.picker.more, not running and qty < top)

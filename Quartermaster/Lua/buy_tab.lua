@@ -890,9 +890,7 @@ local function build_buy_panel(view)
     holder.UserData = "qm_buy_header"
     holder.Visible = false
     holder.IgnoreLayoutGroups = true
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, M.BUY_LIST_SHARE), panel.RectTransform))
-    list.UserData = "qm_buy_list"
-    ui.keep_bar_space(list)
+    local list = ui.list(panel.RectTransform, Vector2(1.0, M.BUY_LIST_SHARE), "qm_buy_list")
     local footer = ui.footer(panel.RectTransform, "qm_buy_footer")
     local cart_block = ui.footer_text(footer, M.BUY_CART_WIDTH, "qm_buy_cart")
     -- Beside Clear and Buy; shown only with the BuySuggest switch on (buy_render).
@@ -903,9 +901,8 @@ local function build_buy_panel(view)
     suggest_button.IgnoreLayoutGroups = true
     suggest_button.Enabled = false
     -- Its label changes (Show all): a label set after the button is built would be drawn in capitals by GUIButtonSmall's
-    -- style (forceuppercase; GUITextBlock.Text, GUITextBlock.cs:136-150), unlike Clear's and Buy's, set when they are
-    -- built, which keep their case (GUIButton.cs:271-302 builds the text with no style). No keeps it as written, as
-    -- Sell's Suggest does.
+    -- style (forceuppercase; GUITextBlock.Text, GUITextBlock.cs:136-150), also without the look's font (ui.lua). No keeps
+    -- it as written, as Sell's Suggest does.
     win.try("buy.Suggest label", function()
         suggest_button.ForceUpperCase = LuaUserData.CreateEnumTable("Barotrauma.ForceUpperCase").No
     end)
@@ -933,12 +930,13 @@ end
 -- either way (OW3): the others give up what they had to spare. The header row (build_header) has these columns too, one
 -- block for each of a row's, so its titles sit over them. With the column on, the aboard cell holds its number alone
 -- and the price and the total hold theirs without " mk": the header's titles ("Aboard", "Stock", "Price mk", "Store",
--- "Total mk") carry the words. What each column holds at each screen size, in the game's font (Exo2-SemiBold) and its
--- text blocks' padding (10 pixels each side; a right-aligned text ends that far from its block's right edge,
--- GUITextBlock.SetTextPos), is the table in docs/development.md, "Buy list columns", which OW14 and OW20 check at six
--- screens (3840x2160 is worked out only). The rules it uses: the left count, the price and the total are never cut (a
--- number too wide for its column runs left into the one before it) and the aboard number is cut to its cell's whole
--- width (its whole text is the tooltip), so each of them needs its text's width, for the padding cancels between
+-- "Total mk") carry the words. What each column holds at each screen size, in the game's small font (Exo2-SemiBold, which
+-- the terminal font is scaled to: ui.lua, "The look") and its text blocks' padding (10 pixels each side; a right-aligned
+-- text ends that far from its block's right edge, GUITextBlock.SetTextPos), is the table in docs/development.md, "Buy list
+-- columns", which OW14 and OW20 check at six screens (3840x2160 is worked out only). The rules it uses:
+-- the left count, the price and the total are never cut (a number too wide for its column runs left into the one before
+-- it) and the aboard number is cut to its cell's whole width (its whole text is the tooltip), so each of them needs its
+-- text's width, for the padding cancels between
 -- right-aligned neighbours; the store is cut to its column less the padding, so it needs its text's width and 20; and the
 -- row's total has the None button to its left, BUY_GAP away, so its text has the width less 4. Of the titles only
 -- "Stock" and "Price mk" sit beside another title (a right-aligned one on their left), so only they must fit their
@@ -1003,19 +1001,17 @@ end
 
 -- The header row ---------------------------------------------------------------------------------------------------
 
--- A title as it fits fit.width pixels: the first of its forms (longest first) that fits whole, else "..." alone, not the
--- start of the last form ("L..." for "Left" says nothing, and which start fits depends on the font to the pixel). Returns
--- the text and, when it is not the first form whole, that form for the tooltip (nil otherwise). A column with no room at
--- all (a width of 0 or less, which ui.cut_text takes for a text it has no width for and leaves whole) shows "..." too.
-local function head_title(fit, forms)
+-- A title as it fits room pixels: the first of its forms (longest first) that fits whole (ui.scale_for), else "..." alone,
+-- not the start of the last form ("L..." for "Left" says nothing, and which start fits depends on the font to the pixel).
+-- Returns the text, the scale it needs and, when it is not the first form whole, that form for the tooltip (nil
+-- otherwise).
+local function head_title(room, forms)
     if type(forms) ~= "table" then forms = { forms, } end
-    if fit.width > 0 then
-        for i, form in ipairs(forms) do
-            local shown, cut = ui.cut_text(fit, form)
-            if not cut then return shown, i > 1 and forms[1] or nil end
-        end
+    for i, form in ipairs(forms) do
+        local scale, whole = ui.scale_for(form, room)
+        if whole then return form, scale, i > 1 and forms[1] or nil end
     end
-    return "...", forms[1]
+    return "...", (ui.scale_for("...", room)), forms[1]
 end
 
 -- The header row's blocks, one for each of a data row's, in its order and at its shares (the same rounding), with the
@@ -1027,6 +1023,7 @@ local function build_header(bv, texts)
     local cols = columns_of(bv, texts)
     local holder = bv.holder
     holder.ClearChildren()
+    ui.backdrop(holder.RectTransform)
     local holder_px = math.max(holder.Rect.Width, 1)
     -- Where the list's rows start, from the panel's left edge: the list's padding. A read that fails fails the build (which
     -- set_header drops and tries again), never a header that sits a padding to the left of its rows.
@@ -1053,11 +1050,11 @@ local function build_header(bv, texts)
     titles.total = ui.block(row, cols.total, "qm_buy_header_total", GUI.Alignment.CenterRight)
     row.Recalculate()
     for field, block in pairs(titles) do
-        local fit = ui.fit_of(block)
         -- Only a title beside another one must fit its column (less the gap); the rest spill over blank blocks.
-        fit.width = (field == "avail" or field == "price") and (block.Rect.Width - M.BUY_HEAD_GAP) or math.huge
-        local shown, whole = head_title(fit, texts.head[field])
+        local room = (field == "avail" or field == "price") and (block.Rect.Width - M.BUY_HEAD_GAP) or math.huge
+        local shown, scale, whole = head_title(room, texts.head[field])
         block.Text = make_rich_string(shown, false)
+        ui.set_scale({}, "text", block, scale)
         if whole ~= nil then
             block.ToolTip = make_rich_string(whole, false)
             block.CanBeFocused = true
@@ -1145,7 +1142,7 @@ local function add_buy_head(bv, pid, icon, texts)
     local entry = { comp = layout, money = money_writer(bv), }
     local icon_size = win.ROW_ICON_SIZE
     if not ui.icon(layout, icon, icon_size, "qm_buy_icon") then ui.block(layout, icon_size[1], "qm_buy_no_icon") end
-    entry.name = ui.block(layout, cols.name, "qm_buy_name", GUI.Alignment.CenterLeft, GUI.Style.Font)
+    entry.name = ui.block(layout, cols.name, "qm_buy_name", nil, true)
     if cols.owned ~= nil then
         entry.owned = ui.block(layout, cols.owned, "qm_buy_owned", GUI.Alignment.CenterRight)
         entry.owned_colors = win.text_colors(entry.owned)
@@ -1266,13 +1263,16 @@ local function owned_text(group, texts)
     return value, short, tip
 end
 
--- Writes a row's aboard cell, only what changed: the number, cut to the whole cell (owned_whole) when it is wider, with
+-- Writes a row's aboard cell, only what changed: the number, cut to the whole cell (owned_whole) when it is wider
+-- (a little wider only: drawn smaller, ui.scale_for), with
 -- its tooltip; orange while short, as the Manifest's total column.
 local function show_owned(entry, value, short, tip)
     local key = value .. "\1" .. (tip or "")
     if entry.owned_key ~= key then
         entry.owned_key = key
-        ui.set_text(entry, "owned_text", entry.owned, (ui.cut_text(entry.owned_whole, value)))
+        local scale, whole = ui.scale_for(value, entry.owned_whole.width)
+        ui.set_text(entry, "owned_text", entry.owned, whole and value or (ui.cut_text(entry.owned_whole, value)))
+        ui.set_scale(entry, "owned_text", entry.owned, whole and scale or nil)
         if entry.owned_tip ~= tip then
             entry.owned.ToolTip = make_rich_string(tip or "", false)
             entry.owned.CanBeFocused = tip ~= nil
@@ -1340,8 +1340,8 @@ local function update_buy_head(entry, group, texts)
     end
     local max = row_max(group)
     ui.set_fit(entry, "name_text", entry.name, entry.name_fit, group.name)
-    ui.set_text(entry, "avail_text", entry.avail, tostring(group.total))
-    ui.set_text(entry, "price_text", entry.price, entry.money(group.best or group.lowest))
+    ui.set_number(entry, "avail_text", entry.avail, tostring(group.total))
+    ui.set_number(entry, "price_text", entry.price, entry.money(group.best or group.lowest))
     local store_text = fill(texts.buy_stores, group.n_lines)
     local greyed = false
     if group.n_lines == 1 then
@@ -1350,12 +1350,12 @@ local function update_buy_head(entry, group, texts)
         store_text = why ~= nil and (line.store_name .. ": " .. why) or line.store_name
         greyed = why ~= nil
     end
-    ui.set_fit(entry, "store_text", entry.store, entry.store_fit, store_text)
+    ui.set_fit(entry, "store_text", entry.store, entry.store_fit, store_text, group.n_lines > 1)
     for _, field in ipairs({ "avail", "price", "store", }) do
         ui.set_enabled(entry, field .. "_on", entry[field], not greyed)
     end
-    ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
-    ui.set_text(entry, "total_text", entry.total, entry.money(money))
+    ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
+    ui.set_number(entry, "total_text", entry.total, entry.money(money), 4)
     ui.set_enabled(entry, "less_on", entry.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.more, qty < max)
@@ -1370,14 +1370,14 @@ local function update_buy_line(entry, line, texts)
     local max = line_max(line)
     local greyed = line.rep ~= nil
     ui.set_fit(entry, "label_text", entry.label, entry.label_fit, line.store_name)
-    ui.set_text(entry, "avail_text", entry.avail, tostring(line.available))
-    ui.set_text(entry, "price_text", entry.price, entry.money(line.price))
+    ui.set_number(entry, "avail_text", entry.avail, tostring(line.available))
+    ui.set_number(entry, "price_text", entry.price, entry.money(line.price))
     ui.set_fit(entry, "note_text", entry.note, entry.note_fit, rep_text(line, texts) or "")
     for _, field in ipairs({ "label", "avail", "price", "note", }) do
         ui.set_enabled(entry, field .. "_on", entry[field], not greyed)
     end
-    ui.set_text(entry, "qty_text", entry.qty, tostring(qty))
-    ui.set_text(entry, "total_text", entry.total, entry.money(qty * line.price))
+    ui.set_number(entry, "qty_text", entry.qty, tostring(qty))
+    ui.set_number(entry, "total_text", entry.total, entry.money(qty * line.price), 4)
     ui.set_enabled(entry, "less_on", entry.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.more, qty < max)
@@ -1403,7 +1403,7 @@ local function add_buy_missing(bv, m, texts)
     local entry = { comp = layout, }
     local icon_size = win.ROW_ICON_SIZE
     if not ui.icon(layout, m.icon, icon_size, "qm_buy_icon") then ui.block(layout, icon_size[1], "qm_buy_no_icon") end
-    entry.name = ui.block(layout, cols.name, "qm_buy_name", GUI.Alignment.CenterLeft, GUI.Style.Font)
+    entry.name = ui.block(layout, cols.name, "qm_buy_name", nil, true)
     local rest = math.max(1 - icon_size[1] - cols.name, 0)
     entry.info = ui.block(layout, rest * 0.6, "qm_buy_info_text")
     entry.note = ui.block(layout, rest * 0.4, "qm_buy_note")
@@ -1458,7 +1458,7 @@ local function walk_buy_group(bv, walk, group, texts, deadline)
     walk.placed[n], walk.keys[n] = head.comp, head_key
     if info ~= nil then
         local entry = bv.entries[info_key]
-        ui.set_text(entry, "text_value", entry.text, info_text(texts, info))
+        ui.set_number(entry, "text_value", entry.text, info_text(texts, info), 20)
         n = n + 1
         walk.placed[n], walk.keys[n] = entry.comp, info_key
     end
@@ -1693,7 +1693,7 @@ local function buy_render(view, bv, suggest_on, owned_on, pins_on)
             fit.width = bv.footer.Rect.Width * bv.cart_share - ((pad ~= nil and ((pad.X or 0) + (pad.Z or 0))) or 0)
             bv.cart_fit, bv.cart_text = fit, nil
         end
-        ui.set_fit(bv, "cart_text", bv.cart_block, bv.cart_fit, line)
+        ui.set_fit(bv, "cart_text", bv.cart_block, bv.cart_fit, line, true, true)
         ui.set_enabled(bv, "confirm_on", bv.confirm, quote.count > 0 and quote.total <= balance)
         ui.set_enabled(bv, "clear_on", bv.clear, next(cart) ~= nil)
         bv.footer_version, bv.footer_cart, bv.footer_balance = buy_version, cart_version, balance_version

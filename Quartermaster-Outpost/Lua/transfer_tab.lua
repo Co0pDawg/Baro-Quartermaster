@@ -800,15 +800,17 @@ local function build_panel(view)
     panel.IgnoreLayoutGroups = true
     local sv = nil
     local sides = ui.footer(panel.RectTransform, "qm_xfer_sides")
-    local take = ui.footer_button(sides, 0.5, texts.side_take, "qm_xfer_side:take", "Transfer.side", function()
-        sv.side = M.SIDE_TAKE
-    end, win.try)
-    local send = ui.footer_button(sides, 0.5, texts.side_send, "qm_xfer_side:send", "Transfer.side", function()
-        sv.side = M.SIDE_SEND
-    end, win.try)
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0, 0.82), panel.RectTransform))
-    list.UserData = "qm_xfer_list"
-    ui.keep_bar_space(list)
+    local function side_button(side, label)
+        local entry = ui.switch_button(sides.RectTransform, 0.5, label, "qm_xfer_side:" .. side)
+        entry.button.OnClicked = function()
+            win.try("Transfer.side", function() sv.side = side end)
+            return true
+        end
+        return entry
+    end
+    local take = side_button(M.SIDE_TAKE, texts.side_take)
+    local send = side_button(M.SIDE_SEND, texts.side_send)
+    local list = ui.list(panel.RectTransform, Vector2(1.0, 0.82), "qm_xfer_list")
     local footer = ui.footer(panel.RectTransform, "qm_xfer_footer")
     local cart_block = ui.footer_text(footer, M.FOOTER.text, "qm_xfer_cart")
     local suggest = ui.footer_button(footer, M.FOOTER.suggest, texts.suggest, "qm_xfer_suggest", "Transfer.Suggest",
@@ -891,6 +893,7 @@ local function build_entry(view, sv, side, line, width, texts, locate_on)
         local button = GUI.Button(GUI.RectTransform(Vector2(cols.locate, 0.9), layout.RectTransform),
             shared.make_raw_lstring(""), GUI.Alignment.Center, "StatusMonitorButton.ItemFinder")
         button.UserData = "qm_locate"
+        ui.style_action_icon(button)
         button.OnClicked = function()
             win.try("Transfer.locate", function()
                 local first = view.finder_state == "ok" and view.finder ~= nil and view.finder.dev or nil
@@ -912,17 +915,17 @@ end
 local function update_entry(entry, line, side, texts)
     local qty = cart[side][entry.key] or 0
     ui.set_fit(entry, "name_text", entry.name_block, entry.name_fit, line_name(line))
-    ui.set_text(entry, "here_text", entry.here, tostring(line.count))
+    ui.set_number(entry, "here_text", entry.here, tostring(line.count))
     local other = result.other[side][entry.key] or 0
-    ui.set_text(entry, "other_text", entry.other, fill(side == M.SIDE_TAKE and texts.other_take or texts.other_send,
+    ui.set_scaled(entry, "other_text", entry.other, fill(side == M.SIDE_TAKE and texts.other_take or texts.other_send,
         { count = other, }))
-    ui.set_text(entry, "qty_text", entry.picker.qty, tostring(qty))
+    ui.set_number(entry, "qty_text", entry.picker.qty, tostring(qty))
     ui.set_enabled(entry, "less_on", entry.picker.less, qty > 0)
     ui.set_enabled(entry, "none_on", entry.picker.none, qty > 0)
     ui.set_enabled(entry, "more_on", entry.picker.more, qty < line.count)
     ui.set_enabled(entry, "all_on", entry.picker.all, qty < line.count)
     local reason, tip = line_reason(side, entry.key, texts)
-    ui.set_text(entry, "reason_text", entry.reason, reason)
+    ui.set_scaled(entry, "reason_text", entry.reason, reason)
     if entry.reason_tip ~= tip then
         entry.reason_tip = tip
         entry.reason.ToolTip = shared.make_rich_string(tip, false)
@@ -1027,15 +1030,17 @@ local function render(view, sv)
     sv.shown_frame = frame_no
     local side = sv.side
     if locate_on then sync_locate(side) end
-    for s, button in pairs(sv.side_buttons) do
-        if button.Selected ~= (s == side) then button.Selected = s == side end
+    for s, entry in pairs(sv.side_buttons) do
+        if entry.button.Selected ~= (s == side) then entry.button.Selected = s == side end
+        ui.style_switch(entry, s == side and "on" or "ok")
     end
     -- Footer.
     local multiplayer = Game ~= nil and Game.IsMultiplayer == true
     if sv.footer_cart ~= cart_version then
         sv.footer_cart = cart_version
         sv.take_n, sv.send_n = cart_total(M.SIDE_TAKE), cart_total(M.SIDE_SEND)
-        ui.set_text(sv, "cart_text", sv.cart_block, fill(texts.cart, { take = sv.take_n, send = sv.send_n, }))
+        ui.set_number(sv, "cart_text", sv.cart_block, fill(texts.cart, { take = sv.take_n, send = sv.send_n, }), 20,
+            true)
     end
     local take, send = sv.take_n, sv.send_n
     ui.set_enabled(sv, "clear_on", sv.clear, take + send > 0)

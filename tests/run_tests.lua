@@ -843,9 +843,18 @@ local function new_env(opts)
     local utf8_strings = #"·" == 2
     local stub_font = {
         MeasureString = function(loc)
-            local s = type(loc) == "table" and loc.Value or tostring(loc or "")
+            local s = type(loc) == "table" and (loc.Value or loc.SanitizedValue) or tostring(loc or "")
             local chars = utf8_strings and select(2, s:gsub("[^\128-\191]", "")) or #s
             return { X = chars * 8, Y = 16, }
+        end,
+    }
+
+    -- The small font is 0.85 of the others' width (which this file's tests measure texts in: 6.8 px a character). It
+    -- asks stub_font each time, so a test that gives that another MeasureString changes all three.
+    local small_font = {
+        MeasureString = function(loc)
+            local size = stub_font.MeasureString(loc)
+            return { X = size.X * 0.85, Y = size.Y * 0.85, }
         end,
     }
 
@@ -1038,7 +1047,7 @@ local function new_env(opts)
     end
     GUI = {
         yScale = env.y_scale,
-        Style = { SmallFont = stub_font, Font = stub_font,
+        Style = { SmallFont = small_font, Font = stub_font,
             MonospacedFont = setmetatable({ monospaced = true, }, { __index = stub_font, }), },
         Anchor = { TopCenter = "TopCenter", Center = "Center", TopLeft = "TopLeft", CenterLeft = "CenterLeft",
             TopRight = "TopRight", },
@@ -1055,11 +1064,36 @@ local function new_env(opts)
         end,
         TextBlock = function(rt, text, _tc, font, align)
             local tb = new_gui_component("Barotrauma.GUITextBlock", rt)
-            tb.Text = text
             tb.Font = font or stub_font
-            tb.TextScale = 0.85
             tb.TextAlignment = align
             tb.OverrideTextColor = override_text_color(tb)
+            -- GUITextBlock.Text and TextScale: with AutoScaleHorizontal a new text starts at scale 1, and a scale that
+            -- makes the text wider than its block is lowered to fit, never raised (GUITextBlock.Text, SetTextPos).
+            local text_now, scale = text, 0.85
+            local function fit()
+                if tb.AutoScaleHorizontal ~= true then return end
+                local px = tb.Font.MeasureString(text_now).X
+                if px * scale > tb.Rect.Width then scale = math.max(0.1, tb.Rect.Width / px) - 0.01 end
+            end
+            local meta = getmetatable(tb)
+            local index = meta.__index
+            meta.__index = function(t, key)
+                if key == "Text" then return text_now end
+                if key == "TextScale" then return scale end
+                return index(t, key)
+            end
+            meta.__newindex = function(t, key, value)
+                if key == "Text" then
+                    text_now = value
+                    if tb.AutoScaleHorizontal == true then scale = 1 end
+                    fit()
+                elseif key == "TextScale" then
+                    scale = value
+                    fit()
+                else
+                    rawset(t, key, value)
+                end
+            end
             return tb
         end,
         Button = function(rt, text, align, style)
@@ -1086,6 +1120,15 @@ local function new_env(opts)
                 local px = stub_font.MeasureString(text).X
                 if px * scale > w then scale = math.max(0.1, w / px) - 0.01 end
             end
+            -- GUIButton.Frame, which draws the sprite: the button hands it every colour but the disabled one.
+            btn.Frame = setmetatable({}, {
+                __index = function(_, key)
+                    if key == "Color" or key == "HoverColor" or key == "SelectedColor" or key == "PressedColor" then
+                        return rawget(btn, key)
+                    end
+                    return nil
+                end,
+            })
             setmetatable(block, {
                 __index = function(_, key)
                     if key == "TextScale" then return scale end
@@ -1094,6 +1137,11 @@ local function new_env(opts)
                 __newindex = function(t, key, value)
                     if key ~= "TextScale" then
                         rawset(t, key, value)
+                        -- A new font writes the label again, in capitals where the style asks for them (style.xml's
+                        -- forceuppercase) unless the button's ForceUpperCase is No (GUITextBlock.Font, Text).
+                        if key == "Font" and style == "GUIButtonSmall" and btn.ForceUpperCase ~= 1 then
+                            btn.Text = { Value = string.upper(btn.Text.Value), }
+                        end
                         return
                     end
                     scale = value
@@ -1110,6 +1158,8 @@ local function new_env(opts)
     GUI.ListBox = function(rt)
         local lb = new_gui_component("Barotrauma.GUIListBox", rt)
         lb.Content = new_gui_component("Barotrauma.GUIFrame", new_rect_transform({ X = 1, Y = 1, }, rt))
+        -- GUIListBox.ContentBackground, which draws the list's box with the style's sprite.
+        lb.ContentBackground = { sprites = { "GUIListBox.GUIFrame", }, OutlineThickness = 0, }
         lb.BarScroll = 0
         lb.recalc_calls = 0
         function lb.RecalculateChildren() lb.recalc_calls = lb.recalc_calls + 1 end
@@ -1121,6 +1171,14 @@ local function new_env(opts)
         tb.Text = text or ""
         tb.Selected = false
         tb.deselects = 0
+        -- GUITextBox.TextBlock and Frame: the text and the border; Color and HoverColor of the box go to the text.
+        tb.TextBlock = GUI.TextBlock(new_rect_transform({ X = 1, Y = 1, }, nil), tb.Text)
+        env.gui_created = env.gui_created - 1 -- the box counts once
+        tb.Frame = {}
+        -- GUITextBox.Font writes the text's font.
+        getmetatable(tb).__newindex = function(t, key, value)
+            if key == "Font" then t.TextBlock.Font = value else rawset(t, key, value) end
+        end
         function tb.Select()
             tb.Selected = true
             GUI.KeyboardDispatcher.Subscriber = tb
@@ -6715,15 +6773,21 @@ run_test("QM35 end-of-count work that throws ends the pass: failed text at first
     eq("QM35 then the new totals", qm_row_text(view, "revolver", "qm_total"), "8")
 end)
 
+-- Whether a button being built (its RectTransform and style) is a Manifest row: no style, straight in a list's content.
+local function qm_is_row(rt, style)
+    local list = rt.Parent ~= nil and rt.Parent.GUIComponent ~= nil and rt.Parent.GUIComponent.Parent or nil
+    return style == nil and list ~= nil and list._clr_type == "Barotrauma.GUIListBox"
+end
+
 run_test("QM36 a redraw that throws part way is finished in later frames", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
     local W = qm_world(env)
     local real_button = GUI.Button
     local thrown = false
-    -- Throws once, building the first row's button (a row is a ListBoxElement button).
+    -- Throws once, building the first row's button.
     GUI.Button = function(rt, label, align, style)
-        if not thrown and style == "ListBoxElement" then
+        if not thrown and qm_is_row(rt, style) then
             thrown = true
             error("simulated GUI failure")
         end
@@ -6788,7 +6852,7 @@ run_test("QM39 a row or holder line that always fails to build leaves nothing be
     local real_button = GUI.Button
     local built = 0
     GUI.Button = function(rt, label, align, style)
-        if style == "ListBoxElement" then
+        if qm_is_row(rt, style) then
             built = built + 1
             GUI.LayoutGroup = function() error("simulated GUI failure") end
         else
@@ -7527,6 +7591,7 @@ end)
 run_test("QM52 the cut uses the column's real width: padding is left out and the text's scale counts", function()
     local env = new_env({ multiplayer = false, })
     env.load_mod()
+    GUI.Style.SmallFont = GUI.Style.Font -- as wide as the terminal font: the look's scale is 1
     local text_block = GUI.TextBlock
     GUI.TextBlock = function(...)
         local tb = text_block(...)
@@ -15065,7 +15130,8 @@ run_test("SL21 a read's work a frame is bounded by the mod's clock: it stops onc
     qm_think(env)
     local view = sl_view(W)
     local fast = sl_open(env, view)
-    check("SL21 the real clock: a few frames (ITEMS_PER_FRAME a frame at most)", fast <= 300 / sell.ITEMS_PER_FRAME + 4,
+    -- 6 or 7 on a quiet computer, more on a busy one; one item a frame would be 300.
+    check("SL21 the real clock: a few frames (ITEMS_PER_FRAME a frame at most)", fast <= 300 / sell.ITEMS_PER_FRAME + 27,
         tostring(fast))
     -- A slow mod: each reading of its clock 0.5 ms after the last, so about four items fit in 2 ms.
     local t = 0
@@ -17129,7 +17195,8 @@ end
 
 -- The next periodic Sell read (READ_INTERVAL later), and the frames until it has ended and the list is drawn.
 local function sg_next_read(env, view)
-    env.now = env.now + Quartermaster.sell_tab.sell.READ_INTERVAL + 0.01
+    -- Past the longest wait (30 s): how long it is follows how long the list call took, in real time (SL22).
+    env.now = env.now + 31
     return sl_settle(env, view)
 end
 
@@ -19020,6 +19087,189 @@ run_test("SL40b the quick buttons are as wide as their labels need at 1920x1080,
 end)
 
 -- Buy tab -----------------------------------------------------------------------------------------------------------
+
+-- The advances of Exo2-SemiBold (Content/Fonts/Exo2-SemiBold.otf) in pixels at each size used below: { [width] = characters }.
+local EXO2 = {
+    [10] = {
+        [2] = " ,.", [3] = ":ijl", [4] = "1()frt", [5] = "57/ceksvxyz", [6] = "0234689abdghnopquABCST", [7] = "HNO", [8] = "w",
+        [9] = "m", [10] = "W",
+    },
+    [12] = {
+        [3] = " ,.:ij", [4] = "()l", [5] = "1frt", [6] = "7/cksz", [7] = "0235689abdeghnopquvxyCST", [8] = "4ABHO", [9] = "N",
+        [10] = "w", [11] = "m", [12] = "W",
+    },
+    [14] = {
+        [3] = " ,.", [4] = ":ijl", [5] = "()", [6] = "1frt", [7] = "7/cksz", [8] = "23569abdeghnopquvxyCST", [9] = "048ABHO",
+        [10] = "N", [12] = "mw", [13] = "W",
+    },
+    [16] = {
+        [4] = " ,.:ij", [5] = "l", [6] = "()ft", [7] = "1r", [8] = "7csz", [9] = "23569/abdeghknopquvxyCST", [10] = "048AB",
+        [11] = "HNO", [13] = "w", [14] = "m", [15] = "W",
+    },
+    [17] = {
+        [4] = " ,.:", [5] = "ijl", [6] = "()", [7] = "1frt", [8] = "c", [9] = "57/aeksvxyz", [10] = "023689bdghnopquCST",
+        [11] = "4ABO", [12] = "HN", [14] = "w", [15] = "m", [16] = "W",
+    },
+    [21] = {
+        [5] = " ,.:", [6] = "ij", [7] = "l", [8] = "()ft", [9] = "1r", [10] = "c", [11] = "57/ksvxyz", [12] = "2369abdeghnopquCST",
+        [13] = "048AB", [14] = "HO", [15] = "N", [18] = "mw", [20] = "W",
+    },
+    [25] = {
+        [6] = " ,.:", [7] = "ij", [8] = "l", [9] = "()", [10] = "1frt", [12] = "c", [13] = "7/ksz", [14] = "23569aegouvxyCS",
+        [15] = "08bdhnpqT", [16] = "4AB", [17] = "HO", [18] = "N", [21] = "w", [22] = "m", [24] = "W",
+    },
+    [32] = {
+        [7] = " ", [8] = ",.:i", [9] = "j", [10] = "l", [12] = "()", [13] = "1frt", [16] = "c", [17] = "57/ksvxyz", [18] = "23aegoS",
+        [19] = "69bdhnpquCT", [20] = "048AB", [22] = "HO", [23] = "N", [27] = "w", [28] = "m", [31] = "W",
+    },
+}
+-- The list's row, the sizes of SmallFont and Font (style.xml) and a character of MonospacedFont, at the seven screens of
+-- docs/development.md.
+local LOOK_SCREENS = {
+    { name = "1280x720", row = 406, small = 10, normal = 12, mono = 8, },
+    { name = "1366x768", row = 434, small = 12, normal = 14, mono = 10, },
+    { name = "1600x900", row = 513, small = 12, normal = 14, mono = 10, },
+    { name = "1920x1080", row = 619, small = 12, normal = 14, mono = 10, },
+    { name = "2560x1440", row = 833, small = 14, normal = 16, mono = 11, },
+    { name = "3440x1440", row = 833, small = 17, normal = 21, mono = 12, },
+    { name = "3840x2160", row = 1261, small = 25, normal = 32, mono = 18, },
+}
+
+-- Whether the texts of a screen that are never cut fit where they did, at each of LOOK_SCREENS, drawn by the tab itself:
+-- its ui.set_number calls get worst's text ({ [the block's UserData] = text }) in place of the value. draw(screen) shows
+-- the screen at that size (its list's row screen.row wide). Each text: no wider than its room or than it was, no
+-- larger than the look's scale, and no smaller than it must be.
+local function look_fits(name, worst, draw)
+    local ui = Quartermaster.tablet.ui
+    local style, real = GUI.Style, ui.set_number
+    local fonts = { style.SmallFont, style.Font, style.MonospacedFont, }
+    local function str_of(loc) return type(loc) == "table" and (loc.Value or loc.SanitizedValue) or tostring(loc or "") end
+    local function exo2(size)
+        local widths = {}
+        for px, chars in pairs(EXO2[size]) do
+            for c in chars:gmatch(".") do widths[c] = px end
+        end
+        return { Size = size, MeasureString = function(loc)
+            local px = 0
+            for c in str_of(loc):gmatch(".") do px = px + (widths[c] or widths["0"]) end
+            return { X = px, Y = 16, }
+        end, }
+    end
+    for _, screen in ipairs(LOOK_SCREENS) do
+        style.MonospacedFont = nil -- in between, so the window is built again where only the size differs too
+        ui.measure_look()
+        style.SmallFont, style.Font = exo2(screen.small), exo2(screen.normal)
+        style.MonospacedFont = { Size = screen.mono, MeasureString = function(loc)
+            return { X = #str_of(loc) * screen.mono, Y = 16, }
+        end, }
+        ui.measure_look()
+        local scale = style.SmallFont.MeasureString("0").X / screen.mono
+        local seen = {}
+        ui.set_number = function(entry, field, block, value, trim, is_title)
+            local text = worst[block.UserData] or value
+            real(entry, field, block, text, trim, is_title)
+            if worst[block.UserData] ~= nil then
+                seen[block.UserData] = { block = block, text = text, room = block.Rect.Width - (trim or 0),
+                    was = (is_title and style.Font or style.SmallFont).MeasureString(text).X, }
+            end
+        end
+        draw(screen)
+        ui.set_number = real
+        for ud, text in pairs(worst) do
+            local s = seen[ud]
+            check(name .. " " .. ud .. " drawn at " .. screen.name, s ~= nil)
+            if s ~= nil then
+                local its = s.block.TextScale
+                local drawn, most = #text * screen.mono * its, math.max(s.room, s.was)
+                local shown = string.format("%.1f px in %.1f, was %d", drawn, s.room, s.was)
+                eq(name .. " " .. ud .. " whole at " .. screen.name, s.block.Text.SanitizedValue, text)
+                check(name .. " " .. ud .. " fits at " .. screen.name, drawn <= most + 1e-6, shown)
+                check(name .. " " .. ud .. " as large as it can at " .. screen.name, math.abs(its - scale) < 1e-9
+                    or its < scale and math.abs(drawn - most) < 1e-6, shown)
+            end
+        end
+    end
+    style.SmallFont, style.Font, style.MonospacedFont = fonts[1], fonts[2], fonts[3]
+    ui.measure_look()
+end
+
+-- The look (ui.lua, "The look"): walks what comp holds and checks every text block, button, list and text box in it is
+-- styled: the terminal font at no more than the look's scale, and only terminal.lua's colours (or the short orange), in
+-- every state. A text block with no UserData is a blank spacer. Returns what was seen, by UserData up to its ":".
+local function look_check(name, comp)
+    local term = Quartermaster.terminal
+    local names = {}
+    for _, n in ipairs({ "BACKGROUND", "GREEN", "DIM", "IDLE", "WARN", "HOVER", "CLEAR", "ON_TEXT", }) do
+        names[table.concat(term[n], ",")] = n
+    end
+    names[table.concat(Quartermaster.tablet.SHORT_COLOR, ",")] = "SHORT"
+    local function color(c)
+        if c == nil then return "none" end
+        local key = table.concat({ c.R, c.G, c.B, c.A, }, ",")
+        return names[key] or key
+    end
+    local mono = GUI.Style.MonospacedFont
+    local digits = RawLString("0000000000")
+    local scale = GUI.Style.SmallFont.MeasureString(digits).X / mono.MeasureString(digits).X
+    local seen = {}
+    local function text_ok(what, block, allowed)
+        check(name .. " " .. what .. ": the terminal font", block.Font == mono)
+        check(name .. " " .. what .. ": its scale", block.TextScale <= scale + 1e-9, tostring(block.TextScale))
+        local idle = color(block.TextColor)
+        check(name .. " " .. what .. ": its colour", allowed[idle] == true, idle)
+        for _, state in ipairs({ "HoverTextColor", "PressedTextColor", "SelectedTextColor", "HoverSelectedTextColor", }) do
+            eq(name .. " " .. what .. ": " .. state, color(block[state]), idle)
+        end
+    end
+    local function colors_of(what, target, want)
+        for i, state in ipairs({ "Color", "HoverColor", "PressedColor", "SelectedColor", "DisabledColor", }) do
+            if want[i] ~= nil then eq(name .. " " .. what .. ": " .. state, color(target[state]), want[i]) end
+        end
+    end
+    local walk
+    walk = function(c)
+        local ud, kind = tostring(c.UserData), c._clr_type
+        local what = ud:match("^[^:]+")
+        seen[what] = (seen[what] or 0) + 1
+        if kind == "Barotrauma.GUITextBlock" and c.UserData ~= nil then
+            text_ok(ud, c, { GREEN = true, DIM = true, WARN = true, SHORT = true, })
+        elseif kind == "Barotrauma.GUIButton" then
+            if c.Style == "GUIButtonSmall" then
+                colors_of(ud, c, { "GREEN", "GREEN", "GREEN", "GREEN", "DIM", })
+                eq(name .. " " .. ud .. ": the frame greyed", color(c.Frame.DisabledColor), "DIM")
+                text_ok(ud, c.TextBlock, { GREEN = true, })
+                eq(name .. " " .. ud .. ": a greyed label", color(c.TextBlock.DisabledTextColor), "DIM")
+            elseif what == "qm_locate" then
+                colors_of(ud, c, { "GREEN", "GREEN", "GREEN", "GREEN", "DIM", })
+                eq(name .. " " .. ud .. ": the frame greyed", color(c.Frame.DisabledColor), "DIM")
+            elseif c.Style ~= nil then
+                colors_of(ud, c, { "IDLE", "GREEN", "IDLE", "GREEN", "HOVER", })
+                eq(name .. " " .. ud .. ": the frame greyed", color(c.Frame.DisabledColor), "HOVER")
+            elseif c.Selected == true then
+                colors_of(ud, c, { "GREEN", "GREEN", "GREEN", "GREEN", })
+                text_ok(ud, c.TextBlock, { ON_TEXT = true, })
+            else
+                colors_of(ud, c, { "CLEAR", "HOVER", "HOVER", "CLEAR", })
+                if ud:find("^qm_row:") == nil then text_ok(ud, c.TextBlock, { GREEN = true, }) end
+            end
+        elseif kind == "Barotrauma.GUIListBox" then
+            local back = c.ContentBackground
+            colors_of(ud, back, { "BACKGROUND", "BACKGROUND", "BACKGROUND", "BACKGROUND", "BACKGROUND", })
+            eq(name .. " " .. ud .. ": the border", color(back.OutlineColor) .. "/" .. back.OutlineThickness, "DIM/1")
+            eq(name .. " " .. ud .. ": the black sprite off", back.sprites, nil)
+            eq(name .. " " .. ud .. ": the bar's space kept", c.KeepSpaceForScrollBar, true)
+        elseif kind == "Barotrauma.GUITextBox" then
+            colors_of(ud .. "'s border", c.Frame, { "GREEN", "GREEN", "GREEN", "GREEN", "DIM", })
+            eq(name .. " " .. ud .. ": the caret", color(c.CaretColor), "GREEN")
+            text_ok(ud, c.TextBlock, { GREEN = true, })
+        elseif c.UserData == "qm_backdrop" then
+            eq(name .. " a backdrop", color(c.Color) .. "/" .. tostring(c.IgnoreLayoutGroups), "BACKGROUND/true")
+        end
+        for _, child in ipairs(c._children) do walk(child) end
+    end
+    walk(comp)
+    return seen
+end
 
 -- The Buy tab's tests run in a function of their own: the main chunk holds at most 200 locals.
 local function buy_tests()
@@ -21755,26 +22005,42 @@ local function buy_tests()
         -- total's text needs 4 more than its width), and the store column where a store fits (the widest store count "12 stores",
         -- or "Store" at 1600x900, plus the padding's 20), each title that must fit its column (Stock, Price mk) with the 6
         -- pixels BUY_HEAD_GAP keeps from the title before it added. words: the real widths of the titles' forms ("L..." is
-        -- what a cut "Left" would be, which a title never shows) at that SmallFont.
+        -- what a cut "Left" would be, which a title never shows) at that SmallFont. digit: the width of "0" in SmallFont and in
+        -- MonospacedFont (SourceCodePro-Semibold, 14 pixels high at 1280x720, 16 to 1920x1080, 18 at 2560x1440 and 20,
+        -- 1.4% of the height, at 3440x1440), whose every character is that wide. texts: the widest text each number
+        -- column is promised to hold there (docs/development.md) and its width in SmallFont.
         local OW_SCREENS = {
             { name = "1280x720", row = 406, labels = { ["-"] = 5, ["+"] = 7, ALL = 20, NONE = 33, },
                 needs = { owned = 18, avail = 18, price = 26, total = 30, note = 0, },
-                words = { Stock = 26, Left = 18, ["L..."] = 11, ["Price mk"] = 39, mk = 14, }, },
+                words = { Stock = 26, Left = 18, ["L..."] = 11, ["Price mk"] = 39, mk = 14, },
+                digit = { small = 6, mono = 8, },
+                texts = { owned = { "000", 18, }, avail = { "000", 18, }, price = { "0,000", 26, }, total = { "0,000", 26, }, }, },
             { name = "1366x768", row = 434, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
                 needs = { owned = 16, avail = 16, price = 24, total = 28, note = 0, },
-                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, }, },
+                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, },
+                digit = { small = 7, mono = 10, },
+                texts = { owned = { "44", 16, }, avail = { "44", 16, }, price = { "444", 24, }, total = { "444", 24, }, }, },
             { name = "1600x900", row = 513, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
                 needs = { owned = 32, avail = 29, price = 43, total = 39, note = 51, },
-                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, }, },
+                words = { Stock = 31, Left = 23, ["L..."] = 15, ["Price mk"] = 47, mk = 16, },
+                digit = { small = 7, mono = 10, },
+                texts = { owned = { "10/10", 30, }, avail = { "444", 24, }, price = { "44,444", 43, }, total = { "4,444", 35, }, }, },
             { name = "1920x1080", row = 619, labels = { ["-"] = 6, ["+"] = 8, ALL = 23, NONE = 37, },
                 needs = { owned = 38, avail = 37, price = 53, total = 55, note = 71, },
-                words = { Stock = 31, Left = 23, ["Price mk"] = 47, mk = 16, }, },
+                words = { Stock = 31, Left = 23, ["Price mk"] = 47, mk = 16, },
+                digit = { small = 7, mono = 10, },
+                texts = { owned = { "99/99", 34, }, avail = { "4444", 32, }, price = { "444,444", 51, }, total = { "444,444", 51, }, }, },
             { name = "2560x1440", row = 833, labels = { ["-"] = 7, ["+"] = 9, ALL = 26, NONE = 42, },
                 needs = { owned = 45, avail = 45, price = 69, total = 73, note = 79, },
-                words = { Stock = 36, Left = 27, ["Price mk"] = 55, mk = 19, }, },
+                words = { Stock = 36, Left = 27, ["Price mk"] = 55, mk = 19, },
+                digit = { small = 9, mono = 11, },
+                texts = { owned = { "00000", 45, }, avail = { "00000", 45, }, price = { "0,000,000", 69, },
+                    total = { "0,000,000", 69, }, }, },
             { name = "3440x1440", row = 833, labels = { ["-"] = 9, ["+"] = 11, ALL = 35, NONE = 56, },
                 needs = { owned = 53, avail = 50, price = 73, total = 74, note = 92, },
-                words = { Stock = 44, Left = 32, ["Price mk"] = 67, mk = 24, }, },
+                words = { Stock = 44, Left = 32, ["Price mk"] = 67, mk = 24, },
+                digit = { small = 10, mono = 12, },
+                texts = { owned = { "99/99", 49, }, avail = { "4444", 44, }, price = { "444,444", 70, }, total = { "444,444", 70, }, }, },
         }
         -- fn() with the font measuring the picker's labels (GUI.Style.Font; ui.button_px) and the header's titles at a
         -- screen's real widths (a text block's scale is the stub's 0.85, so a title is measured wider by its inverse), and
@@ -22426,6 +22692,85 @@ local function buy_tests()
             eq("OW16 the next count is made", again.state, "done")
             eq("OW16 and fills the cells", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41|30")
             watch.stop()
+        end)
+
+        run_test("OW28 the look's font at each screen's real sizes (SourceCodePro-Semibold for Exo2-SemiBold): the scale that "
+            .. "makes a digit as wide as the small font's, every number column still holds the widest text it is promised, "
+            .. "whole and within its room (or no wider than it was), and every label fits its button", function()
+            local env, W, view = bs_ready(nil, { money = 10000, })
+            local ui = Quartermaster.tablet.ui
+            local small, mono = GUI.Style.SmallFont, GUI.Style.MonospacedFont
+            local function str_of(loc) return type(loc) == "table" and loc.Value or tostring(loc or "") end
+            local scale_was = nil
+            for _, screen in ipairs(OW_SCREENS) do
+                local at = " at " .. screen.name
+                ow_on_screen(screen, function()
+                    local digit = screen.digit
+                    local known = { ["12 stores"] = screen.needs.note - 20, }
+                    for word, px in pairs(screen.words) do known[word] = px end
+                    for _, t in pairs(screen.texts) do known[t[1]] = t[2] end
+                    small.MeasureString = function(loc)
+                        local str = str_of(loc)
+                        return { X = known[str] or #str * digit.small, Y = 16, }
+                    end
+                    mono.MeasureString = function(loc) return { X = #str_of(loc) * digit.mono, Y = 16, } end
+                    ui.measure_look()
+                    -- A new scale: the window is built again, on the Manifest.
+                    local scale = digit.small / digit.mono
+                    qm_frame(env)
+                    eq("OW28 the window built again" .. at, qm_tablet_view(W) ~= view, scale ~= scale_was)
+                    scale_was = scale
+                    view = qm_tablet_view(W)
+                    bw_open(env, view)
+                    ow_size(env, view, screen.row)
+                    local head = bw_head(view, "steel")
+                    local total = 0
+                    for _, c in ipairs(head._children) do total = total + c.RectTransform.RelativeSize.X end
+                    local function px_of(ud) return head.FindChild(ud, false).RectTransform.RelativeSize.X / total * screen.row end
+                    eq("OW28 the scale" .. at, head.FindChild("qm_buy_name", false).TextScale, scale)
+                    for _, col in ipairs({ { "owned", "qm_buy_owned", 0, }, { "avail", "qm_buy_avail", 0, },
+                        { "price", "qm_buy_price", 0, }, { "total", "qm_buy_row_total", 4, }, }) do
+                        local text, was = screen.texts[col[1]][1], screen.texts[col[1]][2]
+                        local room = px_of(col[2]) - col[3]
+                        local its, whole = ui.scale_for(text, room)
+                        local drawn = #text * digit.mono * its
+                        check("OW28 " .. col[1] .. " holds " .. text .. at, whole and its <= scale
+                            and drawn <= math.max(room, was) + 1e-6,
+                            string.format("%.1f px in %.1f, was %d", drawn, room, was))
+                        -- Never smaller than it must be: the look's scale, its room full, or as wide as it was.
+                        check("OW28 " .. col[1] .. " no smaller than needed" .. at, its == scale
+                            or math.abs(drawn - math.max(room, was)) < 1e-6, string.format("%.1f px in %.1f", drawn, room))
+                    end
+                    for label, px in pairs(screen.labels) do
+                        check("OW28 the label " .. label .. at, #label * digit.mono * scale <= px + 2 * ui.BUTTON_PAD,
+                            tostring(#label * digit.mono * scale))
+                    end
+                end)
+            end
+        end)
+
+        run_test("OW29 the Buy screen in the look: every block, button and list styled; a type short of the player's number is "
+            .. "orange aboard and green again once it is not, in every state", function()
+            local env, _, view = bs_ready(nil, { money = 10000, })
+            ow_wide(env, view)
+            local prefs = Quartermaster.tablet.item_prefs
+            prefs.set_amount("steel", 9999)
+            bw_settle(env, view)
+            check("OW29 short: orange", ow_orange(view, "steel"))
+            local seen = look_check("OW29", view.buy.panel)
+            for _, what in ipairs({ "qm_buy_list", "qm_buy_name", "qm_buy_owned", "qm_buy_avail", "qm_buy_price", "qm_buy_store",
+                "qm_buy_row_qty", "qm_buy_row_total", "qm_buy_row_less", "qm_buy_row_none", "qm_buy_label", "qm_buy_note",
+                "qm_buy_all", "qm_buy_total", "qm_buy_header_owned", "qm_buy_header_total", "qm_buy_cart", "qm_buy_suggest",
+                "qm_buy_clear", "qm_buy_confirm", "qm_backdrop", }) do
+                check("OW29 walked " .. what, seen[what] ~= nil)
+            end
+            prefs.set_amount("steel", nil)
+            bw_settle(env, view)
+            local owned, green = bw_head(view, "steel").FindChild("qm_buy_owned", false), Quartermaster.terminal.colors().GREEN
+            for _, state in ipairs({ "TextColor", "HoverTextColor", "PressedTextColor", "SelectedTextColor",
+                "HoverSelectedTextColor", }) do
+                eq("OW29 not short: green again, " .. state, owned[state], green)
+            end
         end)
 
         run_test("OW17 the number alone has the whole cell, not the cell less the text block's padding: with the game's "
@@ -26544,7 +26889,7 @@ local function desired_amount_tests()
         prefs.set_amount("fuelrod", 8)
         qm_frame(env)
         eq("DA2 met total shows 8/8", qm_row_text(view, "fuelrod", "qm_total"), "8/8")
-        eq("DA2 met total restored from orange", ftot.TextColor, nil)
+        eq("DA2 met total restored from orange", ftot.TextColor and ftot.TextColor.R, Quartermaster.terminal.GREEN[1])
         eq("DA2 met total keeps empty tooltip", ftot.ToolTip and ftot.ToolTip.SanitizedValue, "5 empty not counted.")
 
         prefs.set_amount("fuelrod", nil)
@@ -26991,7 +27336,7 @@ dofile(script_dir .. "/outpost_addon.lua")({
     qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_view = qm_tablet_view,
     qm_tablet_logs = qm_tablet_logs, qm_finder_tablet = qm_finder_tablet, qm_press = qm_press, QM_COMP = QM_COMP, QM_CAT = QM_CAT,
     qm_count_logs = qm_count_logs, sg_prefab = sg_prefab, addon_dir = script_dir .. "/../Quartermaster-Outpost",
-    mod_dir = mod_dir,
+    mod_dir = mod_dir, look_check = look_check, look_fits = look_fits,
 })
 -- The add-on's Trade tab (tests/outpost_trade.lua), given the same harness.
 dofile(script_dir .. "/outpost_trade.lua")({
@@ -27005,7 +27350,7 @@ dofile(script_dir .. "/terminal_nav.lua")({
     sl_view = sl_view, qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_tablet_logs = qm_tablet_logs,
     qm_finder_tablet = qm_finder_tablet, md_look = md_look, md_load = md_load, md_stub_tab = md_stub_tab,
     md_finder_button = md_finder_button, QM_CAT = QM_CAT, addon_dir = script_dir .. "/../Quartermaster-Outpost",
-    mod_dir = mod_dir,
+    mod_dir = mod_dir, look_check = look_check, look_fits = look_fits, qm_press = qm_press,
 })
 
 -- Summary -----------------------------------------------------------------------------------------

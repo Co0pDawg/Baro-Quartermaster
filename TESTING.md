@@ -197,6 +197,22 @@ Setup: single-player campaign with **Buy tab in the window** on, at three locati
 - [ ] **A9 — Plain screens hide search and categories (own outpost & ordinary outpost):** On **Outpost**, **Trades** and **Manage**, neither the search box nor the category icon column appears, and the panel fills the freed height and width cleanly. On **Manifest**, **Sell**, **Buy** and **Transfer**, both the search box and category column appear and filter as before.
 - [ ] **Console:** No `[LUA ERROR]` and no `tablet error` line while doing all of the above.
 
+## The terminal look of the lists
+
+Check at your own resolution (then 1280x720 and 1920x1080), at your own outpost with the Outpost add-on, **Buy tab in the window** on. Then repeat **Manifest**, **Sell**, **Buy**, **Transfer**, **Trades** and **Fonts** with the mod **Text Scale** enabled, at a larger and a smaller text size.
+
+- [ ] **Manifest:** green text in the terminal font on near-black, a dim border round the list, item icons in their own colours. Hover and press a row: it lights up dark green, and its text stays green (never black). Expand a row: its `Desired amount:` line and holder lines are green, the box has a green border, text and caret. Pin a type with none aboard: its whole row is dim. Give a type a desired amount above what is aboard: only its total turns orange; **Clear** it: the total is green again.
+- [ ] **Buttons:** the category icons and an unpinned row's star are a mid green; the chosen category and a pinned row's star are clearly brighter. Point at a row that is not pinned: its star is still easy to see. Locate is full green, and clearly darker only when it is greyed. `-`, `+` and **Clear** have green labels in the case they had (`Clear`, not `CLEAR`), and nothing of a label is cut.
+- [ ] **Search box:** green border, text and caret, its hint dim. **Submarine | Outpost** beside it: the chosen one is a green bar with dark text, the other green text; click each.
+- [ ] **Sell:** the list, its lines and the cart at the bottom are green on near-black; `Clear` and `Sell` are green, and dim when greyed. Put more than 1,000 mk in the cart: no price or total touches the text beside it. **Suggest**, then **Show all**: the label keeps its case and the cart's text fits.
+- [ ] **Buy:** the titles sit over their columns; an aboard amount below the desired one is orange. Raise a quantity until the total passes 10,000: the number stays clear of the **None** button and the columns do not move.
+- [ ] **Transfer:** both sides green; **Take | Send** as the Submarine | Outpost switch. A long name ends in `...` with the whole name on hover, and `Sub: <n>` fits.
+- [ ] **Trades:** headings and lines green, the numbers inside the game's own option texts in the game's colours; the Wealth line and the cart's text fit.
+- [ ] **Empty and failed lists:** type `zzz` in the search box: `Nothing found.` is dim. In multiplayer or undocked, a screen that says why it is off is readable.
+- [ ] **Unchanged:** the top bar, the Item Finder tab and the yes/no boxes look as before.
+- [ ] **Fonts:** with the window open, change the resolution in the settings to one with other font sizes (1920x1080 to 2560x1440), then to one that shares them (1920x1080 to 1366x768): each time, within about a second the window is drawn again, on the Manifest, with nothing overlapping, and the Sell cart still holds what it held. The same for the hotkey's window, open and closed while it changes. The digits are as wide as on the store's lists; the names are smaller than they were before this version, so check that they are still easy to read from where you sit.
+- [ ] **Console:** no `[LUA ERROR]` and no `tablet error` line, and the game runs as smoothly with the Manifest open as before.
+
 ## Master switches and hidden tabs
 
 - [ ] **Menu:** Open Settings → Mods, Quartermaster. The first group is **Features**, with **Buy tab in the window** (off), **Desired amounts on the list**, **Heal crew in the window**, **Item Finder tab in the window**, **Locate buttons on the list**, **Organize buttons on cabinets**, **Pin buttons on the list** and **Selling**, in that order; each tooltip says what goes away when it is off (and **Pin buttons on the list** mentions both the Manifest and the Buy list). The other settings follow under **Quartermaster**.

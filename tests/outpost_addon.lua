@@ -1171,6 +1171,20 @@ return function(h)
         local shown = sv.entries["take\1oxygentank|0"]
         eq("OA3 the other side's count and the reason shrink to fit", tostring(shown.other.AutoScaleHorizontal) .. "/"
             .. tostring(shown.reason.AutoScaleHorizontal), "true/true")
+        -- The look: everything styled.
+        local seen = h.look_check("OA3 look", sv.panel)
+        h.look_fits("OA3", { qm_xfer_here = "1234", qm_xfer_qty = "120", qm_xfer_cart = "Take 120, send 120", }, function(screen)
+            for _ = 1, 2 do
+                view, sv = ox_open(W)
+                sv.list.Content.Rect = { X = 5, Y = 0, Width = screen.row, Height = 400, }
+            end
+        end)
+        view, sv = ox_open(W)
+        for _, what in ipairs({ "qm_xfer_side", "qm_xfer_list", "qm_xfer_name", "qm_xfer_here", "qm_xfer_other", "qm_xfer_reason",
+            "qm_xfer_less", "qm_xfer_qty", "qm_xfer_none", "qm_locate", "qm_xfer_cart", "qm_xfer_suggest", "qm_xfer_clear",
+            "qm_xfer_confirm", "qm_backdrop", }) do
+            check("OA3 look: walked " .. what, seen[what] ~= nil)
+        end
         local cols = QuartermasterOutpost.transfer_tab.COLUMNS
         local shares = Quartermaster.tablet.ROW_ICON_SIZE[1] + cols.name + cols.here + cols.other + 0.29 + cols.reason
             + cols.locate
@@ -4980,10 +4994,14 @@ return function(h)
         mg_frames(W, 130)
         eq("MG14 the sync tried again", W.syncs, 1)
         -- The balance unreadable after a collection.
+        -- On the slowest clock (one step of the status read a frame), so the frames waited for do not depend on the computer.
         W = mg_world()
+        Quartermaster.tablet.clock = slow_clock()
         sv = select(2, mg_open(W))
+        mg_frames(W, 10)
         W.answers.collect = "unread"
         mg_click(W, sv, "collect")
+        mg_frames(W, 10)
         eq("MG14 the balance unread after the collection", mg_log(1), "Collecting the taxes failed (F3). Some may have "
             .. "been moved: check the crew's account.")
         -- The Trade tab's file does not load: the Manager's commands all work.

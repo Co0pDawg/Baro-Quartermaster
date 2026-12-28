@@ -1079,44 +1079,6 @@ function strip.layout(view)
     end
 end
 
--- Applies terminal colours to a strip button according to its state ("on", "ok", "dim").
-function strip.style_button(entry, mode)
-    if entry.mode == mode then return end
-    entry.mode = mode
-    local b = entry.button
-    local c = terminal.colors()
-    pcall(function()
-        if mode == "on" then
-            b.Color = c.GREEN
-            b.HoverColor = c.GREEN
-            b.PressedColor = c.GREEN
-            b.SelectedColor = c.GREEN
-            local tc = c.ON_TEXT
-            b.TextBlock.OverrideTextColor(tc)
-            b.TextBlock.PressedTextColor = tc
-            b.TextBlock.HoverSelectedTextColor = tc
-        elseif mode == "ok" then
-            b.Color = c.CLEAR
-            b.HoverColor = c.HOVER
-            b.PressedColor = c.HOVER
-            b.SelectedColor = c.CLEAR
-            local tc = c.GREEN
-            b.TextBlock.OverrideTextColor(tc)
-            b.TextBlock.PressedTextColor = tc
-            b.TextBlock.HoverSelectedTextColor = tc
-        else
-            b.Color = c.CLEAR
-            b.HoverColor = c.CLEAR
-            b.PressedColor = c.CLEAR
-            b.SelectedColor = c.CLEAR
-            local tc = c.DIM
-            b.TextBlock.OverrideTextColor(tc)
-            b.TextBlock.PressedTextColor = tc
-            b.TextBlock.HoverSelectedTextColor = tc
-        end
-    end)
-end
-
 -- Updates the sub-screen strip's back label, sibling buttons (shown/dimmed/selected/tooltips) and layout.
 function strip.update(view)
     if view.strip == nil then return end
@@ -1148,7 +1110,7 @@ function strip.update(view)
             entry.tip = tip
             entry.button.ToolTip = make_rich_string(tip, false)
         end
-        strip.style_button(entry, on and "on" or (state == "ok" and "ok" or "dim"))
+        ui.style_switch(entry, on and "on" or (state == "ok" and "ok" or "dim"))
     end
     if changed then try("strip.layout", function() strip.layout(view) end) end
 end
@@ -1605,6 +1567,7 @@ local function add_category_buttons(view)
             try("category.OnClicked", function() pick_category(view, flag) end)
             return true
         end
+        ui.style_icon(button)
         view.category_buttons[#view.category_buttons + 1] = { flag = flag, button = button, }
     end
     add(nil, "All")
@@ -1622,8 +1585,6 @@ local function make_search_box(rect)
     return GUI.TextBox(rect, "")
 end
 
-local keep_bar_space = ui.keep_bar_space
-
 -- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, tab_buttons (build_tab_row's
 -- set), tab (M.TAB_MANIFEST, M.TAB_FINDER or a tab module's id), finder (the
 -- finder of its tablet, get_finder), finder_state (finder_state's), [tab id] (a tab module's panel, its build's, once
@@ -1632,7 +1593,8 @@ local keep_bar_space = ui.keep_bar_space
 -- shown, and a number being typed in it already saved),
 -- query, expanded = { [pid] }, category (the selected category's flag, nil for All), category_column, category_buttons
 -- = { { flag, button } }, column_width, column_height (the column's size the buttons were sized for), closed,
--- is_hotkey, entries = { [pid] = cached row }, placeholders = { [tag] = block }, note (the partial-count note's block),
+-- is_hotkey, look (ui.look_version it was built with), entries = { [pid] = cached row }, placeholders = { [tag] = block },
+-- note (the partial-count note's block),
 -- layout (what the list holds, in order), layout_full (the layout came from a finished walk and shows rows), width,
 -- walk (the redraw in progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state,
 -- rendered_category, rendered_locate (locate.version), rendered_pins (item_prefs.version) (what the redraw in progress,
@@ -1697,14 +1659,8 @@ function strip.build(view)
     pcall(function()
         back.TextBlock.Font = font
         back.TextBlock.AutoScaleHorizontal = true
-        back.Color = c.CLEAR
-        back.HoverColor = c.HOVER
-        back.PressedColor = c.HOVER
-        back.SelectedColor = c.CLEAR
-        back.TextBlock.OverrideTextColor(c.GREEN)
-        back.TextBlock.PressedTextColor = c.GREEN
-        back.TextBlock.HoverSelectedTextColor = c.GREEN
     end)
+    ui.style_switch({ button = back, }, "ok")
     back.OnClicked = function()
         try("strip.back", function()
             local menu = strip.active_menu()
@@ -1756,6 +1712,7 @@ end
 
 local function build_view(item, frame)
     remove_stale_roots(frame)
+    ui.measure_look()
     -- A new frame can come from a language change: a 0 row's name is looked up again.
     try("pins.forget_prefabs", item_prefs.forget_prefabs)
     local view = {
@@ -1766,6 +1723,7 @@ local function build_view(item, frame)
         category = nil,
         closed = false,
         is_hotkey = false,
+        look = ui.look_version(),
         tab = M.TAB_MANIFEST,
         finder = nil,
         finder_state = nil,
@@ -1808,6 +1766,7 @@ local function build_view(item, frame)
 
     local search = make_search_box(GUI.RectTransform(Vector2(1.0, M.SEARCH_HEIGHT), root.RectTransform))
     search.UserData = "qm_search"
+    ui.style_box(search)
     view.search = search
 
     -- The category buttons' column left of the list, as in the store.
@@ -1821,10 +1780,7 @@ local function build_view(item, frame)
     column.UserData = "qm_categories"
     view.category_column = column
 
-    local list = GUI.ListBox(GUI.RectTransform(Vector2(1.0 - M.CATEGORY_COLUMN_WIDTH, 1.0), body.RectTransform))
-    list.UserData = "qm_list"
-    keep_bar_space(list)
-    view.list = list
+    view.list = ui.list(body.RectTransform, Vector2(1.0 - M.CATEGORY_COLUMN_WIDTH, 1.0), "qm_list")
 
     strip.layout_root(view)
     body.Recalculate()
@@ -2040,8 +1996,20 @@ function amounts.apply_color(block, def, short)
     end
 end
 
-function amounts.apply_total_color(entry, short)
-    amounts.apply_color(entry.total_block, entry.total_default_colors, short)
+-- A row's colours, written only when they change: its total orange while short, a 0 row (entry.empty_row) dim, else
+-- green.
+function amounts.show_colors(entry, short)
+    local dim = entry.empty_row == true
+    if entry.shown_dim ~= dim then
+        for _, block in ipairs({ entry.marker, entry.name_block, entry.split_block, }) do
+            ui.paint(block, dim and "DIM" or "GREEN")
+        end
+    end
+    if entry.shown_dim ~= dim or entry.total_short ~= short then
+        amounts.apply_color(entry.total_block, entry.total_default_colors, short)
+        if dim and not short then ui.paint(entry.total_block, "DIM") end
+    end
+    entry.shown_dim, entry.total_short = dim, short
 end
 
 -- Numbers are what the player wants aboard: with another place listed (the outpost) its rows show plain totals, no
@@ -2057,11 +2025,8 @@ function amounts.show_total(view, entry, pid, texts)
     -- The rule the Buy tab's aboard column shares (item_prefs.have_text).
     local value, short = item_prefs.have_text(entry.row_total, empty, desired)
     local tip = (desired ~= nil and empty > 0) and ui.fill(texts.desired_empty, empty) or nil
-    set_text(entry, "total_text", entry.total_block, value)
-    if entry.total_short ~= short then
-        amounts.apply_total_color(entry, short)
-        entry.total_short = short
-    end
+    ui.set_scaled(entry, "total_text", entry.total_block, value)
+    amounts.show_colors(entry, short)
     if entry.total_tip ~= tip then
         if tip ~= nil then
             entry.total_block.ToolTip = make_rich_string(tip, false)
@@ -2130,8 +2095,9 @@ local function add_row(view, row, names, width, texts)
         GUI.RectTransform(Point(width, row_height()), content.RectTransform),
         make_raw_lstring(""),
         GUI.Alignment.Left,
-        "ListBoxElement"
+        nil
     )
+    ui.style_row(button)
     -- Out of the list until the redraw places it (render): at once, so a build that throws leaves nothing behind.
     button.RectTransform.Parent = nil
     button.UserData = "qm_row:" .. row.pid
@@ -2149,10 +2115,8 @@ local function add_row(view, row, names, width, texts)
     layout.CanBeFocused = false
 
     entry.marker_text = view.expanded[pid] and "-" or "+"
-    local marker = GUI.TextBlock(GUI.RectTransform(Vector2(0.04, 1.0), layout.RectTransform),
-        make_rich_string(entry.marker_text, false), nil, GUI.Style.Font, GUI.Alignment.Center)
-    marker.CanBeFocused = false
-    entry.marker = marker
+    entry.marker = ui.text_block(layout.RectTransform, Vector2(0.04, 1.0), entry.marker_text, "qm_marker",
+        GUI.Alignment.Center, true)
 
     if row.icon ~= nil then
         pcall(function()
@@ -2164,16 +2128,11 @@ local function add_row(view, row, names, width, texts)
 
     -- The name and the split are written once the layout has sized them, cut to fit (set_fit).
     local name_width = amounts.NAME_WIDTH - (view.amounts_on and amounts.TOTAL_EXTRA or 0)
-    local name_block = GUI.TextBlock(GUI.RectTransform(Vector2(name_width, 1.0), layout.RectTransform),
-        make_rich_string("", false), nil, GUI.Style.Font, GUI.Alignment.CenterLeft)
-    name_block.CanBeFocused = false
-    name_block.UserData = "qm_name"
+    local name_block = ui.block(layout, name_width, "qm_name", nil, true)
+    entry.name_block = name_block
 
     local total_width = amounts.TOTAL_WIDTH + (view.amounts_on and amounts.TOTAL_EXTRA or 0)
-    local total_block = GUI.TextBlock(GUI.RectTransform(Vector2(total_width, 1.0), layout.RectTransform),
-        make_rich_string("", false), nil, GUI.Style.Font, GUI.Alignment.CenterRight)
-    total_block.CanBeFocused = false
-    total_block.UserData = "qm_total"
+    local total_block = ui.block(layout, total_width, "qm_total", GUI.Alignment.CenterRight, true)
     pcall(function() total_block.AutoScaleHorizontal = true end)
     entry.total_default_colors = amounts.text_colors(total_block)
     entry.total_block = total_block
@@ -2181,23 +2140,22 @@ local function add_row(view, row, names, width, texts)
     entry.row_empty = manifest.empty_count(row)
     entry.total_short = false
     entry.total_tip = nil
-    amounts.show_total(view, entry, pid, texts)
 
     local split_width = SPLIT_WIDTH + (view.locate_on and 0 or LOCATE_WIDTH) - (view.pins_on and PIN_WIDTH or 0)
-    local split_block = GUI.TextBlock(GUI.RectTransform(Vector2(split_width, 1.0), layout.RectTransform),
-        make_rich_string("", false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
-    split_block.CanBeFocused = false
-    split_block.UserData = "qm_split"
+    local split_block = ui.block(layout, split_width, "qm_split")
     entry.split_block = split_block
 
     entry.prefab = row.prefab
     entry.empty_row = row.total == 0
+    entry.shown_dim = false
+    amounts.show_total(view, entry, pid, texts)
     entry.crew_only = not entry.empty_row and is_crew_only(row)
     if view.locate_on then
         -- Its width taken from the split's; the style's sprite (102x48, maintainaspectratio) fits about 0.1 of a row.
         local locate_button = GUI.Button(GUI.RectTransform(Vector2(LOCATE_WIDTH, 0.9), layout.RectTransform),
             make_raw_lstring(""), GUI.Alignment.Center, "StatusMonitorButton.ItemFinder")
         locate_button.UserData = "qm_locate"
+        ui.style_action_icon(locate_button)
         locate_button.OnClicked = function()
             try("locate.OnClicked", function()
                 -- The window's own tablet finder first; a search run on it shows the Item Finder tab.
@@ -2216,6 +2174,7 @@ local function add_row(view, row, names, width, texts)
             local btn = GUI.Button(GUI.RectTransform(Vector2(PIN_WIDTH, 0.9), layout.RectTransform),
                 make_raw_lstring(""), GUI.Alignment.Center, "GUIServerListFavoriteTickBox")
             btn.UserData = "qm_pin"
+            ui.style_icon(btn)
             btn.OnClicked = function()
                 try("pin.OnClicked", function()
                     local _, capped = item_prefs.toggle_pin(pid)
@@ -2271,21 +2230,16 @@ function amounts.add_line(view, pid, texts, width)
         layout.CanBeFocused = false
         layout.UserData = "qm_amount_line:" .. pid
 
-        local indent = GUI.TextBlock(GUI.RectTransform(Vector2(0.08, 1.0), layout.RectTransform),
-            make_rich_string("", false))
-        indent.CanBeFocused = false
-
-        local label = GUI.TextBlock(GUI.RectTransform(Vector2(0.28, 1.0), layout.RectTransform),
-            make_rich_string(texts.desired_label, false), nil, GUI.Style.SmallFont or GUI.Style.Font,
-            GUI.Alignment.CenterLeft)
+        ui.block(layout, 0.08, nil)
+        local label = ui.text_block(layout.RectTransform, Vector2(0.28, 1.0), texts.desired_label, "qm_amount_label")
         label.CanBeFocused = true -- required for tooltip on hover (GUI.MouseOn)
         label.ToolTip = make_rich_string(texts.desired_tooltip, false)
-        label.UserData = "qm_amount_label"
         pcall(function() label.AutoScaleHorizontal = true end)
 
         local initial = amounts.text_for(amounts.get(pid))
         local box = GUI.TextBox(GUI.RectTransform(Vector2(0.14, 0.9), layout.RectTransform), initial)
         box.UserData = "qm_amount_box"
+        ui.style_box(box)
         -- GUITextBox.MaxTextLength (GUITextBox.cs:163-178); per-frame polling also enforces 4 digits.
         pcall(function() box.MaxTextLength = 4 end)
 
@@ -2304,10 +2258,7 @@ function amounts.add_line(view, pid, texts, width)
         al.clear = ui.button(layout, 0.14, texts.desired_clear, "qm_amount_clear", function() amounts.clear(al, pid) end,
             try)
 
-        local spacer = GUI.TextBlock(GUI.RectTransform(Vector2(0.22, 1.0), layout.RectTransform),
-            make_rich_string("", false))
-        spacer.CanBeFocused = false
-
+        ui.block(layout, 0.22, nil)
         layout.Recalculate()
         return al
     end)
@@ -2324,17 +2275,10 @@ local function add_holder_line(view, row, line, names, texts, width)
     layout.Stretch = true
     layout.CanBeFocused = false
     layout.UserData = "qm_holder:" .. row.pid .. ":" .. tostring(line.key)
-    local indent = GUI.TextBlock(GUI.RectTransform(Vector2(0.08, 1.0), layout.RectTransform), make_rich_string("", false))
-    indent.CanBeFocused = false
+    ui.block(layout, 0.08, nil)
     -- Written once the layout has sized them, cut to fit; a line is built again when it changes (walk_row).
-    local name_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.47, 1.0), layout.RectTransform),
-        make_rich_string("", false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
-    name_block.CanBeFocused = false
-    name_block.UserData = "qm_holder_name"
-    local detail_block = GUI.TextBlock(GUI.RectTransform(Vector2(0.45, 1.0), layout.RectTransform),
-        make_rich_string("", false), nil, GUI.Style.SmallFont or GUI.Style.Font, GUI.Alignment.CenterLeft)
-    detail_block.CanBeFocused = false
-    detail_block.UserData = "qm_holder_detail"
+    local name_block = ui.block(layout, 0.47, "qm_holder_name")
+    local detail_block = ui.block(layout, 0.45, "qm_holder_detail")
     layout.Recalculate()
     show_cut(name_block, fit_of(name_block), label, false)
     show_cut(detail_block, fit_of(detail_block), detail, false)
@@ -2555,7 +2499,7 @@ local function pick_place(id)
 end
 
 -- The place switch of a view, built the first time a place is "ok" for it: the search box moves into a row in its
--- place, shortened, with a button for the submarine and one per place (style GUITabButton, hidden until "ok"; a label
+-- place, shortened, with a button for the submarine and one per place (ui.switch_button, hidden until "ok"; a label
 -- too long is scaled down to fit), as the game puts its own filter box beside buttons (CampaignSetupUI.cs:265).
 local function build_place_switch(view)
     local root = view.root
@@ -2577,12 +2521,10 @@ local function build_place_switch(view)
         ids[#ids + 1] = place.id
         labels[#labels + 1] = type(label) == "string" and label or place.id
     end
-    local buttons = { shown = {}, }
+    local buttons, modes = { shown = {}, }, {}
     for i, id in ipairs(ids) do
-        local button = GUI.Button(GUI.RectTransform(Vector2(M.PLACE_BUTTON_WIDTH, 1.0), row.RectTransform),
-            make_raw_lstring(labels[i]), GUI.Alignment.Center, "GUITabButton")
-        button.UserData = "qm_place:" .. id
-        pcall(function() button.TextBlock.AutoScaleHorizontal = true end)
+        local entry = ui.switch_button(row.RectTransform, M.PLACE_BUTTON_WIDTH, labels[i], "qm_place:" .. id)
+        local button = entry.button
         button.OnClicked = function()
             try("place.OnClicked", function() pick_place(id) end)
             return true
@@ -2590,8 +2532,9 @@ local function build_place_switch(view)
         button.Visible = false
         button.IgnoreLayoutGroups = true
         buttons.shown[id] = false
-        buttons[id] = button
+        buttons[id], modes[id] = button, entry
     end
+    view.place_modes = modes
     view.place_row, view.place_buttons, view.place_ids = row, buttons, ids
 end
 
@@ -2613,6 +2556,7 @@ local function update_place_switch(view)
         local st = place_status[id]
         show_button(set, id, on and (id == M.PLACE_SUB or (st ~= nil and st.ok)))
         set[id].Selected = id == place_id
+        ui.style_switch(view.place_modes[id], id == place_id and "on" or "ok")
     end
     view.search.RectTransform.RelativeSize = Vector2(on and M.PLACE_SEARCH_WIDTH or 1.0, 1.0)
     view.place_row.Recalculate()
@@ -2797,6 +2741,17 @@ local function build_hotkey_view()
     return view
 end
 
+-- The hotkey's window built again in place of the one there is, whose look is out of date (ui.look_version): its frame
+-- leaves the canvas. An open one goes on open, on the Manifest.
+function strip.renew_hotkey_view()
+    local old = hotkey_view
+    amounts.commit_view(old, true)
+    leave_tab(old)
+    old.frame.Visible = false
+    old.frame.RectTransform.Parent = nil
+    hotkey_view = build_hotkey_view()
+end
+
 -- The short message a press with no tablet aboard shows, in the game's own message style (GUI.AddMessage(string,
 -- Color), GUI.cs:2647, which also leaves out a message already showing); failed: the lookup threw, said as such.
 local function say_tablet_needed(failed)
@@ -2818,6 +2773,8 @@ local function open_hotkey_window(needs_tablet, finder_on)
     if not add_window_patch() then return end
     if hotkey_view == nil then
         hotkey_view = build_hotkey_view()
+    elseif hotkey_view.look ~= ui.look_version(true) then
+        strip.renew_hotkey_view()
     end
     hotkey_tablet = tablet
     tablet_checked = get_time()
@@ -3018,6 +2975,12 @@ local function tick(dt)
             -- A new tablet reusing a removed one's ID (a new round) gets its own window.
             view = nil
         end
+        if view ~= nil and not view.closed and view.look ~= ui.look_version() then
+            -- The fonts or the game's scale changed (the resolution, a mod): built again, on the Manifest.
+            amounts.commit_view(view, true)
+            leave_tab(view)
+            view = nil
+        end
         if view == nil then
             local frame = find_frame(item, device ~= nil)
             if frame ~= nil then
@@ -3064,6 +3027,7 @@ local function tick(dt)
     -- The hotkey's window counts as open once the game shows it (on the game screen, with the HUD on).
     if hotkey_open and not hotkey_shown then amounts.leave_view(hotkey_view) end
     if hotkey_open and hotkey_shown then
+        if hotkey_view.look ~= ui.look_version() then strip.renew_hotkey_view() end
         open[#open + 1] = hotkey_view
     end
     hotkey_shown = false
