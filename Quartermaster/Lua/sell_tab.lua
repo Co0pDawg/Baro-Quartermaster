@@ -80,6 +80,7 @@ local frame_on, frame_quick, frame_suggest = false, false, false
 -- complete one (sell.read_step's result) and when the last read ended (sell_read_at); the cart ({ [line key] = qty }),
 -- shared by every window; and the allocation of the cart over the stores for that result and cart.
 local sell_state, sell_ctx, sell_checked, sell_docked = "off", nil, nil, false
+local outpost_ok = false
 local sell_read, sell_result, sell_read_at = nil, nil, nil
 local sell_version = 0 -- bumped with sell_result
 local sell_read_failed = false -- the last read threw (sell_result is then nil): the list says it could not be read
@@ -1263,8 +1264,17 @@ local function step_sell_status(now)
     end
     sell_state, sell_ctx = state, ctx
     if state == "outpost" then
-        local ok_d, docked = pcall(outpost.is_docked_at_outpost)
-        sell_docked = ok_d and docked == true
+        if not outpost_ok then
+            sell_docked = nil
+        else
+            local ok_d, docked = pcall(outpost.is_docked_at_outpost)
+            if ok_d then
+                sell_docked = docked == true
+            else
+                log_error_once("Sell.docked", docked)
+                sell_docked = nil
+            end
+        end
     else
         sell_docked = false
     end
@@ -1350,6 +1360,8 @@ function M.on_open()
     sell_version = sell_version + 1
 end
 
+M.is_on = selling_on
+
 -- Once a frame while a window is open: the switches read, and whether a sale may be made now (step_sell_status, at
 -- most every SELL_STATUS_INTERVAL). Hidden while selling is off; greyed with why when no sale may be made now.
 function M.state(now)
@@ -1368,7 +1380,11 @@ function M.state(now)
     if sell_state == "off" then return "hidden", tip end
     local note
     if sell_state == "outpost" then
-        note = sell_docked and texts.sell_note.no_store or texts.sell_note.outpost
+        if sell_docked == nil then
+            note = texts.sell_note.unavailable
+        else
+            note = sell_docked and texts.sell_note.no_store or texts.sell_note.outpost
+        end
     else
         note = texts.sell_note[sell_state] or texts.sell_note.unavailable
     end
@@ -1473,7 +1489,7 @@ function M.install(window)
     suggest.key, suggest.version, suggest.counted, suggest.prefs_key = false, 0, false, false
     materials.install(win)
     sell.install(win.try)
-    pcall(outpost.install)
+    outpost_ok = win.try("Sell.outpost", outpost.install) == true
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
     return win.add_tab(M)
 end

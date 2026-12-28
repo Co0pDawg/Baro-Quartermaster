@@ -57,6 +57,7 @@ local patched = false
 local statics = nil
 local colors = nil
 local keys_failed_logged = false
+local mono_ver, mono_cached = nil, nil
 
 local COLOR_NAMES = { "BACKGROUND", "GREEN", "DIM", "IDLE", "WARN", "HOVER", "CLEAR", "ON_TEXT", }
 
@@ -74,8 +75,12 @@ function M.colors()
 end
 
 function M.mono_font()
-    local ok, font = pcall(function() return GUI.Style.MonospacedFont end)
-    if ok and font ~= nil then return font end
+    local ver = ui ~= nil and ui.look_version() or 0
+    if mono_ver ~= ver then
+        mono_ver = ver
+        mono_cached = ui ~= nil and (ui.measure_mono()) or nil
+    end
+    if mono_cached ~= nil then return mono_cached end
     return GUI.Style.Font
 end
 
@@ -264,6 +269,16 @@ function M.lay_out(sv, spec)
     sv.prompt = M.block(prompt.RectTransform, M.PROMPT_COLUMNS.text, prefix .. "_prompt_text", font)
     local yes = M.line_button(prompt.RectTransform, Vector2(M.PROMPT_COLUMNS.yes, 1.0), prefix .. "_yes",
         spec.on_yes, spec.is_live, spec.context)
+    if spec.on_yes_down ~= nil then
+        pcall(function()
+            yes.OnButtonDown = function()
+                if spec.is_live == nil or spec.is_live() then
+                    win.try(spec.context or "Terminal.click", spec.on_yes_down)
+                end
+                return true
+            end
+        end)
+    end
     local no = M.line_button(prompt.RectTransform, Vector2(M.PROMPT_COLUMNS.no, 1.0), prefix .. "_no",
         spec.on_no, spec.is_live, spec.context)
     sv.yes = { block = yes.TextBlock, text = nil, color = nil, button = yes, }
@@ -550,6 +565,7 @@ function M.install(window)
     keys_at, keys_free_now = nil, false
     keys, patched, statics, colors = nil, false, nil, nil
     keys_failed_logged = false
+    mono_ver, mono_cached = nil, nil
     return true
 end
 

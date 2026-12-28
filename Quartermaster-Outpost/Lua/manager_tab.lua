@@ -12,8 +12,9 @@
 --
 -- The commands are read from an event instance of the tab's own, built the first time the tab is shown in a round
 -- (manager.build); one of another shape is dimmed "not available", said once. The status is read while the tab (or the
--- Outpost menu) is shown, at most every STATUS_INTERVAL seconds and right after a command, the resources synced with
--- the outpost's items first each time the screen is shown; a value that cannot be read shows "?", said once. A read is
+-- Outpost menu) is shown, at most every STATUS_INTERVAL seconds and right after a command. The resources are synced with
+-- the outpost's items first when the tab or the menu is shown and the last sync is MENU_SYNC_INTERVAL old, and after a
+-- command or a transfer changed them; a value that cannot be read shows "?", said once. A read is
 -- spread over frames (manager.read_step, within STATUS_BUDGET a frame) and shown once complete; which resources are
 -- listed, and their names, are read once a showing. The status lines are worked out again only when the status, the
 -- texts or the commands changed, a command's line only when what it depends on changed. The log is shared by every
@@ -33,6 +34,8 @@ M.SETTING = "OutpostManager"
 -- after one step at least.
 M.STATUS_INTERVAL = 2
 M.STATUS_BUDGET = 0.001
+-- Seconds after a good resource sync before returning to the menu or switching between menu and Manage syncs again.
+M.MENU_SYNC_INTERVAL = 10
 -- Seconds after a catalog is issued, or its issue raised, in which the same command issues no other (give).
 M.ISSUE_SECONDS = 0.1
 -- The status columns, left to right, each in shown order: the people, the place, and the stores, which also takes
@@ -58,6 +61,7 @@ local said_left_out = {}
 -- (manager.read_step's, with researched, tech_name, can_manage and with_commands), when it was read (nil: at the next
 -- read), and whether the next read syncs first.
 local api, status, status_at, sync_due = nil, nil, nil, true
+local synced_at, menu_shown_now, tab_shown_now = nil, false, false
 -- The status read in progress ({ r: manager.new_read's, stage }), and the resources' list kept for this showing
 -- (manager.read_step's cache).
 local status_job, res_cache = nil, nil
@@ -99,7 +103,7 @@ local function get_texts()
             unavailable = text("qmmanager.unavailable",
                 "The Manager tab is off until the next load after an error. See the console (F3)."),
             missing_outpost = text("qmoutpost.missingoutpost",
-                "Attach a Quartermaster Terminal at the outpost to use this tab."),
+                "Attach a Quartermaster Terminal at the outpost to use this screen."),
             title = text("qmmanager.title", "OUTPOST MANAGEMENT TERMINAL"),
             population = text("qmmanager.population", "POPULATION"),
             taxes = text("qmmanager.taxes", "TAXES DUE"),
@@ -279,7 +283,8 @@ local function start_status()
             end
             api = opened
         end
-        status_job = { r = rules.new_read(api, sync_due, command("expedition"), res_cache), stage = "rules", }
+        status_job = { r = rules.new_read(api, sync_due, command("expedition"), res_cache), stage = "rules",
+            with_commands = built ~= nil, }
     end)
     if not ok then
         status = nil
@@ -314,8 +319,11 @@ local function finish_status(job)
         return
     end
     res_cache = job.r.cache
-    if job.r.sync and st.synced == true then sync_due = false end
-    st.with_commands = built ~= nil
+    if job.r.sync and st.synced == true then
+        sync_due = false
+        synced_at = get_time()
+    end
+    st.with_commands = job.with_commands
     status = st
     for field, why in pairs(status.unread) do
         if field ~= "synced" then
@@ -415,10 +423,14 @@ function RUN.collect()
         elseif moved <= 0 then
             add_log(texts.collect_none)
         else
+            synced_at, sync_due = nil, true
             add_log(fill(texts.collected, { money = ui.format_money(moved), }))
         end
     end)
-    if not ok then failed("collect", err, texts.collect_failed) end
+    if not ok then
+        synced_at, sync_due = nil, true
+        failed("collect", err, texts.collect_failed)
+    end
 end
 
 -- The expedition asks first: the prompt becomes the question.
@@ -433,16 +445,22 @@ local function send_expedition()
     local ok, result, detail = pcall(rules.expedition, cmd, function()
         return (trade.amount(trade.manager(api), cmd.resource))
     end)
-    if not ok then return failed("expedition", result, texts.expedition_failed) end
+    if not ok then
+        synced_at, sync_due = nil, true
+        return failed("expedition", result, texts.expedition_failed)
+    end
     if result == "sent" then
+        synced_at, sync_due = nil, true
         add_log(fill(texts.sent, { price = number_text(detail), resource = name, }))
     elseif result == "short" then
         add_log(fill(texts.short, { resource = name, }))
     elseif result == "nodest" then
         add_log(texts.no_destination)
     elseif result == "maybe" then
+        synced_at, sync_due = nil, true
         failed("expedition", detail, texts.maybe)
     elseif result == "unpaid" then
+        synced_at, sync_due = nil, true
         failed("expedition.charge", detail, texts.unpaid)
     else
         failed("expedition.check", detail, texts.check_error)
@@ -464,7 +482,12 @@ function RUN.manage(view)
     if can ~= true then return say_dimmed("manage", texts.not_now) end
     win.close_view(view)
     local ok, err = pcall(rules.manage, command("manage"))
-    if ok then add_log(texts.managed) else failed("manage", err, texts.manage_failed) end
+    if ok then
+        synced_at, sync_due = nil, true
+        add_log(texts.managed)
+    else
+        failed("manage", err, texts.manage_failed)
+    end
 end
 
 local function give(key)
@@ -480,10 +503,14 @@ local function give(key)
     local name = tostring(ctl.Name)
     local ok, result = pcall(rules.give, command(key), built.event, ctl)
     if ok and result ~= "given" then issued_at[key] = nil end
-    if not ok then return failed("give." .. key, result, fill(texts.give_failed, { item = item, })) end
+    if not ok then
+        synced_at = nil
+        return failed("give." .. key, result, fill(texts.give_failed, { item = item, }))
+    end
     if result == "carrying" then
         add_log(fill(texts.carrying, { name = name, item = item, }))
     else
+        synced_at = nil
         add_log(fill(texts.given, { name = name, item = item, }))
     end
 end
@@ -667,6 +694,15 @@ function M.unavailable()
     return get_texts().unavailable
 end
 
+M.is_on = manager_on
+
+-- Items moved between the outpost and the submarine (the Transfer tab): the next read syncs the resources first; one in
+-- progress, which may have counted them before they moved, is dropped.
+function M.items_moved()
+    synced_at, sync_due = nil, true
+    status_at, status_job = nil, nil
+end
+
 -- Hidden only with OutpostManager off; greyed away from the own outpost or without a terminal attached there; else ok
 -- with uncollected taxes as its note when above 0.
 function M.state(now)
@@ -692,9 +728,18 @@ end
 -- Status read while the Outpost menu shows: same budget and interval, only at the own outpost with a terminal.
 function M.menu_read(now, shown)
     if not shown then
-        sync_due, status_at = true, nil
-        status_job, res_cache = nil, nil
+        menu_shown_now = false
+        if not tab_shown_now then
+            status_at = nil
+            status_job, res_cache = nil, nil
+        end
         return
+    end
+    if not menu_shown_now then
+        menu_shown_now = true
+        if synced_at == nil or now - synced_at >= M.MENU_SYNC_INTERVAL then
+            sync_due = true
+        end
     end
     if not frame_ok then return end
     local started = win.clock()
@@ -717,7 +762,7 @@ function M.menu_status()
     end
     local unknown = texts.unknown
     local wealth_name, wealth_val = texts.wealth, unknown
-    if st ~= nil and st.resources ~= nil then
+    if st ~= nil and st.resources ~= nil and (st.unread == nil or st.unread.synced == nil) then
         local resources = st.resources
         for i = 1, #resources do
             local r = resources[i]
@@ -737,31 +782,44 @@ function M.menu_status()
     return menu_status_cache
 end
 
--- The outpost's Wealth text from the last status read (for the Trade menu line's note), nil when not at the own
--- outpost with a terminal or not yet read.
+-- The outpost's Wealth text from the last status read (for the Trade menu line's note), and whether Manager is active
+-- (at the own outpost with a terminal, not broken): nil when unreadable or resource sync failed.
 function M.menu_wealth()
-    if not frame_ok or status == nil or status.resources == nil then return nil end
+    if not frame_ok or win.is_tab_broken(M.id) then return nil, false end
+    if status == nil or status.resources == nil or (status.unread ~= nil and status.unread.synced ~= nil) then
+        return nil, true
+    end
     local resources = status.resources
     for i = 1, #resources do
         local r = resources[i]
-        if r.id == "wealth" then return r.text end
+        if r.id == "wealth" then return r.text, true end
     end
-    return nil
+    return nil, true
 end
 
 -- Shown: the commands built (once a round), then the status read when due, a step of it each frame until complete (the
--- time: the timing line's "manager read"). Not shown (the tab left): the question is No, a read in progress dropped,
--- and the next show syncs, lists the resources and reads at once.
+-- time: the timing line's "manager read"). Not shown (the tab left): the question is No, and when the menu is not
+-- showing either, a read in progress is dropped.
 function M.read(now, shown)
     if not shown then
         answer_no()
-        sync_due, status_at = true, nil
-        status_job, res_cache = nil, nil
+        tab_shown_now = false
+        if not menu_shown_now then
+            status_at = nil
+            status_job, res_cache = nil, nil
+        end
         return
+    end
+    if not tab_shown_now then
+        tab_shown_now = true
+        if synced_at == nil or now - synced_at >= M.MENU_SYNC_INTERVAL then
+            sync_due = true
+        end
     end
     local started = win.clock()
     ensure_built()
-    if status ~= nil and status.with_commands ~= true and status_job == nil then
+    -- Read by the menu before the commands were built: again at once. Commands that cannot be built change nothing.
+    if status ~= nil and status.with_commands ~= (built ~= nil) and status_job == nil then
         status_at = nil
     end
     if status_job == nil and (status_at == nil or now - status_at >= M.STATUS_INTERVAL) then
@@ -792,6 +850,7 @@ function M.tick(any_open)
     if question ~= nil and (not any_open or not frame_ok or question.view.tab ~= M.id) then answer_no() end
     if not any_open then
         status_job = nil
+        menu_shown_now, tab_shown_now = false, false
         site.windows_closed()
     end
     term.step_keys(M.id, any_open)
@@ -799,8 +858,9 @@ end
 
 function M.on_open()
     texts_cache = nil
-    sync_due, status_at = true, nil
+    sync_due, status_at, synced_at = true, nil, nil
     status_job, res_cache = nil, nil
+    menu_shown_now, tab_shown_now = false, false
 end
 
 -- A window showing the tab put away or closed: its question is No.
@@ -814,6 +874,7 @@ function M.round_end()
     issued_at = {}
     built, build_failed = nil, nil
     status, status_at, sync_due = nil, nil, true
+    synced_at, menu_shown_now, tab_shown_now = nil, false, false
     status_job, res_cache = nil, nil
     note_taxes_val, note_taxes_texts, note_taxes_str = nil, nil, nil
     menu_status_cache, menu_status_st, menu_status_texts = nil, false, nil
@@ -866,6 +927,7 @@ function M.install(quartermaster, addon)
     frame_ok = false
     built, build_failed, said_left_out = nil, nil, {}
     api, status, status_at, sync_due = nil, nil, nil, true
+    synced_at, menu_shown_now, tab_shown_now = nil, false, false
     status_job, res_cache = nil, nil
     note_taxes_val, note_taxes_texts, note_taxes_str = nil, nil, nil
     menu_status_cache, menu_status_st, menu_status_texts = nil, false, nil

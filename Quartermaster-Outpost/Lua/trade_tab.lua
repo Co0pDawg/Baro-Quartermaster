@@ -5,7 +5,7 @@
 -- Wealth)", the game's icons, colours and translation), "Have: N" of its good, and a picker (-, +, all, none). Footer:
 -- the cart, Clear and Arrange (a yes/no box; Yes runs the game's own trade step once per shipment, one a frame, trade.lua).
 -- Prices, the partners and their range are the game's own: nothing of them is written here. Single player only: in
--- multiplayer the lines show and Arrange is greyed. Search and the category buttons do not filter this tab.
+-- multiplayer the lines show and Arrange is greyed. The search box and category column are hidden on this tab (plain = true).
 --
 -- The game's trades are read from an event instance of the tab's own, built the first time the tab is shown in a
 -- round (and after a reload); a build that fails greys the tab until round end, said once. The stock (the Wealth and
@@ -53,6 +53,7 @@ local trades, trades_failed = nil, nil
 -- ({ wealth, have = { [key] = n }, names = { [key] = name } }, nil: unknown) and its version, when it was read (nil:
 -- read at the next frame) and whether the next read syncs first (cleared once a synced read succeeded).
 local stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
+local stock_fresh = false
 local stock_said = false
 -- The goods' names read this showing, by resource id (false: none), nil until the next read reads them.
 local names_cache = nil
@@ -115,7 +116,7 @@ local function get_texts()
             note_no_trades = text("qmtrade.notenotrades", "not available"),
             note_wealth = text("qmtrade.notewealth", "Wealth [wealth]"),
             missing_outpost = text("qmoutpost.missingoutpost",
-                "Attach a Quartermaster Terminal at the outpost to use this tab."),
+                "Attach a Quartermaster Terminal at the outpost to use this screen."),
             no_trades = text("qmtrade.notrades", "The game's trades could not be read. See the console (F3)."),
             unavailable = text("qmtrade.unavailable",
                 "The Trade tab is off until the next load after an error. See the console (F3)."),
@@ -275,10 +276,10 @@ local function read_stock(sync)
                 read.have[t.key], read.names[t.key] = a.n, a.name
             end
         end
-        stock, names_cache = read, names
+        stock, names_cache, stock_fresh = read, names, true
     end)
     if not ok then
-        stock = nil
+        stock, stock_fresh = nil, false
         if not stock_said then
             stock_said = true
             QO.log("the outpost's stock could not be read (" .. tostring(err) .. "); the amounts show ?.")
@@ -354,6 +355,7 @@ local function finish(why)
     end
     say(message, (why ~= nil or cut) and M.WARN_COLOR or M.MESSAGE_COLOR)
     clear_cart()
+    stock_fresh = false
     sync_due, stock_at = true, nil
 end
 
@@ -584,6 +586,8 @@ function M.unavailable()
     return get_texts().unavailable
 end
 
+M.is_on = trade_on
+
 -- Hidden only with OutpostTrade off; greyed away from the own outpost, without a terminal attached at the outpost, or
 -- once the game's trades could not be read; else ok (with Wealth from Manager's status or own stock as note).
 function M.state(now)
@@ -595,9 +599,9 @@ function M.state(now)
     if not w.found.outpost then return "greyed", texts.missing_outpost, texts.note_missing_outpost end
     if trades_failed ~= nil then return "greyed", texts.no_trades, texts.note_no_trades end
     frame_ok = true
-    local w_str = nil
+    local w_str, mgr_active = nil, false
     if QO.manager_tab ~= nil and type(QO.manager_tab.menu_wealth) == "function" then
-        w_str = QO.manager_tab.menu_wealth()
+        w_str, mgr_active = QO.manager_tab.menu_wealth()
     end
     local note = ""
     if w_str ~= nil then
@@ -606,7 +610,7 @@ function M.state(now)
             note_w_str = fill(texts.note_wealth, { wealth = w_str, })
         end
         note = note_w_str
-    elseif stock ~= nil and stock.wealth ~= nil then
+    elseif not mgr_active and stock_fresh and stock ~= nil and stock.wealth ~= nil then
         local sw = stock.wealth
         if note_w_val ~= nil or note_w_stock ~= sw or note_w_texts ~= texts then
             note_w_val, note_w_stock, note_w_texts = nil, sw, texts
@@ -624,6 +628,7 @@ end
 function M.read(now, shown)
     if not shown then
         close_box_now()
+        stock_fresh = false
         sync_due, stock_at, names_cache = true, nil, nil
         return
     end
@@ -657,6 +662,7 @@ end
 
 function M.on_open()
     texts_cache = nil
+    stock_fresh = false
     sync_due, stock_at, names_cache = true, nil, nil
 end
 
@@ -671,6 +677,7 @@ function M.round_end()
     close_box_now()
     trades, trades_failed = nil, nil
     stock, stock_at, sync_due, names_cache = nil, nil, true, nil
+    stock_fresh = false
     note_w_val, note_w_stock, note_w_texts, note_w_str = nil, nil, nil, nil
     stock_version = stock_version + 1
     cart, cart_version = {}, cart_version + 1
@@ -704,6 +711,7 @@ function M.install(quartermaster, addon)
     frame_ok = false
     trades, trades_failed = nil, nil
     stock_api, stock, stock_version, stock_at, sync_due = nil, nil, 0, nil, true
+    stock_fresh = false
     stock_said, said_left_out, names_cache = false, {}, nil
     cart, cart_version = {}, 0
     box, job, last_said = nil, nil, nil

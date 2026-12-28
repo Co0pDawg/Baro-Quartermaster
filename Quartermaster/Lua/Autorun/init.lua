@@ -1,7 +1,7 @@
 -- Quartermaster: features as modules, each loaded on its own from the module list (Lua/modules.lua): the store's
 -- quality lines (choose how many copies of each quality to sell at an outpost store), the Quartermaster Tablet's
 -- window (the manifest of the ship's items by quality and holder, an Item Finder tab, opened by the held tablet or a
--- hotkey) and its tab modules (Sell, Buy, Heal), and Organize (buttons on storage cabinets that sort them). Each but the
+-- hotkey) and its tab modules (Outpost menu, Sell, Buy, Heal), and Organize (buttons on storage cabinets that sort them). Each but the
 -- window has a master switch in the mod settings (the window is opt-in by crafting the tablet, and HotkeyEnabled gates
 -- its hotkey: modules.lua). Client-side only; does nothing on server.
 --

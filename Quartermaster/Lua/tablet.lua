@@ -2,8 +2,10 @@
 -- drawhudwhenequipped and its own GuiFrame (style ItemUI), like the Logbook's Terminal: the game itself shows that
 -- frame while the tablet is in a hand slot (CharacterHUD.AddToGUIUpdateList) and gives it the native drag handle. This
 -- file fills the frame and keeps it current. The tablet is also an item finder (a MiniMap with a frame of the same size
--- and place): the window has two tabs of its own, Manifest and Item Finder, then the tab modules (the tab contract
--- below; Sell, sell_tab.lua, is the first) on the Manifest's frame, and shows one frame while it hides the other. The
+-- and place): the window has two tabs of its own, Manifest and Item Finder, then the Outpost menu tab (outpost_menu.lua,
+-- an is_menu tab module; the tab contract below) on the Manifest's frame, with the other tab modules (Sell, Buy, Heal,
+-- and any add-on's) reached through it (falling back to every non-menu_only tab module on the top bar when no menu tab
+-- is active), and shows one frame while it hides the other. The
 -- hotkey (mod settings, on by default) opens the same window without holding the tablet, in a frame of the same style, while a tablet is
 -- aboard (or without one, as a setting allows); that tablet's finder is the window's. Each row ends with a Locate
 -- button that runs the game's Item Finder search for its item type (locate.lua), on the window's own finder first, and
@@ -37,9 +39,11 @@
 --   render(view, panel)  one frame of its panel's redraw while view shows it (not needed when menu_only is true),
 --                 within its own time budget; returns whether the redraw is left to finish.
 --   Optional:
+--   is_on()       whether its switch is on in the settings, asked once a frame only after the window turned the tab
+--                 off: false hides its button and menu line, as state's "hidden" would.
 --   is_menu       true for the Outpost menu tab: the top bar shows Manifest, Item Finder and it, hiding every other
 --                 tab module's bar button; if no menu tab loaded or it broke, the bar falls back to showing every
---                 non-menu_only tab module as before.
+--                 non-menu_only tab module on the top bar.
 --   menu_order    number ordering lines on the Outpost menu and sibling buttons on the strip (sell 1, buy 2, heal 3,
 --                 transfer 4, trade 5, manager 6; absent: after numbered tabs, in add order).
 --   menu_label()  the line's label on the Outpost menu (absent: label() in capitals).
@@ -52,7 +56,12 @@
 --                 once with shown false when no window shows the menu or the tab hides.
 --   menu_status() list of { name, value } entries shown in the Outpost menu's status area (nil/empty when none).
 --   ask()         for a menu_only action: returns question_text, opaque offer[, cancel_text], or nil and a reason.
---   confirm(offer)  runs the confirmed offer; returns log_line and whether it is a warning.
+--   refresh_ask(offer)  each frame the menu is drawn while ask's question is open: nil when offer still stands, false
+--                 when the action cannot run any more (answered No), else a new question_text, offer[, cancel_text];
+--                 Yes by key waits until the new question is drawn.
+--   confirm(offer, pressed)  runs the offer in the question as drawn; pressed is the offer drawn when the mouse button
+--                 went down on Yes (nil for a key): do no more than both allow. Returns log_line and whether it is a
+--                 warning.
 --   read(now, shown)     after state, each frame the tab is the one that reads, with shown true (a window shows it,
 --                 its state is "ok" and its view needs no Manifest count; only one tab reads in a frame, and two such
 --                 tabs, in two windows, take turns a frame each; a frame a tab reads counts no Manifest for it), within
@@ -60,7 +69,8 @@
 --                 read in progress; a frame that is merely another tab's turn is not that). Never called while the tab
 --                 is not shown, so it costs nothing then.
 --   wants_count() whether, while shown, it waits for a complete Manifest count (the window finishes a count in flight
---                 that has none yet before the tab reads).
+--                 that has none yet before the tab reads; the Outpost menu, whose lines do not need the count, reads
+--                 meanwhile).
 --   count(flag, view)    how many entries of its list in view have the category flag (its category buttons; 0 greys
 --                 one). The window asks only when the view's tab or category changes: a tab whose counts change otherwise (a new read)
 --                 calls window.update_category_buttons(view) for each view showing it.
@@ -199,15 +209,11 @@ M.FINDER_TABS_OFFSET = { 0.04, 0.05, }
 -- The Manifest's root (its share of the frame), and the header: the title, the tabs and the close button, shares of
 -- the row. A tab's share is HEADER_TAB_WIDTH times its label's weight: its width at the game's font plus a button's
 -- padding (ui.button_px), over the mean of all the tabs' (add_tab_buttons), so a long label gets the room a short one
--- does not need and the row's sum is what equal tabs would take. Three tabs fill the row: 0.36 + 3 * 0.18 + 0.1 = 1;
--- each tab more stretches it (hidden tabs leave the row and the others stretch, GUILayoutGroup.Recalculate,
--- GUILayoutGroup.cs:124-196; layout_row). With seven (Manifest, Item Finder, Sell,
--- Buy and the add-on's Transfer, Trade and Manager) it stretches by 1 / 1.72: a tab of mean weight is 0.18 / 1.72 * 0.92
--- = 0.096 of the frame, 74 pixels at 1920x1080 (a 768-pixel frame); at about 8 pixels a capital and 10 pixels of padding
--- each side the weights run from 44 (Buy) to 108 (Item Finder), mean 73, so Buy gets 45 pixels and Item Finder 110: every
--- label whole. Heal, the eighth, shows only while docked at an outpost: it stretches the row by 1 / 1.9, which gives Item
--- Finder 103 pixels of its 108, so with every tab on the labels are drawn slightly smaller there
--- (AutoScaleHorizontal). The window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
+-- does not need and the row's sum is what equal tabs would take. With the Outpost menu active, three tabs fill the
+-- row (Manifest, Item Finder, Outpost): 0.36 + 3 * 0.18 + 0.1 = 1 (hidden tabs leave the row and the others stretch,
+-- GUILayoutGroup.Recalculate, GUILayoutGroup.cs:124-196; layout_row). In fallback (no active menu tab), every
+-- non-menu_only tab module shows in the row, stretching it proportionally with AutoScaleHorizontal keeping labels
+-- readable; the window scales with the screen, its font too, so 1280x720 and 2560x1440 show the same.
 M.ROOT_SIZE = { 0.92, 0.9, }
 M.HEADER_HEIGHT = 0.08
 M.STRIP_HEIGHT = 0.055
@@ -243,14 +249,14 @@ local ROW_ICON_SIZE = M.ROW_ICON_SIZE
 -- view.tab_buttons[id] its button).
 local RESERVED_IDS = {}
 for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame", "query", "expanded", "category", "closed",
-    "is_hotkey", "tab", "finder_state", "locate_on", "pins_on", "amounts_on", "amounts_left", "entries", "placeholders", "note",
+    "is_hotkey", "look", "tab", "finder_state", "locate_on", "pins_on", "amounts_on", "amounts_left", "entries", "placeholders", "note",
     "layout", "layout_full", "width",
     "walk", "dirty", "rendered_version", "rendered_query", "rendered_state", "rendered_category", "rendered_locate",
     "rendered_pins", "root", "header", "strip", "strip_group", "strip_back", "strip_buttons", "strip_row", "strip_laid_px",
     "strip_back_text", "root_strip_on", "root_search_on",
     "tab_buttons", "tab_seen", "close_button", "row", "group", "laid_px", "search", "body", "category_column",
     "category_buttons", "list",
-    "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_ids",
+    "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_modes", "place_ids",
     "places_version", "places_tab", }) do
     RESERVED_IDS[name] = true
 end
@@ -310,7 +316,7 @@ local labels_cache = nil
 local gene_words_cache = nil
 local logged_errors = {}
 -- The tab modules (M.add_tab), in the order they were added; by id; this frame's state of each ({ [id] = { state,
--- tip } }, while a window is open); the ones turned off for this load ({ [id] = the tooltip they show }); the one that
+-- tip, note } }, while a window is open); the ones turned off for this load ({ [id] = the tooltip they show }); the one that
 -- read last frame (nil when none did); and the ones a window showed to read last frame ({ [module] = true }).
 local tabs = {}
 local tab_by_id = {}
@@ -319,7 +325,7 @@ local broken = {}
 local last_reader = nil
 local last_readers = {}
 local last_menu_readers = {}
-local strip = { ordered = nil, menu_a = {}, menu_b = {}, } -- menu/strip helpers (kept in one table for Lua's 200-local limit)
+local strip = { ordered = nil, menu_a = {}, menu_b = {}, labels = {}, } -- menu/strip helpers (kept in one table for Lua's 200-local limit)
 -- The places (M.add_place), in the order added; by id; each one's this-frame status ({ [id] = { ok, sub, finder } }); the ones
 -- that threw ({ [id] = true }); the listed place's id and its sub (nil for the submarine); whether any place is "ok"; and
 -- a version bumped whenever which places are "ok", or the listed one, changes (each window's switch follows it).
@@ -1052,14 +1058,44 @@ end
 
 local tab_call
 
+-- What a broken tab shows: greyed with its tooltip, or hidden once its switch is off (is_on; one that raises: greyed).
+function strip.broken_state(tab)
+    if tab.is_on ~= nil then
+        local ok, on = pcall(tab.is_on)
+        if ok and on == false then return "hidden", "" end
+    end
+    return "greyed", broken[tab.id]
+end
+
+-- Calls a tab's label function (what: "label", "menu_label" or "strip_label") while live and caches the last good
+-- string by tab id; for a broken tab, returns the cached string without calling it.
+function strip.cached_label(tab, what)
+    local c = strip.labels[tab.id]
+    if broken[tab.id] ~= nil then
+        return c ~= nil and c[what] or nil
+    end
+    if tab[what] == nil then return nil end
+    local lbl = tab_call(tab, what)
+    if type(lbl) == "string" and lbl ~= "" then
+        if c == nil then
+            c = {}
+            strip.labels[tab.id] = c
+        end
+        c[what] = lbl
+        return lbl
+    end
+    if broken[tab.id] ~= nil and c ~= nil then return c[what] end
+    return nil
+end
+
 -- Label for a tab on the sub-screen strip: strip_label(), else menu_label(), else label() in capitals.
 function strip.label_for(tab)
-    local lbl = tab.strip_label ~= nil and tab_call(tab, "strip_label") or nil
-    if type(lbl) == "string" and lbl ~= "" then return lbl end
-    lbl = tab.menu_label ~= nil and tab_call(tab, "menu_label") or nil
-    if type(lbl) == "string" and lbl ~= "" then return lbl end
-    lbl = tab_call(tab, "label")
-    if type(lbl) == "string" and lbl ~= "" then return string.upper(lbl) end
+    local lbl = strip.cached_label(tab, "strip_label")
+    if lbl ~= nil then return lbl end
+    lbl = strip.cached_label(tab, "menu_label")
+    if lbl ~= nil then return lbl end
+    lbl = strip.cached_label(tab, "label")
+    if lbl ~= nil then return string.upper(lbl) end
     return string.upper(tab.id)
 end
 
@@ -1095,7 +1131,7 @@ function strip.update(view)
         local id = entry.id
         local seen = view.tab_seen[id]
         local state, tip = seen ~= nil and seen.state or "hidden", seen ~= nil and seen.tip or ""
-        if broken[id] ~= nil then state, tip = "greyed", broken[id] end
+        if broken[id] ~= nil then state, tip = strip.broken_state(tab_by_id[id]) end
         local visible = state ~= "hidden"
         if entry.visible ~= visible then
             entry.visible = visible
@@ -1156,7 +1192,7 @@ local function update_tab_buttons(view)
             local id = tab.id
             local seen = view.tab_seen[id]
             local state, tip = seen.state, seen.tip
-            if broken[id] ~= nil then state, tip = "greyed", broken[id] end
+            if broken[id] ~= nil then state, tip = strip.broken_state(tab) end
             local button = set[id]
             if button ~= nil then
                 local visible
@@ -1305,18 +1341,19 @@ local function pick_tab(view, tab)
     show_tab(view, tab)
 end
 
--- The tab buttons (style GUITabButton) in a horizontal layout group: Manifest, Item Finder, then each tab module's
--- (its label); on_pick(tab) handles a click. Each is HEADER_TAB_WIDTH times its label's weight (the label's width at the
--- game's font with a button's padding, ui.button_px, over the mean of all the labels'). A label still too long for its
--- button is scaled down to fit, as the game's own buttons do (GUITextBlock.AutoScaleHorizontal; CampaignMode.cs:386).
--- The buttons go in set by tab id, and in set.row with their shares.
+-- The tab buttons (style GUITabButton) in a horizontal layout group: Manifest, Item Finder, then each non-menu_only tab
+-- module's (its label; with an active menu tab only the menu tab's button is shown, and the rest stay hidden unless
+-- the bar falls back); on_pick(tab) handles a click. Each is HEADER_TAB_WIDTH times its label's weight (the label's
+-- width at the game's font with a button's padding, ui.button_px, over the mean of all the labels'). A label still too
+-- long for its button is scaled down to fit, as the game's own buttons do (GUITextBlock.AutoScaleHorizontal;
+-- CampaignMode.cs:386). The buttons go in set by tab id, and in set.row with their shares.
 local function add_tab_buttons(set, parent_rt, on_pick)
     local texts = get_texts()
     local specs = { { M.TAB_MANIFEST, texts.tab_manifest, }, { M.TAB_FINDER, texts.tab_finder, }, }
     for _, tab in ipairs(tabs) do
         if tab.menu_only ~= true then
-            local label = tab_call(tab, "label")
-            specs[#specs + 1] = { tab.id, type(label) == "string" and label or tab.id, }
+            local label = strip.cached_label(tab, "label")
+            specs[#specs + 1] = { tab.id, label or tab.id, }
         end
     end
     local total = 0
@@ -1585,35 +1622,24 @@ local function make_search_box(rect)
     return GUI.TextBox(rect, "")
 end
 
--- view: { item (nil for the hotkey's window), frame, root, list, search, close_button, tab_buttons (build_tab_row's
--- set), tab (M.TAB_MANIFEST, M.TAB_FINDER or a tab module's id), finder (the
--- finder of its tablet, get_finder), finder_state (finder_state's), [tab id] (a tab module's panel, its build's, once
--- built), tab_seen = { [tab id] = { state, tip } } (a tab module's state as its buttons show it), locate_on (the rows
--- were built with Locate buttons), pins_on, amounts_on (with stars, with room for desired amounts), amounts_left (not
--- shown, and a number being typed in it already saved),
--- query, expanded = { [pid] }, category (the selected category's flag, nil for All), category_column, category_buttons
--- = { { flag, button } }, column_width, column_height (the column's size the buttons were sized for), closed,
--- is_hotkey, look (ui.look_version it was built with), entries = { [pid] = cached row }, placeholders = { [tag] = block },
--- note (the partial-count note's block),
--- layout (what the list holds, in order), layout_full (the layout came from a finished walk and shows rows), width,
--- walk (the redraw in progress), dirty (a redraw is left to finish), rendered_version, rendered_query, rendered_state,
--- rendered_category, rendered_locate (locate.version), rendered_pins (item_prefs.version) (what the redraw in progress,
--- or the last one, was for) }.
-
 -- Calls a tab's state(now) and updates its tab_status entry in place (hoisted out of tick: zero closures per frame).
 function strip.poll_state(tab, now)
     local state, tip, note = tab_call(tab, "state", now)
-    if broken[tab.id] == nil then
-        if state ~= "ok" and state ~= "greyed" then state = "hidden" end
-        local st = tab_status[tab.id]
-        if st == nil then
-            st = {}
-            tab_status[tab.id] = st
-        end
-        st.state = state
-        st.tip = type(tip) == "string" and tip or ""
-        st.note = type(note) == "string" and note or nil
+    local st = tab_status[tab.id]
+    if st == nil then
+        st = {}
+        tab_status[tab.id] = st
     end
+    if broken[tab.id] ~= nil then
+        -- Its switch still decides whether its buttons show; a change of it updates them (tab_seen).
+        st.state, st.tip = strip.broken_state(tab)
+        st.note = nil
+        return
+    end
+    if state ~= "ok" and state ~= "greyed" then state = "hidden" end
+    st.state = state
+    st.tip = type(tip) == "string" and tip or ""
+    st.note = type(note) == "string" and note or nil
 end
 
 -- Builds the sub-screen strip (under the header, hidden on Manifest/Outpost/fallback): "< OUTPOST" on the left, a
@@ -1710,6 +1736,20 @@ function strip.build(view)
     view.strip_laid_px = nil
 end
 
+-- view: { item (nil for the hotkey's window), frame, root, header, strip, strip_group, strip_back, strip_back_text,
+-- strip_buttons, strip_row, strip_laid_px, root_strip_on, root_search_on, list, search, body, close_button, tab_buttons
+-- (build_tab_row's set), tab (M.TAB_MANIFEST, M.TAB_FINDER or a tab module's id), finder (the finder of its tablet,
+-- get_finder), finder_state (finder_state's), [tab id] (a tab module's panel, its build's, once built), tab_seen =
+-- { [tab id] = { state, tip, note } } (a tab module's state as its buttons show it), locate_on (the rows were built
+-- with Locate buttons), pins_on, amounts_on (with stars, with room for desired amounts), amounts_left (not shown, and a
+-- number being typed in it already saved), place_row, place_buttons, place_modes, place_ids, places_version,
+-- places_tab, query, expanded = { [pid] }, category (the selected category's flag, nil for All), category_column,
+-- category_buttons = { { flag, button } }, column_width, column_height (the column's size the buttons were sized for),
+-- closed, is_hotkey, is_device, suppressed, look (ui.look_version it was built with), entries = { [pid] = cached row },
+-- placeholders = { [tag] = block }, note (the partial-count note's block), layout (what the list holds, in order),
+-- layout_full (the layout came from a finished walk and shows rows), width, walk (the redraw in progress), dirty (a
+-- redraw is left to finish), rendered_version, rendered_query, rendered_state, rendered_category, rendered_locate
+-- (locate.version), rendered_pins (item_prefs.version) (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
     ui.measure_look()
@@ -2731,25 +2771,43 @@ end
 local function build_hotkey_view()
     local frame = GUI.Frame(GUI.RectTransform(Vector2(M.WINDOW_SIZE[1], M.WINDOW_SIZE[2]), GUI.Canvas.Instance,
         GUI.Anchor.Center), "ItemUI")
-    -- The handle item windows get (ItemComponent.TryCreateDragHandle): drag the window by its frame.
-    pcall(function()
-        GUI.DragHandle(GUI.RectTransform(Vector2(1.0, 1.0), frame.RectTransform, GUI.Anchor.Center), frame.RectTransform,
-            nil)
+    local ok, view = pcall(function()
+        -- The handle item windows get (ItemComponent.TryCreateDragHandle): drag the window by its frame.
+        pcall(function()
+            GUI.DragHandle(GUI.RectTransform(Vector2(1.0, 1.0), frame.RectTransform, GUI.Anchor.Center),
+                frame.RectTransform, nil)
+        end)
+        local v = build_view(nil, frame)
+        v.is_hotkey = true
+        return v
     end)
-    local view = build_view(nil, frame)
-    view.is_hotkey = true
+    if not ok then
+        pcall(function()
+            frame.Visible = false
+            frame.RectTransform.Parent = nil
+        end)
+        error(view, 0)
+    end
     return view
 end
 
--- The hotkey's window built again in place of the one there is, whose look is out of date (ui.look_version): its frame
--- leaves the canvas. An open one goes on open, on the Manifest.
+-- The hotkey's window built again in place of the one there is, whose look is out of date (ui.look_version): builds
+-- the new view before dropping the old one; if building raises, the half-built frame leaves the canvas, the old window
+-- closes, the error is logged once, and the next press tries again. An open one goes on open, on the Manifest.
 function strip.renew_hotkey_view()
     local old = hotkey_view
+    local ok, fresh = pcall(build_hotkey_view)
+    if not ok then
+        log_error_once("hotkey.rebuild", fresh)
+        close_view(old)
+        return false
+    end
     amounts.commit_view(old, true)
     leave_tab(old)
     old.frame.Visible = false
     old.frame.RectTransform.Parent = nil
-    hotkey_view = build_hotkey_view()
+    hotkey_view = fresh
+    return true
 end
 
 -- The short message a press with no tablet aboard shows, in the game's own message style (GUI.AddMessage(string,
@@ -2772,9 +2830,14 @@ local function open_hotkey_window(needs_tablet, finder_on)
     end
     if not add_window_patch() then return end
     if hotkey_view == nil then
-        hotkey_view = build_hotkey_view()
+        local ok, fresh = pcall(build_hotkey_view)
+        if not ok then
+            log_error_once("hotkey.build", fresh)
+            return
+        end
+        hotkey_view = fresh
     elseif hotkey_view.look ~= ui.look_version(true) then
-        strip.renew_hotkey_view()
+        if not strip.renew_hotkey_view() then return end
     end
     hotkey_tablet = tablet
     tablet_checked = get_time()
@@ -2977,9 +3040,24 @@ local function tick(dt)
         end
         if view ~= nil and not view.closed and view.look ~= ui.look_version() then
             -- The fonts or the game's scale changed (the resolution, a mod): built again, on the Manifest.
-            amounts.commit_view(view, true)
-            leave_tab(view)
-            view = nil
+            local frame = find_frame(item, device ~= nil)
+            if frame ~= nil then
+                local ok, fresh = pcall(build_view, item, frame)
+                if ok then
+                    amounts.commit_view(view, true)
+                    leave_tab(view)
+                    fresh.is_device = device ~= nil
+                    views[id] = fresh
+                    view = fresh
+                else
+                    log_error_once("tablet.rebuild", fresh)
+                    pcall(remove_stale_roots, frame)
+                    -- Its old contents are gone: closed (so not tried again every frame), and with no look, so the
+                    -- next time it is held or selected it is built again.
+                    view.look = nil
+                    close_view(view)
+                end
+            end
         end
         if view == nil then
             local frame = find_frame(item, device ~= nil)
@@ -3027,8 +3105,10 @@ local function tick(dt)
     -- The hotkey's window counts as open once the game shows it (on the game screen, with the HUD on).
     if hotkey_open and not hotkey_shown then amounts.leave_view(hotkey_view) end
     if hotkey_open and hotkey_shown then
-        if hotkey_view.look ~= ui.look_version() then strip.renew_hotkey_view() end
-        open[#open + 1] = hotkey_view
+        if hotkey_view.look ~= ui.look_version() then
+            if not strip.renew_hotkey_view() then hotkey_shown = false end
+        end
+        if hotkey_open then open[#open + 1] = hotkey_view end
     end
     hotkey_shown = false
     if is_campaign_ui_open() then
@@ -3115,8 +3195,12 @@ local function tick(dt)
     for _, view in ipairs(open) do
         local module = tab_by_id[view.tab]
         local st = module ~= nil and tab_status[module.id] or nil
-        if st == nil or st.state ~= "ok" or (counting and tab_call(module, "wants_count") == true)
-            or (request ~= nil and module.id == request.tab) then
+        if st == nil or st.state ~= "ok" then
+            manifest_needed = true
+        elseif counting and tab_call(module, "wants_count") == true then
+            manifest_needed = true
+            if module.is_menu == true then readers[module] = true end
+        elseif request ~= nil and module.id == request.tab then
             manifest_needed = true
         else
             readers[module] = true
@@ -3444,13 +3528,17 @@ function M.menu_tabs()
 end
 
 function M.tab_status(id)
-    if broken[id] ~= nil then return "greyed", broken[id], nil, true end
+    if broken[id] ~= nil then
+        local state, tip = strip.broken_state(tab_by_id[id])
+        return state, tip, nil, true
+    end
     local st = tab_status[id]
     if st == nil then return "hidden", "", nil, false end
     return st.state, st.tip, st.note, false
 end
 
 M.tab_call = tab_call
+M.tab_label = strip.cached_label
 
 function M.has_menu()
     return strip.active_menu() ~= nil
@@ -3535,7 +3623,7 @@ function M.install()
     gene_words_cache = nil
     logged_errors = {}
     tabs, tab_by_id, tab_status, broken = {}, {}, {}, {}
-    strip.ordered, strip.menu_a, strip.menu_b = nil, {}, {}
+    strip.ordered, strip.menu_a, strip.menu_b, strip.labels = nil, {}, {}, {}
     last_reader, last_readers, last_menu_readers = nil, {}, strip.menu_a
     SBQ.terminal = terminal
     terminal.install(M)

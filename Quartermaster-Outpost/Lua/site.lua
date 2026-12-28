@@ -1,6 +1,7 @@
--- Quartermaster H&H - Outpost: where the add-on shows, and the outpost place of the Manifest. It shows only in a
--- campaign, at the crew's own outpost (Level.IsLoadedTeam1Outpost, Level.cs:598-620; the outpost is
--- Level.Loaded.StartOutpost, Level.cs:488) with the main sub docked to it (Quartermaster's outpost.lua,
+-- Quartermaster H&H - Outpost: where the add-on's lines are active, and the outpost place of the Manifest. The
+-- add-on's lines show everywhere on the Outpost menu (dimmed away from the crew's own outpost); they and the outpost
+-- place are active only in a campaign, at the crew's own outpost (Level.IsLoadedTeam1Outpost, Level.cs:598-620; the
+-- outpost is Level.Loaded.StartOutpost, Level.cs:488) with the main sub docked to it (Quartermaster's outpost.lua,
 -- docked_to_outpost). There it looks for attached Quartermaster Terminals: on the outpost, and on the main sub or a
 -- same-type sub docked to it. The walk (each side's GetItems(true), Submarine.cs:2482-2565) runs while a window is
 -- open: at once when a window opens, then every SCAN_INTERVAL seconds once a terminal was found on both sides, every
@@ -31,8 +32,8 @@ M.HOLDABLE_CLASS = "Barotrauma.Items.Components.Holdable"
 M.FRIENDLY_NPC = 3
 -- The mod's clock for the walk's budget: MoonSharp's os.clock reads DateTime.UtcNow.
 M.clock = os.clock
--- The timing line: said when a window closes after it showed an add-on tab and its worst frame of add-on work took at
--- least this many seconds.
+-- The timing line: said when a window closes after it ran add-on screen or menu work and its worst frame of add-on
+-- work took at least this many seconds.
 M.SLOW_FRAME = 0.008
 
 -- Module state (reset on install) ------------------------------------------------------------------------------------
@@ -49,7 +50,7 @@ local frame_callers, frame_where, frame_no = {}, nil, 0
 local found, found_empty = nil, true
 local scan, scan_started, checked_at = nil, nil, nil
 -- The timing line: the worst frame of add-on work since the window opened and its longest step; the frame being added
--- up; whether an add-on tab was shown.
+-- up; whether an add-on tab or menu read ran.
 local worst, worst_stage = 0, nil
 local frame_total, frame_top, frame_stage = 0, 0, nil
 local tab_shown = false
@@ -218,16 +219,17 @@ local function end_timing_frame()
 end
 
 -- An add-on step of this frame took seconds on the window's clock (stage: "walk", "transfer read", "transfer list",
--- "transfer layout", "manager read", "manager draw", "trade read", "trade draw"); any step but the walk means an add-on
--- tab is shown.
+-- "transfer layout", "manager read", "manager draw", "trade read", "trade draw"); any step but the walk (including
+-- Manager's menu_read) counts as add-on screen or menu work for the timing line.
 function M.timed(stage, seconds)
     frame_total = frame_total + seconds
     if seconds > frame_top then frame_top, frame_stage = seconds, stage end
     if stage ~= "walk" then tab_shown = true end
 end
 
--- No window is open (each add-on tab's tick, every frame then): once after a window that showed an add-on tab, one
--- console line with its worst frame of add-on work and that frame's longest step, when it took SLOW_FRAME or more.
+-- No window is open (each add-on tab's tick, every frame then): once after a window that ran add-on screen or menu
+-- work, one console line with its worst frame of add-on work and that frame's longest step, when it took SLOW_FRAME
+-- or more.
 function M.windows_closed()
     end_timing_frame()
     if tab_shown and worst >= M.SLOW_FRAME then

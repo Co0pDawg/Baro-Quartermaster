@@ -1,5 +1,6 @@
 -- Offline tests for the 3-tab window bar, the Outpost terminal menu, the sub-screen strip, shared terminal.lua keys,
--- plain tabs, Heal Y/N confirmation, and menu fallback / old add-on compatibility (A1-A9, A11).
+-- plain tabs, Heal Y/N confirmation, the terminal look on list screens and the Manifest, and menu fallback / old
+-- add-on compatibility (A1-A11).
 -- Run by tests/run_tests.lua with its harness (h).
 
 return function(h)
@@ -115,6 +116,14 @@ return function(h)
         return e ~= nil and e.text or nil
     end
 
+    local function count_logs(env, a, b)
+        local n = 0
+        for _, line in ipairs(h.qm_tablet_logs(env)) do
+            if line:find(a, 1, true) ~= nil and (b == nil or line:find(b, 1, true) ~= nil) then n = n + 1 end
+        end
+        return n
+    end
+
     -- Helper: builds a full world with base mod + Outpost add-on (Transfer, Trade, Manager) at own outpost.
     local function full_addon_world(opts)
         opts = opts or {}
@@ -150,8 +159,9 @@ return function(h)
             end
             return it
         end
-        attach_term(W.outpost)
-        attach_term(Submarine.MainSub)
+        W.outpost_term = attach_term(W.outpost)
+        W.sub_term = attach_term(Submarine.MainSub)
+        W.attach_term = attach_term
 
         -- Add-on settings and Home & Harbor stubs for Manager/Trade status.
         W.addon_pkg = { Name = "Quartermaster H&H - Outpost", }
@@ -202,14 +212,21 @@ return function(h)
                 return nil
             end, })
         end
+        W.syncs = 0
+        W.sync_raise = false
+        W.data_raise = false
         local res_mgr = {
-            SyncResourcesWithLoadedOutpostItems = function() end,
+            SyncResourcesWithLoadedOutpostItems = function()
+                if W.sync_raise then error("simulated sync failure", 0) end
+                W.syncs = W.syncs + 1
+            end,
             TryGetResource = function(id)
                 local n = W.amounts[id.Value]
                 if n == nil then return false, nil end
                 return true, { Amount = n, DisplayName = RawLString(id.Value), }
             end,
         }
+        W.res_mgr = res_mgr
         setmetatable(res_mgr, { __index = function(_, key)
             if key ~= "Resources" then return nil end
             return h.make_iter({ make_res("wealth", "Wealth"), make_res("food", "Food"), })
@@ -222,7 +239,10 @@ return function(h)
             return nil
         end, })
         env.statics["HomeAndHarbor.PersistentOutpostData"] = {
-            GetPersistentOutpostData = function() return W.outpost_data end,
+            GetPersistentOutpostData = function()
+                if W.data_raise then error("simulated outpost data failure", 0) end
+                return W.outpost_data
+            end,
         }
         env.statics["HomeAndHarbor.OutpostManagementUI"] = { Instance = {}, }
         env.statics["HomeAndHarbor.TechnologyPrefab"] = { Prefabs = { TryGet = function() return false, nil end, }, }
@@ -280,6 +300,29 @@ return function(h)
                 },
             },
         }
+        if opts.manager_commands then
+            local opts_list = trade_ev.Actions[1].Options
+            opts_list[#opts_list + 1] = {
+                _clr_type = "Barotrauma.ConversationAction+OptionActionGroup",
+                Text = "outpostmanagermenu.collectmoney",
+                Actions = {
+                    {
+                        _clr_type = "HomeAndHarbor.CollectOutpostMoneyAction",
+                        BuildMessageAndApply = function()
+                            local moved = W.balance
+                            W.balance = 0
+                            W.wallet = W.wallet + moved
+                            return RawLString("collected")
+                        end,
+                    },
+                },
+            }
+            opts_list[#opts_list + 1] = {
+                _clr_type = "Barotrauma.ConversationAction+OptionActionGroup",
+                Text = "outpostmanagermenu.outpostmanagementinterface",
+                Actions = { { _clr_type = "HomeAndHarbor.OpenOutpostManagementUIAction", }, },
+            }
+        end
         env.statics["Barotrauma.EventSet"] = {
             GetEventPrefab = function()
                 return { _clr_type = "Barotrauma.EventPrefab", CreateInstance = function() return trade_ev end, }
@@ -290,12 +333,14 @@ return function(h)
         local chunk = assert(loadfile(h.addon_dir .. "/Lua/Autorun/init.lua"))
         chunk(h.addon_dir, { Package = W.addon_pkg, Name = W.addon_pkg.Name, Path = h.addon_dir, })
         W.mm = h.qm_finder_tablet(env, W, W.tablet)
-        qm_think(env)
-        for _ = 1, 6 do
-            env.advance(env.now + 0.5)
-            qm_frame(env)
+        if not opts.no_settle then
+            qm_think(env)
+            for _ = 1, 6 do
+                env.advance(env.now + 0.5)
+                qm_frame(env)
+            end
+            W.view = h.sl_view(W)
         end
-        W.view = h.sl_view(W)
         return W, env
     end
 
@@ -1313,15 +1358,24 @@ return function(h)
         .. "still green; the fonts resized: the open window, the hotkey's and one put away are built again", function()
         for _, case in ipairs({ "missing", "raises", "zero", }) do
             local env = h.new_env({ multiplayer = false, })
+            local measures = 0
             if case == "missing" then
                 GUI.Style.MonospacedFont = nil
             elseif case == "raises" then
-                GUI.Style.MonospacedFont = { MeasureString = function() error("simulated font failure", 0) end, }
+                GUI.Style.MonospacedFont = { MeasureString = function()
+                    measures = measures + 1
+                    error("simulated font failure", 0)
+                end, }
             else
-                GUI.Style.MonospacedFont = { MeasureString = function() return { X = 0, Y = 0, } end, }
+                GUI.Style.MonospacedFont = { MeasureString = function()
+                    measures = measures + 1
+                    return { X = 0, Y = 0, }
+                end, }
             end
             env.load_mod()
             local W = h.sl_world(env)
+            add_clinic(env, W)
+            W.hurt(W.captain, { { 100, }, })
             W.sellable(W.P.knife, 0)
             qm_think(env)
             local view = h.sl_view(W)
@@ -1331,10 +1385,27 @@ return function(h)
             eq("TN16 " .. case .. ": the names' font", name.Font, GUI.Style.Font)
             eq("TN16 " .. case .. ": the cells' font", split.Font, GUI.Style.SmallFont)
             eq("TN16 " .. case .. ": the colour", rgb(name.TextColor), rgb_of("GREEN"))
+            -- Menu, Heal question and strip fall back to the normal font too, and mono_font() stays cached.
+            settle_view(env, view, "outpost")
+            local sv = view.outpost
+            eq("TN16 " .. case .. ": menu title font", sv.title.block.Font, GUI.Style.Font)
+            eq("TN16 " .. case .. ": menu Heal line font", sv.cmd.heal.left.block.Font, GUI.Style.Font)
+            sv.cmd.heal.button.OnClicked()
+            qm_frame(env)
+            eq("TN16 " .. case .. ": Heal prompt font", sv.prompt.block.Font, GUI.Style.Font)
+            eq("TN16 " .. case .. ": Heal yes font", sv.yes.block.Font, GUI.Style.Font)
+            eq("TN16 " .. case .. ": Heal no font", sv.no.block.Font, GUI.Style.Font)
+            sv.no.button.OnClicked()
+            qm_frame(env)
             settle_view(env, view, "sell")
+            eq("TN16 " .. case .. ": strip back font", view.strip_back.TextBlock.Font, GUI.Style.Font)
+            eq("TN16 " .. case .. ": strip sibling font", qm_find(view.root, "qm_strip:sell").TextBlock.Font, GUI.Style.Font)
             local less = qm_find(view.sell.list.Content, "qm_sell_less")
             eq("TN16 " .. case .. ": a label's font left, its colour green", tostring(less.TextBlock.Font) .. "/"
                 .. rgb(less.TextBlock.TextColor), "nil/" .. rgb_of("GREEN"))
+            local before_m = measures
+            for _ = 1, 5 do Quartermaster.terminal.mono_font() end
+            eq("TN16 " .. case .. ": mono_font cached (no re-measure)", measures, before_m)
         end
 
         local env = h.new_env({ multiplayer = false, })
@@ -1641,5 +1712,890 @@ return function(h)
         local order3 = Quartermaster.tablet.menu_tabs()
         check("TN11 add_tab invalidates cached menu_tabs", order3 ~= order1 and #order3 == #order1 + 1,
             tostring(#order1) .. " -> " .. tostring(#order3))
+    end)
+
+    run_test("TN20 (G2, G7) Trade Wealth note never shows stale stock: cleared on leave/open/shipment end with Manager "
+        .. "off; after Manager read or sync failure, menu WEALTH shows ? and Trade shows no Wealth", function()
+        -- With OutpostManager off: visit Trades (reads Wealth 38), go back to menu -> Trade note is blank (no old stock).
+        local W, env = full_addon_world()
+        local view = W.view
+        W.addon_settings.OutpostManager.Value = false
+        settle_view(env, view, "trade")
+        eq("TN20 Manager off, on Trades: live stock note", select(3, QuartermasterOutpost.trade_tab.state(env.now)),
+            "Wealth 38")
+        -- Leaving Trades to the Outpost menu clears stock for the note's purpose.
+        W.amounts.wealth = 99
+        settle_view(env, view, "outpost")
+        eq("TN20 Manager off, back on menu: no stale Wealth", view.outpost.cmd.trade.right.text, "")
+        -- Opening Trades again reads fresh 99; a window on_open clears it too until the next read.
+        settle_view(env, view, "trade")
+        eq("TN20 on Trades again: fresh Wealth 99", select(3, QuartermasterOutpost.trade_tab.state(env.now)),
+            "Wealth 99")
+        QuartermasterOutpost.trade_tab.on_open()
+        eq("TN20 after on_open: no stale Wealth", select(3, QuartermasterOutpost.trade_tab.state(env.now)), "")
+        -- A shipment ending clears stock for the note's purpose before the next read.
+        settle_view(env, view, "trade")
+        eq("TN20 before shipment: fresh Wealth 99", select(3, QuartermasterOutpost.trade_tab.state(env.now)),
+            "Wealth 99")
+        view.trade.entries[1].picker.more.OnClicked()
+        qm_frame(env)
+        view.trade.arrange.OnClicked()
+        env.message_boxes[#env.message_boxes].Buttons[1].OnClicked()
+        QuartermasterOutpost.trade_tab.tick(true)
+        eq("TN20 shipment ended: no stale Wealth before next read",
+            select(3, QuartermasterOutpost.trade_tab.state(env.now)), "")
+
+        -- With OutpostManager on: Manager read failing clears menu WEALTH to ? and Trade note to blank (even after Trades).
+        W, env = full_addon_world()
+        view = W.view
+        settle_view(env, view, "trade")
+        settle_view(env, view, "outpost")
+        eq("TN20 Manager on: Trade shows Wealth 38", view.outpost.cmd.trade.right.text, "Wealth 38")
+        W.data_raise = true
+        env.advance(env.now + 3)
+        for _ = 1, 5 do
+            env.advance(env.now + 0.5)
+            qm_frame(env)
+        end
+        eq("TN20 Manager read failed: Trade note blank", view.outpost.cmd.trade.right.text, "")
+        local stat_fail = drawn(view.outpost)
+        check("TN20 Manager read failed: WEALTH shows ?", stat_fail:find("WEALTH", 1, true) ~= nil
+            and stat_fail:find("38", 1, true) == nil, stat_fail)
+
+        -- The Manager tab breaking: nothing reads its status any more, so its last Wealth is not shown on.
+        W, env = full_addon_world()
+        view = W.view
+        settle_view(env, view, "outpost")
+        eq("TN20 before the break: Trade shows Wealth 38", view.outpost.cmd.trade.right.text, "Wealth 38")
+        QuartermasterOutpost.manager_tab.menu_read = function() error("simulated manager crash", 0) end
+        W.amounts.wealth = 5
+        settle_view(env, view)
+        eq("TN20 Manager broken: Trade note blank", view.outpost.cmd.trade.right.text, "")
+        settle_view(env, view, "trade")
+        eq("TN20 Manager broken, on Trades: its own fresh stock", select(3, QuartermasterOutpost.trade_tab.state(env.now)),
+            "Wealth 5")
+
+        -- G7: Manager resource sync failing (status.unread.synced) -> menu WEALTH shows ? and Trade shows no Wealth.
+        W, env = full_addon_world()
+        view = W.view
+        W.sync_raise = true
+        settle_view(env, view, "outpost")
+        local stat_sync = drawn(view.outpost)
+        check("TN20 sync failed: menu WEALTH shows ? (not 38)", stat_sync:find("WEALTH", 1, true) ~= nil
+            and stat_sync:find("?", 1, true) ~= nil and stat_sync:find("38", 1, true) == nil, stat_sync)
+        eq("TN20 sync failed: Trade note blank", view.outpost.cmd.trade.right.text, "")
+        W.sync_raise = false
+        env.advance(env.now + 3)
+        settle_view(env, view)
+        eq("TN20 sync recovered: Trade shows Wealth 38", view.outpost.cmd.trade.right.text, "Wealth 38")
+        check("TN20 sync recovered: menu WEALTH shows 38", drawn(view.outpost):find("38", 1, true) ~= nil)
+    end)
+
+    run_test("TN21 (G4, G5, G16) read_header guards docking and balance separately (DOCKED ?, logged once; balance kept; "
+        .. "same for failed Outpost.setup); Sell/Buy docking check failure gives 'not available' logged once", function()
+        local W, env = full_addon_world()
+        local view = W.view
+        settle_view(env, view, "outpost")
+        local real_conn = Submarine.MainSub.GetConnectedSubs
+        Submarine.MainSub.GetConnectedSubs = function() error("simulated docking failure", 0) end
+        for _ = 1, 4 do
+            env.advance(env.now + 0.6)
+            qm_frame(env)
+        end
+        local s1 = drawn(view.outpost)
+        check("TN21 G4 docking failed: shows DOCKED ?", s1:find("DOCKED ?", 1, true) ~= nil
+            and s1:find("NOT DOCKED", 1, true) == nil, s1)
+        check("TN21 G4 docking failed: balance still shown", s1:find("44019 mk", 1, true) ~= nil, s1)
+        eq("TN21 G4 docking error logged once", count_logs(env, "Outpost.docking", "simulated docking failure"), 1)
+        -- Balance fails while docking works: DOCKED AT still shown, BALANCE ?, logged once.
+        Submarine.MainSub.GetConnectedSubs = real_conn
+        local real_bal = W.w.campaign.GetBalance
+        W.w.campaign.GetBalance = function() error("simulated balance failure", 0) end
+        for _ = 1, 4 do
+            env.advance(env.now + 0.6)
+            qm_frame(env)
+        end
+        local s2 = drawn(view.outpost)
+        check("TN21 G4 balance failed: DOCKED AT still shown", s2:find("DOCKED AT", 1, true) ~= nil, s2)
+        check("TN21 G4 balance failed: BALANCE shows ?", s2:find("BALANCE", 1, true) ~= nil
+            and s2:find("44019", 1, true) == nil, s2)
+        eq("TN21 G4 balance error logged once", count_logs(env, "Outpost.balance", "simulated balance failure"), 1)
+        W.w.campaign.GetBalance = real_bal
+
+        -- G5: Sell and Buy docking check raising gives 'not available' (not 'not docked'), logged once.
+        local Wg5, envg5 = full_addon_world()
+        settle_view(envg5, Wg5.view, "outpost")
+        envg5.level.IsLoadedFriendlyOutpost = false
+        local real_conn_g5 = Submarine.MainSub.GetConnectedSubs
+        Submarine.MainSub.GetConnectedSubs = function() error("simulated sell/buy dock failure", 0) end
+        for _ = 1, 4 do
+            envg5.advance(envg5.now + 0.6)
+            qm_frame(envg5)
+        end
+        eq("TN21 G5 Sell note unavailable", Wg5.view.outpost.cmd.sell.right.text, "not available")
+        eq("TN21 G5 Buy note unavailable", Wg5.view.outpost.cmd.buy.right.text, "not available")
+        eq("TN21 G5 Sell.docked logged once", count_logs(envg5, "Sell.docked", "simulated sell/buy dock failure"), 1)
+        eq("TN21 G5 Buy.docked logged once", count_logs(envg5, "Buy.docked", "simulated sell/buy dock failure"), 1)
+        Submarine.MainSub.GetConnectedSubs = real_conn_g5
+
+        -- G4 + G16: Outpost.setup failing logs once, shows DOCKED ?, still shows balance.
+        local env2 = h.new_env({ multiplayer = false, })
+        env2.settings.BuyingEnabled.Value = true
+        local real_static = LuaUserData.CreateStatic
+        local fail_level = true
+        LuaUserData.CreateStatic = function(name)
+            if fail_level and name == "Barotrauma.Level" then error("simulated level static failure", 0) end
+            return real_static(name)
+        end
+        env2.load_mod()
+        fail_level = false
+        LuaUserData.CreateStatic = real_static
+        local W2 = h.sl_world(env2)
+        add_clinic(env2, W2, { money = 12345, })
+        qm_think(env2)
+        local view2 = h.sl_view(W2)
+        settle_view(env2, view2, "outpost")
+        local s3 = drawn(view2.outpost)
+        check("TN21 G4 setup failed: DOCKED ?", s3:find("DOCKED ?", 1, true) ~= nil
+            and s3:find("NOT DOCKED", 1, true) == nil, s3)
+        check("TN21 G4 setup failed: balance still shown", s3:find("12345 mk", 1, true) ~= nil, s3)
+        eq("TN21 G16 Outpost.setup logged once",
+            count_logs(env2, "Outpost.setup", "simulated level static failure"), 1)
+        eq("TN21 G5 Sell.outpost logged once",
+            count_logs(env2, "Sell.outpost", "simulated level static failure"), 1)
+        eq("TN21 G5 Buy.outpost logged once",
+            count_logs(env2, "Buy.outpost", "simulated level static failure"), 1)
+    end)
+
+    run_test("TN22 (G6) broken tab keeps its last good label on the menu, strip and bar, also in a window built after "
+        .. "the break", function()
+        local W, env = full_addon_world()
+        local view = W.view
+        settle_view(env, view, "outpost")
+        eq("TN22 before break: menu label", view.outpost.cmd.outpost_transfer.left.text, "[4] TRANSFER ITEMS")
+        -- Break outpost_transfer.
+        local real_state = QuartermasterOutpost.transfer_tab.state
+        QuartermasterOutpost.transfer_tab.state = function() error("simulated transfer crash", 0) end
+        qm_frame(env)
+        qm_frame(env)
+        QuartermasterOutpost.transfer_tab.state = real_state
+        eq("TN22 after break: menu keeps TRANSFER ITEMS", view.outpost.cmd.outpost_transfer.left.text,
+            "[4] TRANSFER ITEMS")
+        eq("TN22 after break: strip keeps TRANSFER", qm_find(view.root, "qm_strip:outpost_transfer").Text.Value,
+            "TRANSFER")
+        eq("TN22 after break: bar keeps Transfer", view.tab_buttons.outpost_transfer.Text.Value, "Transfer")
+        -- Build a brand new window (the hotkey window) AFTER the break: all three still keep the last good label!
+        W.captain._held = {}
+        qm_frame(env)
+        h.qm_press(env)
+        for _ = 1, 3 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        local hot = Quartermaster.tablet.get_hotkey_view()
+        check("TN22 hotkey window built after break", hot ~= nil)
+        settle_view(env, hot, "outpost")
+        eq("TN22 new window menu keeps TRANSFER ITEMS", hot.outpost.cmd.outpost_transfer.left.text,
+            "[4] TRANSFER ITEMS")
+        eq("TN22 new window strip keeps TRANSFER", qm_find(hot.root, "qm_strip:outpost_transfer").Text.Value,
+            "TRANSFER")
+        eq("TN22 new window bar keeps Transfer", hot.tab_buttons.outpost_transfer.Text.Value, "Transfer")
+    end)
+
+    run_test("TN28 a broken tab whose switch is off has no menu line and no strip button; on again: back, greyed", function()
+        for _, id in ipairs({ "sell", "buy", "heal", "outpost_transfer", "trade", "manager", }) do
+            local W, env = full_addon_world()
+            local T, view = Quartermaster.tablet, W.view
+            local mods = { sell = Quartermaster.sell_tab, buy = Quartermaster.buy_tab, heal = Quartermaster.heal_tab,
+                outpost_transfer = QuartermasterOutpost.transfer_tab, trade = QuartermasterOutpost.trade_tab,
+                manager = QuartermasterOutpost.manager_tab, }
+            local settings = { sell = env.settings.SellFromWindow, buy = env.settings.BuyingEnabled,
+                heal = env.settings.HealTab, outpost_transfer = W.addon_settings.OutpostTransfer,
+                trade = W.addon_settings.OutpostTrade, manager = W.addon_settings.OutpostManager, }
+            local setting, mod = settings[id], mods[id]
+            settle_view(env, view, "outpost")
+            mod.state = function() error("simulated crash", 0) end
+            qm_frame(env)
+            qm_frame(env)
+            -- The menu line, the state, and the strip's button as a sibling screen shows it, still open while it changes.
+            local sibling = id == "sell" and "buy" or "sell"
+            local function shown()
+                qm_frame(env)
+                qm_frame(env)
+                local button = qm_find(view.root, "qm_strip:" .. id)
+                local strip_now = button == nil and "none" or tostring(button.Visible ~= false)
+                T.show_tab(view, "outpost")
+                qm_frame(env)
+                local line = view.outpost.cmd[id]
+                local line_now = tostring(line ~= nil and line.button.Visible ~= false)
+                T.show_tab(view, sibling)
+                for _ = 1, 4 do qm_frame(env) end -- the menu left: Heal's line settles, which refreshes the buttons too
+                return line_now .. "/" .. (T.tab_status(id)) .. "/" .. strip_now
+            end
+            T.show_tab(view, sibling)
+            eq("TN28 the sibling shown", view.tab, sibling)
+            local strip_on, strip_off = "true", "false"
+            if id == "heal" then strip_on, strip_off = "none", "none" end
+            eq("TN28 " .. id .. " broken: its line", shown(), "true/greyed/" .. strip_on)
+            setting.Value = false
+            eq("TN28 " .. id .. " broken, then off: no line", shown(), "false/hidden/" .. strip_off)
+            setting.Value = true
+            eq("TN28 " .. id .. " on again: its line", shown(), "true/greyed/" .. strip_on)
+        end
+    end)
+
+    run_test("TN29 items moved by a transfer: the next showing of the menu syncs, though the last sync is recent", function()
+        local W, env = full_addon_world({ manager_commands = true, })
+        local view = W.view
+        settle_view(env, view, "outpost")
+        env.advance(env.now + 0.1)
+        qm_frame(env)
+        local before = W.syncs
+        check("TN29 synced once", before == 1, tostring(before))
+        Quartermaster.tablet.show_tab(view, "sell")
+        qm_frame(env)
+        QuartermasterOutpost.manager_tab.items_moved()
+        Quartermaster.tablet.show_tab(view, "outpost")
+        for _ = 1, 4 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("TN29 synced again", W.syncs, before + 1)
+    end)
+
+    -- The menu shown with its status read spread over frames (a clock that passes any budget at once), one step done.
+    local function menu_mid_read()
+        local W, env = full_addon_world({ manager_commands = true, })
+        local t = 0
+        Quartermaster.tablet.clock = function()
+            t = t + 1
+            return t
+        end
+        Quartermaster.tablet.show_tab(W.view, "outpost")
+        local tab = QuartermasterOutpost.manager_tab
+        for _ = 1, 20 do
+            if tab.get_state().reading and W.syncs == 1 then break end
+            env.advance(env.now + 0.02)
+            qm_frame(env)
+        end
+        eq("the read synced and still in progress", tostring(tab.get_state().reading) .. "/" .. W.syncs, "true/1")
+        return W, env, tab
+    end
+    local function short_frames(env, n)
+        for _ = 1, n do
+            env.advance(env.now + 0.02)
+            qm_frame(env)
+        end
+    end
+    run_test("TN31 items moved by a transfer while a synced read is in progress: that read is dropped and synced again",
+        function()
+            local W, env, tab = menu_mid_read()
+            tab.items_moved()
+            short_frames(env, 60)
+            eq("TN31 synced again", W.syncs, 2)
+        end)
+    run_test("TN32 the hotkey window's first build failing: logged once, the hotkey still on, the next press opens it", function()
+        local W, env = full_addon_world()
+        W.captain._held = {}
+        qm_frame(env)
+        local real_box, real_filter = GUI.TextBox, GUI.CreateFilterBox
+        local function fail() error("simulated first build failure", 0) end
+        GUI.TextBox, GUI.CreateFilterBox = fail, fail
+        h.qm_press(env)
+        short_frames(env, 3)
+        GUI.TextBox, GUI.CreateFilterBox = real_box, real_filter
+        eq("TN32 no window", tostring((Quartermaster.tablet.get_hotkey_view())), "nil")
+        eq("TN32 logged once", count_logs(env, "hotkey.build", "simulated first build failure"), 1)
+        h.qm_press(env)
+        short_frames(env, 3)
+        local view, is_open = Quartermaster.tablet.get_hotkey_view()
+        eq("TN32 the next press opens it", tostring(view ~= nil) .. "/" .. tostring(is_open), "true/true")
+    end)
+    run_test("TN23 (G8) Heal question refreshes on price rise/fall and hurt-count change: Y ignored until redrawn, pays "
+        .. "new price after redraw; mouse down on old price then rise then release pays nothing; unready cancels No; "
+        .. "zero per-frame garbage while unchanged", function()
+        local function open_heal_q(price)
+            local W, env = full_addon_world()
+            W.hurt(W.captain, { { price or 100, }, })
+            settle_view(env, W.view, "outpost")
+            W.view.outpost.cmd.heal.button.OnClicked()
+            qm_frame(env)
+            return W, env, W.view, W.view.outpost
+        end
+
+        -- 1. Price rises, not redrawn -> Y pays nothing; redrawn -> Y pays new price.
+        local W, env, _, sv = open_heal_q(100)
+        eq("TN23 initial prompt", sv.prompt.text, "HEAL 1 CREW FOR 100 mk?")
+        W.hurt(W.captain, { { 150, }, })
+        local real_render = Quartermaster.outpost_menu.render
+        Quartermaster.outpost_menu.render = function() return false end
+        env.advance(env.now + 0.3)
+        qm_frame(env)
+        -- Now heal_tab.menu_read updated quote to 150, but outpost_menu.render did NOT draw it yet.
+        press_key(env, W, "Y")
+        eq("TN23 rise, not redrawn: Y pays nothing", #W.paid, 0)
+        local q = Quartermaster.outpost_menu.get_state().question
+        check("TN23 rise, not redrawn: question updated and shown=false",
+            q ~= nil and q.text == "HEAL 1 CREW FOR 150 mk?" and q.shown == false,
+            q and (q.text .. "/" .. tostring(q.shown)) or "nil")
+        -- Now redraw: prompt shows 150 and Y pays 150!
+        Quartermaster.outpost_menu.render = real_render
+        qm_frame(env)
+        eq("TN23 redrawn prompt", sv.prompt.text, "HEAL 1 CREW FOR 150 mk?")
+        press_key(env, W, "Y")
+        eq("TN23 after redraw: Y pays new price 150", table.concat(W.paid, ",") .. "/" .. outpost_log(),
+            "150/Healed 1 crew for 150 mk.")
+
+        -- 2. Price falls -> prompt updates and Y pays lower price.
+        W, env, _, sv = open_heal_q(150)
+        W.hurt(W.captain, { { 80, }, })
+        env.advance(env.now + 0.3)
+        qm_frame(env)
+        eq("TN23 price fell: prompt updated", sv.prompt.text, "HEAL 1 CREW FOR 80 mk?")
+        press_key(env, W, "Y")
+        eq("TN23 price fell: Y pays 80", table.concat(W.paid, ",") .. "/" .. outpost_log(),
+            "80/Healed 1 crew for 80 mk.")
+
+        -- 3. Hurt count changes at the same price -> prompt updates and Y waits for redraw.
+        W, env, _, sv = open_heal_q(100)
+        W.hurt(W.captain, { { 60, }, })
+        W.hurt(W.security, { { 40, }, })
+        real_render = Quartermaster.outpost_menu.render
+        Quartermaster.outpost_menu.render = function() return false end
+        env.advance(env.now + 0.3)
+        qm_frame(env)
+        press_key(env, W, "Y")
+        eq("TN23 count change, not redrawn: Y pays nothing", #W.paid, 0)
+        Quartermaster.outpost_menu.render = real_render
+        qm_frame(env)
+        eq("TN23 count change redrawn", sv.prompt.text, "HEAL 2 CREW FOR 100 mk?")
+        press_key(env, W, "Y")
+        eq("TN23 count change: Y pays 100", table.concat(W.paid, ","), "100")
+
+        -- 4. Mouse down on old price (100), then price rises (150) and redraws, then mouse released -> nothing paid!
+        W, env, _, sv = open_heal_q(100)
+        sv.yes.button.OnButtonDown()
+        W.hurt(W.captain, { { 150, }, })
+        env.advance(env.now + 0.3)
+        qm_frame(env)
+        eq("TN23 rose and redrawn while mouse held", sv.prompt.text, "HEAL 1 CREW FOR 150 mk?")
+        sv.yes.button.OnClicked()
+        eq("TN23 release after rise: nothing above old price paid", #W.paid .. "/" .. outpost_log(),
+            "0/The price went up, so nobody was healed.")
+
+        -- 4b. The price falls while the button is held: the click pays at most the price drawn, never the one pressed on.
+        -- actual: the price at the click, not drawn yet.
+        for _, case in ipairs({ { pressed = 100, drawn = 80, actual = 80, paid = "80", },
+            { pressed = 100, drawn = 80, actual = 95, paid = "", }, { pressed = 200, drawn = 80, actual = 150, paid = "", }, }) do
+            W, env, _, sv = open_heal_q(case.pressed)
+            sv.yes.button.OnButtonDown()
+            W.hurt(W.captain, { { case.drawn, }, })
+            env.advance(env.now + 0.3)
+            qm_frame(env)
+            local label = "TN23 pressed at " .. case.pressed .. ", drawn " .. case.drawn .. ", now " .. case.actual
+            eq(label .. ": the question", sv.prompt.text, "HEAL 1 CREW FOR " .. case.drawn .. " mk?")
+            W.hurt(W.captain, { { case.actual, }, })
+            sv.yes.button.OnClicked()
+            eq(label .. ": paid", table.concat(W.paid, ","), case.paid)
+        end
+        -- The same with the new price read but not drawn: still at most the price on screen.
+        W, env, _, sv = open_heal_q(200)
+        sv.yes.button.OnButtonDown()
+        W.hurt(W.captain, { { 80, }, })
+        env.advance(env.now + 0.3)
+        qm_frame(env)
+        real_render = Quartermaster.outpost_menu.render
+        Quartermaster.outpost_menu.render = function() return false end
+        W.hurt(W.captain, { { 150, }, })
+        for _ = 1, 3 do
+            env.advance(env.now + 0.3)
+            qm_frame(env)
+        end
+        Quartermaster.outpost_menu.render = real_render
+        eq("TN23 pressed at 200, drawn 80, 150 read: the question", sv.prompt.text .. "/"
+            .. Quartermaster.outpost_menu.get_state().question.text, "HEAL 1 CREW FOR 80 mk?/HEAL 1 CREW FOR 150 mk?")
+        sv.yes.button.OnClicked()
+        eq("TN23 pressed at 200, drawn 80, 150 read: paid", #W.paid, 0)
+
+        -- 5. Heal stops being ready (wallet drops below price) -> question answered No.
+        W, env = open_heal_q(100)
+        W.wallet = 50
+        env.advance(env.now + 0.3)
+        qm_frame(env)
+        eq("TN23 unready: answered No", tostring(Quartermaster.outpost_menu.get_state().question) .. "/"
+            .. outpost_log(), "nil/Nobody was healed.")
+
+        -- 6. Zero per-frame table/string allocations while quote is unchanged with Heal question open.
+        W, _, _, sv = open_heal_q(100)
+        local view = W.view
+        local q_idle = Quartermaster.outpost_menu.get_state().question
+        local has_count = type(collectgarbage("count")) == "number"
+        if has_count then
+            local function kb_of(fn)
+                for _ = 1, 5 do fn() end
+                collectgarbage("collect")
+                collectgarbage("collect")
+                collectgarbage("stop")
+                local before = collectgarbage("count")
+                for _ = 1, 500 do fn() end
+                local after = collectgarbage("count")
+                collectgarbage("restart")
+                return (after - before) / 500
+            end
+            local refresh_kb = kb_of(function() Quartermaster.heal_tab.refresh_ask(q_idle.offer) end)
+            check("TN23 unchanged refresh_ask: 0 KB/frame", refresh_kb == 0, string.format("%.4f KB/frame", refresh_kb))
+            local with_q_kb = kb_of(function()
+                Quartermaster.outpost_menu.tick(true)
+                Quartermaster.outpost_menu.render(view, sv)
+            end)
+            sv.no.button.OnClicked()
+            local without_q_kb = kb_of(function()
+                Quartermaster.outpost_menu.tick(true)
+                Quartermaster.outpost_menu.render(view, sv)
+            end)
+            check("TN23 unchanged question adds 0 KB/frame to menu tick+render",
+                (with_q_kb - without_q_kb) < 0.01,
+                string.format("with=%.4f without=%.4f", with_q_kb, without_q_kb))
+        end
+    end)
+
+    run_test("TN24 (G9) returning to menu within 10 s does not re-sync (command that changed something forces one); "
+        .. "menu -> Manage does not sync twice; two windows (menu + Manage) reads with_commands at once", function()
+        local W, env = full_addon_world({ manager_commands = true, })
+        local view = W.view
+        view.tab_buttons.outpost.OnClicked()
+        for _ = 1, 5 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("TN24 initial menu sync", W.syncs, 1)
+
+        -- Menu -> Sell -> Menu within 10 s: still 1 sync.
+        Quartermaster.tablet.show_tab(view, "sell")
+        env.advance(env.now + 0.5)
+        qm_frame(env)
+        Quartermaster.tablet.show_tab(view, "outpost")
+        for _ = 1, 4 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("TN24 return to menu within 10 s: no re-sync", W.syncs, 1)
+
+        -- Menu -> Manage: does not sync twice.
+        Quartermaster.tablet.show_tab(view, "manager")
+        for _ = 1, 4 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("TN24 menu -> Manage: still 1 sync", W.syncs, 1)
+
+        -- Return to menu without running a command (still within 10 s): still 1 sync.
+        Quartermaster.tablet.show_tab(view, "outpost")
+        for _ = 1, 4 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("TN24 Manage -> menu without command (<10 s): still 1 sync", W.syncs, 1)
+
+        -- Run a command that changed something (collect taxes) -> forces a sync!
+        Quartermaster.tablet.show_tab(view, "manager")
+        qm_frame(env)
+        qm_frame(env)
+        view.manager.cmd.collect.button.OnClicked()
+        for _ = 1, 4 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("TN24 command that changed something forced sync", W.syncs, 2)
+
+        -- Wait >= 10 s after that good sync, leave menu and return -> syncs again.
+        Quartermaster.tablet.show_tab(view, "outpost")
+        qm_frame(env)
+        Quartermaster.tablet.show_tab(view, "sell")
+        env.advance(env.now + 10.5)
+        qm_frame(env)
+        Quartermaster.tablet.show_tab(view, "outpost")
+        for _ = 1, 4 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("TN24 return to menu after 10 s: synced again", W.syncs, 3)
+
+        -- Two windows: Window 1 on menu (status read without commands), Window 2 opens Manage < 2 s later while
+        -- Window 1 stays on menu -> lines 764-766 clear status_at so Manage reads with_commands immediately.
+        W, env = full_addon_world({ manager_commands = true, })
+        local frame2 = env.new_frame()
+        local tab2 = W.item(W.P.tablet, {
+            { _clr_type = "Barotrauma.Items.Components.Holdable", },
+            { _clr_type = "Barotrauma.Items.Components.ItemComponent", DrawHudWhenEquipped = true, GuiFrame = frame2, },
+        })
+        W.captain._held = { W.tablet, tab2, }
+        qm_frame(env)
+        local view1 = W.view
+        local view2 = Quartermaster.tablet.get_views()[tab2.ID]
+        check("TN24 two windows open", view1 ~= nil and view2 ~= nil and view1 ~= view2)
+        view1.tab_buttons.outpost.OnClicked()
+        for _ = 1, 5 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        local st_before = QuartermasterOutpost.manager_tab.get_state().status
+        check("TN24 menu read status without commands", st_before ~= nil and st_before.with_commands == false)
+        -- Only 0.2 s later (< STATUS_INTERVAL = 2 s): Window 2 opens Manage while Window 1 stays on Outpost menu.
+        env.advance(env.now + 0.2)
+        Quartermaster.tablet.show_tab(view2, "manager")
+        for _ = 1, 4 do
+            env.advance(env.now + 0.05)
+            qm_frame(env)
+        end
+        eq("TN24 Window 1 still on Outpost", view1.tab, "outpost")
+        eq("TN24 Window 2 on Manage", view2.tab, "manager")
+        eq("TN24 Manage read with_commands immediately (not waiting 2 s)",
+            QuartermasterOutpost.manager_tab.get_state().status.with_commands, true)
+        eq("TN24 Manage layout command ready (not 'cannot be read')",
+            view2.manager.cmd.manage.right.text, "opens the game's own screen")
+    end)
+
+    run_test("TN25 (G10) RESERVED_IDS rejects look/place_modes; opening Outpost mid-count finishes count when Buy+desired "
+        .. "are on while refreshing header (no recount after); failed window rebuild cleans up, closes, logs once and "
+        .. "does not retry every frame", function()
+        -- G10(a): RESERVED_IDS rejects "look" and "place_modes".
+        full_addon_world()
+        for _, bad_id in ipairs({ "look", "place_modes", }) do
+            local ok = pcall(Quartermaster.tablet.add_tab, {
+                id = bad_id, name = "Bad",
+                label = function() return "Bad" end,
+                state = function() return "hidden", "" end,
+                unavailable = function() return "Off." end,
+                build = function() return {} end,
+                render = function() return false end,
+            })
+            eq("TN25 G10a rejects reserved id " .. bad_id, ok, false)
+        end
+
+        -- G10(b): opening Outpost before the first Manifest count finishes lets it finish when BUY + desired are on,
+        -- refreshes header meanwhile, and never starts a recount once a complete count exists.
+        local W, env = full_addon_world({ no_settle = true, })
+        for _ = 1, 120 do W.sellable(W.P.knife, 0) end
+        Quartermaster.tablet.item_prefs.set_amount("revolver", 99)
+        qm_frame(env) -- frame 1: starts Manifest pass (only 40 items read so far; rows still nil)
+        local view = h.sl_view(W)
+        eq("TN25 G10b scanning after frame 1", Quartermaster.tablet.is_scanning(), true)
+        eq("TN25 G10b not yet counted", (Quartermaster.tablet.counted()), nil)
+        view.tab_buttons.outpost.OnClicked()
+        env.advance(env.now + 0.1)
+        qm_frame(env)
+        eq("TN25 G10b still scanning on Outpost", Quartermaster.tablet.is_scanning(), true)
+        check("TN25 G10b header refreshed while counting",
+            drawn(view.outpost):find("DOCKED AT", 1, true) ~= nil
+            and drawn(view.outpost):find("44019 mk", 1, true) ~= nil, drawn(view.outpost))
+        for _ = 1, 20 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        check("TN25 G10b count finished on Outpost", (Quartermaster.tablet.counted()) ~= nil)
+        eq("TN25 G10b Buy note shows shortage", view.outpost.cmd.buy.right.text, "1 below desired")
+        local seq_done = select(3, Quartermaster.tablet.counted())
+        env.advance(env.now + Quartermaster.tablet.REFRESH_INTERVAL + 1)
+        for _ = 1, 5 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        eq("TN25 G10b no recount while complete one exists",
+            tostring(Quartermaster.tablet.is_scanning()) .. "/" .. select(3, Quartermaster.tablet.counted()),
+            "false/" .. seq_done)
+        -- With BuyingEnabled off, opening Outpost mid-count drops the pass.
+        W, env = full_addon_world({ no_settle = true, buy = false, })
+        for _ = 1, 120 do W.sellable(W.P.knife, 0) end
+        qm_frame(env)
+        view = h.sl_view(W)
+        eq("TN25 G10b buy off: scanning at frame 1", Quartermaster.tablet.is_scanning(), true)
+        view.tab_buttons.outpost.OnClicked()
+        qm_frame(env)
+        eq("TN25 G10b buy off: pass dropped on Outpost", Quartermaster.tablet.is_scanning(), false)
+
+        -- With the desired amounts off (Buy on) nothing on the menu waits for the count: dropped too.
+        W, env = full_addon_world({ no_settle = true, })
+        env.settings.DesiredAmountsEnabled.Value = false
+        for _ = 1, 120 do W.sellable(W.P.knife, 0) end
+        qm_frame(env)
+        view = h.sl_view(W)
+        eq("TN25 G10b amounts off: scanning at frame 1", Quartermaster.tablet.is_scanning(), true)
+        view.tab_buttons.outpost.OnClicked()
+        qm_frame(env)
+        eq("TN25 G10b amounts off: pass dropped on Outpost", Quartermaster.tablet.is_scanning(), false)
+
+        -- G10(c): hotkey window rebuild failure removes half-built frame from canvas, closes window, logs once, no retry.
+        W, env = full_addon_world()
+        local tablet = Quartermaster.tablet
+        W.captain._held = {}
+        qm_frame(env)
+        h.qm_press(env)
+        for _ = 1, 3 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        local hot, hot_open = tablet.get_hotkey_view()
+        check("TN25 G10c hotkey open", hot ~= nil and hot_open)
+        local real_frame = GUI.Frame
+        local half_frame = nil
+        GUI.Frame = function(rt, style)
+            local f = real_frame(rt, style)
+            if rt.Parent == GUI.Canvas.Instance then half_frame = f end
+            return f
+        end
+        local real_box = GUI.TextBox
+        local real_filter = GUI.CreateFilterBox
+        local attempts = 0
+        GUI.CreateFilterBox = function() error("simulated rebuild failure", 0) end
+        GUI.TextBox = function()
+            attempts = attempts + 1
+            error("simulated rebuild failure", 0)
+        end
+        GUI.xScale = 0.7
+        for _ = 1, tablet.ui.LOOK_FRAMES + 5 do
+            env.advance(env.now + 1 / 60)
+            qm_frame(env)
+        end
+        GUI.Frame, GUI.CreateFilterBox, GUI.TextBox = real_frame, real_filter, real_box
+        local hot_after, open_after = tablet.get_hotkey_view()
+        eq("TN25 G10c hotkey closed on rebuild error", open_after, false)
+        eq("TN25 G10c old hotkey view kept intact", hot_after, hot)
+        check("TN25 G10c half-built frame left canvas",
+            half_frame ~= nil and half_frame.RectTransform.Parent == nil and half_frame.Visible == false)
+        eq("TN25 G10c hotkey rebuild logged once",
+            count_logs(env, "hotkey.rebuild", "simulated rebuild failure"), 1)
+        eq("TN25 G10c hotkey rebuild not retried every frame", attempts, 1)
+        h.qm_press(env)
+        for _ = 1, 3 do
+            env.advance(env.now + 0.1)
+            qm_frame(env)
+        end
+        hot_after, open_after = tablet.get_hotkey_view()
+        eq("TN25 G10c the next press: a new window, open", tostring(hot_after ~= hot) .. "/" .. tostring(open_after),
+            "true/true")
+
+        -- G10(c): tablet window rebuild failure cleans half-built root, closes window, logs once, no retry; held again it
+        -- is built again, also at the scale it had at first.
+        for _, scale_after in ipairs({ 0.7, 1, }) do
+            W, env = full_addon_world()
+            tablet = Quartermaster.tablet
+            view = W.view
+            attempts = 0
+            real_box, real_filter = GUI.TextBox, GUI.CreateFilterBox
+            GUI.CreateFilterBox = function() error("simulated tablet rebuild failure", 0) end
+            GUI.TextBox = function()
+                attempts = attempts + 1
+                error("simulated tablet rebuild failure", 0)
+            end
+            GUI.xScale = 0.7
+            for _ = 1, tablet.ui.LOOK_FRAMES + 5 do
+                env.advance(env.now + 1 / 60)
+                qm_frame(env)
+            end
+            GUI.CreateFilterBox, GUI.TextBox = real_filter, real_box
+            eq("TN25 G10c tablet closed on rebuild error", tostring(view.closed) .. "/" .. tostring(view.frame.Visible),
+                "true/false")
+            eq("TN25 G10c half-built root removed from frame", qm_find(view.frame, "qm_root"), nil)
+            eq("TN25 G10c tablet rebuild logged once",
+                count_logs(env, "tablet.rebuild", "simulated tablet rebuild failure"), 1)
+            eq("TN25 G10c tablet rebuild not retried every frame", attempts, 1)
+            GUI.xScale = scale_after
+            W.captain._held = {}
+            for _ = 1, tablet.ui.LOOK_FRAMES + 5 do
+                env.advance(env.now + 1 / 60)
+                qm_frame(env)
+            end
+            W.captain._held = { W.tablet, }
+            for _ = 1, 3 do
+                env.advance(env.now + 0.1)
+                qm_frame(env)
+            end
+            local again = h.sl_view(W)
+            eq("TN25 G10c held again at scale " .. scale_after .. ": built again, shown",
+                tostring(again ~= view) .. "/" .. tostring(again.closed == true) .. "/" .. tostring(again.frame.Visible) .. "/"
+                .. tostring(qm_find(again.frame, "qm_root") ~= nil), "true/false/true/true")
+        end
+    end)
+
+    run_test("TN26 (G11) Buy cart block scale is reset before ui.fit_of after Suggest toggles so a cut text fits its share",
+        function()
+        local W, env = full_addon_world({ money = 500, })
+        local view = W.view
+        settle_view(env, view, "buy")
+        local bv = view.buy
+        local real_font = GUI.Style.Font
+        -- Make GUI.Style.Font narrower than MonospacedFont so cart text shrinks (whole=true, scale < 0.85).
+        GUI.Style.Font = { MeasureString = function(loc) return { X = real_font.MeasureString(loc).X * 0.5, Y = 16, } end, }
+        bv.footer.Rect = { X = 0, Y = 0, Width = 380, Height = 30, }
+        env.settings.BuySuggest.Value = true
+        bv.cart_fit = nil
+        bv.footer_version = nil
+        qm_frame(env)
+        check("TN26 cart shrunk before toggle", bv.cart_block.TextScale < 0.85, tostring(bv.cart_block.TextScale))
+        -- Toggle BuySuggest off and make the cart text too wide even for GUI.Style.Font so it MUST be cut.
+        GUI.Style.Font = real_font
+        bv.footer.Rect = { X = 0, Y = 0, Width = 220, Height = 30, }
+        W.wallet = 999999999
+        env.settings.BuySuggest.Value = false
+        env.advance(env.now + 1)
+        qm_frame(env)
+        qm_frame(env)
+        eq("TN26 cart_fit.scale reset to look scale", bv.cart_fit.scale, 0.85)
+        local shown = bv.cart_block.Text.SanitizedValue
+        check("TN26 cart text was cut", shown:sub(-3) == "...", shown)
+        local drawn_px = bv.cart_block.Font.MeasureString(RawLString(shown)).X * bv.cart_block.TextScale
+        check("TN26 cut text fits its share at actual TextScale", drawn_px <= bv.cart_fit.width + 0.01,
+            string.format("drawn=%.1f width=%.1f", drawn_px, bv.cart_fit.width))
+    end)
+
+    run_test("TN27 (G16) untested branches: not_shown logged, throwing menu_label/label, menu keys-off log, Manage 0 "
+        .. "with broken menu reaches hotbar, missing-terminal notes, Sell campaign/permission/merchant notes, Buy "
+        .. "campaign/merchant notes", function()
+        -- 1. not_shown logged (outpost_menu.lua:385) when picking an ok tab whose build fails.
+        local W, env = full_addon_world()
+        local view = W.view
+        local bad_build = {
+            id = "badbuild", name = "BadBuild", menu_order = 7,
+            label = function() return "Bad Build" end,
+            unavailable = function() return "Off." end,
+            state = function() return "ok", "ok" end,
+            build = function() error("simulated build fail", 0) end,
+            render = function() return false end,
+        }
+        Quartermaster.tablet.add_tab(bad_build)
+        view.tab_seen.badbuild = { state = "hidden", tip = "", note = nil, }
+        settle_view(env, view, "outpost")
+        view.outpost.cmd.badbuild.button.OnClicked()
+        qm_frame(env)
+        eq("TN27 not_shown logged", outpost_log(), "BAD BUILD could not be opened.")
+        -- Return to Outpost (badbuild's failed build sent the view to Manifest).
+        view.tab_buttons.outpost.OnClicked()
+        qm_frame(env)
+
+        -- 2. Throwing menu_label on cache-hit path (268-273) and throwing label on rebuild path (289-291).
+        local throw_menu = false
+        local tm_tab = {
+            id = "throwmenu", name = "ThrowMenu", menu_order = 8,
+            label = function() return "Throw Menu" end,
+            menu_label = function()
+                if throw_menu then error("simulated menu_label fail", 0) end
+                return "THROW MENU"
+            end,
+            unavailable = function() return "Menu label broke." end,
+            state = function() return "ok", "ok" end,
+            build = function(v) return { panel = GUI.Frame(GUI.RectTransform(Vector2(1, 1), v.body.RectTransform), nil), } end,
+            render = function() return false end,
+        }
+        Quartermaster.tablet.add_tab(tm_tab)
+        view.tab_seen.throwmenu = { state = "hidden", tip = "", note = nil, }
+        qm_frame(env)
+        qm_frame(env)
+        eq("TN27 menu_label ok first", view.outpost.cmd.throwmenu.left.color, "GREEN")
+        throw_menu = true
+        qm_frame(env)
+        eq("TN27 throwing menu_label dims line (cache-hit path)",
+            view.outpost.cmd.throwmenu.left.color .. "|" .. view.outpost.cmd.throwmenu.left.text,
+            "DIM|[8] THROW MENU")
+
+        local tl_tab = {
+            id = "throwlbl", name = "ThrowLbl", menu_order = 9,
+            label = function() error("simulated label fail", 0) end,
+            unavailable = function() return "Label broke." end,
+            state = function() return "ok", "ok" end,
+            build = function(v) return { panel = GUI.Frame(GUI.RectTransform(Vector2(1, 1), v.body.RectTransform), nil), } end,
+            render = function() return false end,
+        }
+        Quartermaster.tablet.add_tab(tl_tab)
+        view.tab_seen.throwlbl = { state = "hidden", tip = "", note = nil, }
+        qm_frame(env)
+        eq("TN27 throwing label dims line immediately (rebuild path)",
+            view.outpost.cmd.throwlbl.left.color .. "|" .. view.outpost.cmd.throwlbl.button.ToolTip.SanitizedValue,
+            "DIM|Label broke.")
+
+        -- 3. Menu keys-off log (outpost_menu.lua:102-104).
+        W, env = full_addon_world()
+        local saved_d1 = Keys.D1
+        Keys.D1 = nil
+        settle_view(env, W.view, "outpost")
+        Keys.D1 = saved_d1
+        eq("TN27 menu keys-off logged", outpost_log(),
+            "The number keys may not work (F3): click the commands instead.")
+
+        -- 4. Manage's 0 key with a broken menu reaches the hotbar (manager_tab.lua:646).
+        W, env = full_addon_world()
+        view = W.view
+        settle_view(env, view, "manager")
+        local real_mstate = Quartermaster.outpost_menu.state
+        Quartermaster.outpost_menu.state = function() error("simulated menu break", 0) end
+        qm_frame(env)
+        qm_frame(env)
+        Quartermaster.outpost_menu.state = real_mstate
+        eq("TN27 Manage 0 with broken menu reaches hotbar",
+            tostring(press_key(env, W, "D0")) .. "/" .. view.tab, "true/manager")
+
+        -- 5. Missing terminal notes in Transfer, Trade, Manager.
+        W, env = full_addon_world()
+        view = W.view
+        settle_view(env, view, "outpost")
+        local function rescan_terms()
+            for _ = 1, 6 do
+                env.advance(env.now + 1.1)
+                qm_frame(env)
+            end
+        end
+        -- Remove both terminals.
+        W.outpost_term.Removed = true
+        W.sub_term.Removed = true
+        rescan_terms()
+        eq("TN27 missing both: Transfer", view.outpost.cmd.outpost_transfer.right.text,
+            "needs outpost and sub terminals")
+        eq("TN27 missing both: Trade", view.outpost.cmd.trade.right.text, "needs outpost terminal")
+        eq("TN27 missing both: Manager", view.outpost.cmd.manager.right.text, "needs outpost terminal")
+        -- Attach outpost terminal only.
+        local ot2 = W.attach_term(W.outpost)
+        rescan_terms()
+        eq("TN27 outpost only: Transfer", view.outpost.cmd.outpost_transfer.right.text, "needs sub terminal")
+        eq("TN27 outpost only: Trade ok", view.outpost.cmd.trade.left.color, "GREEN")
+        eq("TN27 outpost only: Manager ok", view.outpost.cmd.manager.left.color, "GREEN")
+        -- Swap to sub terminal only.
+        ot2.Removed = true
+        W.attach_term(Submarine.MainSub)
+        rescan_terms()
+        eq("TN27 sub only: Transfer", view.outpost.cmd.outpost_transfer.right.text, "needs outpost terminal")
+        eq("TN27 sub only: Trade", view.outpost.cmd.trade.right.text, "needs outpost terminal")
+        eq("TN27 sub only: Manager", view.outpost.cmd.manager.right.text, "needs outpost terminal")
+
+        -- 6. Sell's campaign, permission and merchant notes; Buy's campaign and merchant notes.
+        W, env = full_addon_world()
+        view = W.view
+        settle_view(env, view, "outpost")
+        -- Merchant required, none in reach.
+        env.settings.SellNeedsMerchant.Value = true
+        env.settings.BuyNeedsMerchant.Value = true
+        for _ = 1, 3 do
+            env.advance(env.now + 0.6)
+            qm_frame(env)
+        end
+        eq("TN27 Sell merchant note", view.outpost.cmd.sell.right.text, "stand by a merchant")
+        eq("TN27 Buy merchant note", view.outpost.cmd.buy.right.text, "stand by a merchant")
+        env.settings.SellNeedsMerchant.Value = false
+        env.settings.BuyNeedsMerchant.Value = false
+        -- Not in a campaign.
+        local saved_camp = Game.GameSession.Campaign
+        Game.GameSession.Campaign = nil
+        for _ = 1, 3 do
+            env.advance(env.now + 0.6)
+            qm_frame(env)
+        end
+        eq("TN27 Sell campaign note", view.outpost.cmd.sell.right.text, "campaign only")
+        eq("TN27 Buy campaign note", view.outpost.cmd.buy.right.text, "campaign only")
+        Game.GameSession.Campaign = saved_camp
+        -- Multiplayer without sell permission.
+        W, env = full_addon_world({ mp = true, })
+        view = W.view
+        env.statics["Barotrauma.CampaignMode"].AllowedToManageCampaign = function() return false end
+        settle_view(env, view, "outpost")
+        eq("TN27 Sell permission note", view.outpost.cmd.sell.right.text, "no permission")
     end)
 end

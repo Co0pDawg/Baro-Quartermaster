@@ -13497,6 +13497,10 @@ end)
 -- (CargoManager.GetSellableItemsFromSub's list, the SellItems mirror's source). Revolvers sell for 120, knives 50, wire 10.
 local function sl_world(env, opts)
     opts = opts or {}
+    -- Sell's clock stands still: the wait before its next read grows with the real time the game's list call took, so on
+    -- a busy PC a read the test waits READ_INTERVAL for would not have begun. A test of the clock sets its own after this.
+    local sell_tab = Quartermaster ~= nil and Quartermaster.sell_tab or nil
+    if sell_tab ~= nil and sell_tab.sell ~= nil then sell_tab.sell.clock = function() return 0 end end
     local sub = {}
     local info = env.new_store_info("merchantcity", opts.balance or 10000)
     info.DisplayName = RawLString("City store")
@@ -15129,9 +15133,10 @@ run_test("SL21 a read's work a frame is bounded by the mod's clock: it stops onc
     for _ = 1, 300 do W.sellable(W.P.knife, 0) end
     qm_think(env)
     local view = sl_view(W)
+    sell.clock = function() return 0 end
     local fast = sl_open(env, view)
-    -- 6 or 7 on a quiet computer, more on a busy one; one item a frame would be 300.
-    check("SL21 the real clock: a few frames (ITEMS_PER_FRAME a frame at most)", fast <= 300 / sell.ITEMS_PER_FRAME + 27,
+    -- Only ITEMS_PER_FRAME limits the read while the clock stands still; one item a frame would be 300.
+    check("SL21 a clock standing still: a few frames (ITEMS_PER_FRAME a frame at most)", fast <= 300 / sell.ITEMS_PER_FRAME + 4,
         tostring(fast))
     -- A slow mod: each reading of its clock 0.5 ms after the last, so about four items fit in 2 ms.
     local t = 0
@@ -22550,6 +22555,8 @@ local function buy_tests()
                 "40|40 aboard. " .. note)
             eq("OW12 a type with a number: what counts of it and the note", ow_text(view, "plastic") .. "|"
                 .. select(2, ow_cell(view, "plastic")), "30/50|30 aboard, 50 desired. " .. note)
+            eq("OW12 skipped items: Buy menu note left blank (no exact shortage claimed)",
+                select(3, Quartermaster.buy_tab.state(env.now)), "")
             check("OW12 an unreadable item logged once at most", #qm_tablet_logs(env) <= 1, tostring(#qm_tablet_logs(env)))
             -- The item readable again: the next count has no note.
             bad.GetRootInventoryOwner = bad.real_owner
@@ -22560,6 +22567,8 @@ local function buy_tests()
             eq("OW12 clean: the numbers", ow_text(view, "steel") .. "|" .. ow_text(view, "plastic"), "41|30/50")
             eq("OW12 clean: no note", select(2, ow_cell(view, "steel")) .. "|" .. select(2, ow_cell(view, "plastic")),
                 "41 aboard|30 aboard, 50 desired.")
+            eq("OW12 clean: Buy menu note shows exact shortage",
+                select(3, Quartermaster.buy_tab.state(env.now)), "1 below desired")
         end)
 
         run_test("OW13 a cell that cannot be worked out is empty and logged once, the rest of its row and every other row "
@@ -25468,6 +25477,15 @@ local function outpost_tests()
         qm_frame(env)
         eq("OP9 selected: the hotkey's window closed", qm_hotkey_open(), false)
         eq("OP9 the hotkey's tablet is the tablet", Quartermaster.tablet.get_hotkey_tablet(), W.tablet)
+        -- The game's scale changes while the device's window shows: built again, still a device's window.
+        view = Quartermaster.tablet.get_views()[term.ID]
+        GUI.xScale = 0.7
+        for _ = 1, Quartermaster.tablet.ui.LOOK_FRAMES + 2 do
+            env.advance(env.now + 1 / 60)
+            qm_frame(env)
+        end
+        local rebuilt = Quartermaster.tablet.get_views()[term.ID]
+        eq("OP9 built again: a device's window", tostring(rebuilt ~= view) .. "/" .. tostring(rebuilt.is_device), "true/true")
         eq("OP9 nothing logged", #qm_tablet_logs(env), 0)
     end)
 

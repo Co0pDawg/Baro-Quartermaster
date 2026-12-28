@@ -60,20 +60,35 @@ local function gui_scale()
     return x, y
 end
 
+-- The game's terminal font when a digit measures wider than 0, and the width of 10 digits; nil when missing,
+-- unreadable or measuring zero (a font with no prefab draws nothing: GUIStyle.cs:236, GUIFont.cs:35-93).
+function M.measure_mono()
+    local font, width = nil, 0
+    pcall(function()
+        local mono = GUI.Style.MonospacedFont
+        local x = mono.MeasureString(make_raw_lstring("0000000000")).X
+        if type(x) == "number" and x > 0 then
+            font, width = mono, x
+        end
+    end)
+    return font, width
+end
+
 -- Measures the fonts: when a window is built, and when a size changed (look_version).
 function M.measure_look()
     local font, scale, char = nil, 1, 0
     local x, y = gui_scale()
-    pcall(function()
-        local digits = make_raw_lstring("0000000000")
-        local mono = GUI.Style.MonospacedFont
-        local was, now = GUI.Style.SmallFont.MeasureString(digits).X, mono.MeasureString(digits).X
-        if was > 0 and now > 0 then
-            scale = math.min(1, was / now)
-            char = now * scale / 10
-            font = mono
-        end
-    end)
+    local mono, now = M.measure_mono()
+    if mono ~= nil then
+        pcall(function()
+            local was = GUI.Style.SmallFont.MeasureString(make_raw_lstring("0000000000")).X
+            if type(was) == "number" and was > 0 then
+                scale = math.min(1, was / now)
+                char = now * scale / 10
+                font = mono
+            end
+        end)
+    end
     if look.version == 0 or (look.font == nil) ~= (font == nil) or look.scale ~= scale or look.char ~= char
         or look.x ~= x or look.y ~= y then
         look.version = look.version + 1

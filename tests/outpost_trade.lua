@@ -464,7 +464,7 @@ return function(h)
         settle()
         local s, tip = state()
         eq("TR2 no terminal: greyed", s, "greyed")
-        eq("TR2 why", tip, "Attach a Quartermaster Terminal at the outpost to use this tab.")
+        eq("TR2 why", tip, "Attach a Quartermaster Terminal at the outpost to use this screen.")
         W = tr_world()
         site = QuartermasterOutpost.site
         settle()
@@ -978,7 +978,7 @@ return function(h)
     end)
 
     run_test("TR9 the package: every qmtrade text the code reads, with its English as the fallback, and no other; the "
-        .. "setting OutpostTrade (bool, on) under Features; version 0.3.1 in init.lua and the filelist", function()
+        .. "setting OutpostTrade (bool, on) under Features; version 0.4.0 in init.lua and the filelist", function()
         local function read(path)
             local f = assert(io.open(addon_dir .. "/" .. path, "rb"))
             local text = f:read("*a")

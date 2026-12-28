@@ -1059,7 +1059,7 @@ return function(h)
         settle_scan()
         eq("OA2 no terminal: place hidden, tab greyed", states(), "hidden/greyed")
         eq("OA2 no terminal: the tooltip names both", select(2, tab.state(W.env.now)),
-            "Attach a Quartermaster Terminal at the outpost and one on the submarine to use this tab.")
+            "Attach a Quartermaster Terminal at the outpost and one on the submarine to use this screen.")
         ox_terminal(W, W.outpost, { detached = true, })
         settle_scan()
         eq("OA2 a detached terminal does not count", states(), "hidden/greyed")
@@ -1067,7 +1067,7 @@ return function(h)
         settle_scan()
         eq("OA2 a terminal at the outpost: place ok, tab greyed", states(), "ok/greyed")
         eq("OA2 the tooltip names the sub", select(2, tab.state(W.env.now)),
-            "Attach a Quartermaster Terminal on the submarine to use this tab.")
+            "Attach a Quartermaster Terminal on the submarine to use this screen.")
         eq("OA2 the place lists the outpost", site.place.sub(), W.outpost)
         ox_terminal(W, W.main)
         settle_scan()
@@ -1232,6 +1232,8 @@ return function(h)
         local box = W.env.message_boxes[#W.env.message_boxes]
         check("OA4 a yes/no box", box ~= nil)
         eq("OA4 its text", box ~= nil and box.text.SanitizedValue or nil, "Take 2 items to the submarine and send 3 to the outpost?")
+        local told, had = 0, QuartermasterOutpost.manager_tab
+        QuartermasterOutpost.manager_tab = { items_moved = function() told = told + 1 end, }
         box.Buttons[1].OnClicked()
         for _ = 1, 5 do qm_frame(W.env) end
         local taken, marks = 0, 0
@@ -1241,6 +1243,8 @@ return function(h)
                 if marked(it) then marks = marks + 1 end
             end
         end
+        QuartermasterOutpost.manager_tab = had
+        eq("OA4 the Manager was told once that items moved", told, 1)
         eq("OA4 two tanks aboard", taken, 2)
         eq("OA4 both marked for sale", marks, 2)
         local sent, sent_marked = 0, 0
@@ -3433,8 +3437,7 @@ return function(h)
         eq("OA37 nothing logged", table.concat(h.qm_tablet_logs(W.env), " | "), "")
     end)
 
-    run_test("OA38 desired amounts in Transfer Suggest (Quartermaster 0.4.0) and Quartermaster 0.3.0 compatibility "
-        .. "(no materials.target)", function()
+    run_test("OA38 desired amounts in Transfer Suggest (Quartermaster 0.5.0)", function()
         local W = ox_station()
         local P = W.P
         ox_material(W)
@@ -3546,21 +3549,8 @@ return function(h)
             ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "4/6")
         eq("OA38 switch off: crowbar not suggested", st.cart.take["crowbar|0"], nil)
 
-        -- Quartermaster 0.5.0 requirement (QO.NEEDS = 0.5.0); fallback when materials.target is nil still works.
+        -- Quartermaster 0.5.0 requirement (QO.NEEDS = 0.5.0).
         eq("OA38 QO.NEEDS is 0.5.0", QuartermasterOutpost.NEEDS, "0.5.0")
-        W.env.settings.DesiredAmountsEnabled.Value = true
-        local mat = Quartermaster.sell_tab.materials
-        local saved_target = mat.target
-        mat.target = nil
-        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Show all
-        qm_find(view.root, "qm_xfer_suggest").OnClicked() -- Suggest
-        qm_frame(W.env)
-        mat.target = saved_target
-        st = tab.get_state()
-        ts = st.split.take["titanium|0"]
-        eq("OA38 QM 0.3.0 (no materials.target): titanium 4/6",
-            ts ~= nil and (ts.for_you .. "/" .. ts.to_sell) or nil, "4/6")
-        eq("OA38 QM 0.3.0 (no materials.target): crowbar not suggested", st.cart.take["crowbar|0"], nil)
         eq("OA38 no errors logged", (#logs_with(W.env, ADDON_LOG) - logs_before) + #h.qm_tablet_logs(W.env), crew_logs)
     end)
 
@@ -4081,6 +4071,9 @@ return function(h)
         if opts.load ~= false then
             env.load_mod()
             W.load_addon()
+            -- The mod's clock stands still, so a status read ends in one frame however busy the computer is (its budget is
+            -- 1 ms of real time); a test of the budget sets a clock of its own.
+            Quartermaster.tablet.clock = function() return 0 end
         end
         return W
     end
@@ -4230,7 +4223,7 @@ return function(h)
         ox_settle(W)
         local st, tip = mg_tab().state(W.env.now)
         eq("MG2 no terminal: greyed", st .. " / " .. tip, "greyed / Attach a Quartermaster Terminal at the outpost to use "
-            .. "this tab.")
+            .. "this screen.")
         -- Shown: the event built once, then not again.
         W = mg_world()
         mg_open(W)
@@ -4406,6 +4399,48 @@ return function(h)
         eq("MG4 the others work", mg_line(sv, "expedition"), "[2] SEND EXPEDITION | 15 Wealth | GREEN")
     end)
 
+    run_test("TN30 the Outpost menu to Manage while the menu's read is in progress (begun before the commands were built): read "
+        .. "again with the commands at once, not after STATUS_INTERVAL; synced once", function()
+        local W = mg_world()
+        ox_settle(W)
+        local clock = Quartermaster.tablet.clock
+        Quartermaster.tablet.clock = slow_clock() -- one step a frame
+        local view = h.qm_tablet_view(W)
+        Quartermaster.tablet.show_tab(view, "outpost")
+        for _ = 1, 20 do
+            if mg_tab().get_state().reading then break end
+            mg_frames(W, 1)
+        end
+        eq("TN30 the menu's read in progress, no commands", tostring(mg_tab().get_state().reading) .. "/"
+            .. tostring(mg_tab().get_state().built), "true/nil")
+        Quartermaster.tablet.show_tab(view, "manager")
+        for _ = 1, 60 do
+            W.env.advance(W.env.now + 0.02)
+            qm_frame(W.env)
+        end
+        eq("TN30 the expedition is ready within 1.2 s", mg_line(view.manager, "expedition"),
+            "[2] SEND EXPEDITION | 15 Wealth | GREEN")
+        eq("TN30 synced once", W.syncs, 1)
+        Quartermaster.tablet.clock = clock
+    end)
+
+    run_test("TN33 the manager's services cannot be read: Manage still reads the status at most every STATUS_INTERVAL", function()
+        local W = mg_world()
+        W.no_prefab = true
+        ox_settle(W)
+        local data = W.env.statics["HomeAndHarbor.PersistentOutpostData"]
+        local reads, real = 0, data.GetPersistentOutpostData
+        data.GetPersistentOutpostData = function(...)
+            reads = reads + 1
+            return real(...)
+        end
+        mg_open(W)
+        eq("TN33 no commands", tostring(mg_tab().get_state().built), "nil")
+        reads = 0
+        mg_frames(W, 360) -- 6 s
+        check("TN33 a read every 2 s", reads >= 2 and reads <= 4, reads .. " reads")
+    end)
+
     run_test("MG5 the expedition: asks first; Yes checks again, then check, expedition and the one charge; not enough "
         .. "dimmed; no destination, an expedition that raises or gives no answer, a charge that raises or does not lower "
         .. "the Wealth: each said, never retried; shapes that differ are not available", function()
@@ -4419,6 +4454,7 @@ return function(h)
             eq("MG5 [Y] YES stays green: " .. state, yes_c ~= nil and yes_c.G or nil, 230)
         end
         eq("MG5 nothing run yet", mg_calls(W), "")
+        local syncs = W.syncs
         local unlock = mg_tab().get_state().built.commands.expedition.unlock
         eq("MG5 its notification off", rawget(unlock, "CreateUnlockNotification"), false)
         sv.yes.button.OnClicked()
@@ -4427,6 +4463,8 @@ return function(h)
             .. "update:UnlockMissionToUnvisitedLocationAction,update:ModifyResourceAction")
         eq("MG5 sent and paid", mg_log() .. " " .. W.amounts.wealth .. " " .. W.expeditions,
             "Expedition sent: 15 Wealth paid. 47 1")
+        mg_frames(W, 2)
+        eq("MG5 the resources synced again after it", W.syncs, syncs + 1)
         eq("MG5 never a conversation", W.conversations, 0)
         eq("MG5 the prompt back", sv.yes.button.Visible, false)
         -- Yes checks again: Wealth spent meanwhile.

@@ -50,6 +50,7 @@
   <quartermaster.outposttitle>OUTPOST TERMINAL</quartermaster.outposttitle>
   <quartermaster.outpostdocked>DOCKED AT</quartermaster.outpostdocked>
   <quartermaster.outpostnotdocked>NOT DOCKED</quartermaster.outpostnotdocked>
+  <quartermaster.outpostdockedunknown>DOCKED ?</quartermaster.outpostdockedunknown>
   <quartermaster.outpostbalance>BALANCE</quartermaster.outpostbalance>
   <quartermaster.outpostunknown>?</quartermaster.outpostunknown>
   <quartermaster.outpostnumbered>[[n]] [command]</quartermaster.outpostnumbered>
@@ -221,8 +222,8 @@
   <quartermaster.healchanged>The price went up, so nobody was healed.</quartermaster.healchanged>
   <quartermaster.healfailed>The healing went wrong, and your money may have been taken. See the console (F3).</quartermaster.healfailed>
   <Quartermaster.BuyingEnabled.DisplayName>Buy tab in the window</Quartermaster.BuyingEnabled.DisplayName>
-  <Quartermaster.BuyingEnabled.Description>Adds a Buy tab that buys from every store at the docked outpost without opening the store.</Quartermaster.BuyingEnabled.Description>
-  <Quartermaster.BuyingEnabled.Tooltip>When on, the window has a Buy tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what every store there sells, cheapest store first, with how many are left and the price; pick how many and click Buy once. The game's own purchase is used, so prices, stock and reputation are the store's. When off, the tab is gone and a purchase waiting for Yes or No is cancelled. Off by default.</Quartermaster.BuyingEnabled.Tooltip>
+  <Quartermaster.BuyingEnabled.Description>Adds a Buy screen that buys from every store at the docked outpost without opening the store.</Quartermaster.BuyingEnabled.Description>
+  <Quartermaster.BuyingEnabled.Tooltip>When on, the Outpost menu has a Buy line, live in a campaign while the sub is docked at a friendly outpost with a store, and dimmed elsewhere. It lists what every store there sells, cheapest store first, with how many are left and the price; pick how many and click Buy once. The game's own purchase is used, so prices, stock and reputation are the store's. When off, the line is gone and a purchase waiting for Yes or No is cancelled. Off by default.</Quartermaster.BuyingEnabled.Tooltip>
   <Quartermaster.BuyingEnabled.DisplayCategory>Features</Quartermaster.BuyingEnabled.DisplayCategory>
   <Quartermaster.BuyNeedsMerchant.DisplayName>Buying needs a merchant</Quartermaster.BuyNeedsMerchant.DisplayName>
   <Quartermaster.BuyNeedsMerchant.Description>The Buy tab works only next to a merchant, and buys only from that merchant's store.</Quartermaster.BuyNeedsMerchant.Description>
@@ -277,8 +278,8 @@
   <Quartermaster.DesiredAmountsEnabled.Tooltip>When on, each expanded Manifest row starts with a Desired amount line (0 to 9999), the row's total shows usable/desired (in orange while short), items with a number above 0 keep a 0 row when none are aboard, and Suggest on the Buy and Sell tabs (and the Outpost add-on's Transfer tab) follow the numbers instead of the recipe keep levels. When off, the line and 0 rows from numbers are gone, totals are plain and Suggest works as before; saved numbers are kept for when it is turned on again.</Quartermaster.DesiredAmountsEnabled.Tooltip>
   <Quartermaster.DesiredAmountsEnabled.DisplayCategory>Features</Quartermaster.DesiredAmountsEnabled.DisplayCategory>
   <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
-  <Quartermaster.SellFromWindow.Description>Adds a Sell tab that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
-  <Quartermaster.SellFromWindow.Tooltip>When on, the window has a Sell tab, live in a campaign while the sub is docked at a friendly outpost with a store, and greyed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the tab is gone.</Quartermaster.SellFromWindow.Tooltip>
+  <Quartermaster.SellFromWindow.Description>Adds a Sell screen that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
+  <Quartermaster.SellFromWindow.Tooltip>When on, the Outpost menu has a Sell line, live in a campaign while the sub is docked at a friendly outpost with a store, and dimmed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the line is gone.</Quartermaster.SellFromWindow.Tooltip>
   <Quartermaster.SellFromWindow.DisplayCategory>Quartermaster</Quartermaster.SellFromWindow.DisplayCategory>
   <Quartermaster.QuickSell.DisplayName>Quick sell buttons</Quartermaster.QuickSell.DisplayName>
   <Quartermaster.QuickSell.Description>Adds Sell 1 and Sell all buttons to each line of the Sell tab.</Quartermaster.QuickSell.Description>
@@ -297,8 +298,8 @@
   <Quartermaster.SellSuggestKeep.Tooltip>Serves both tabs: the Sell tab's Suggest offers only what is above the level, and the Buy tab's Suggest buys only what is below it. Less is half the usual level, More double, rounded up; Normal is 64, 32, 16 or 8 by how many recipes use the material. An item with a desired amount follows that number as typed.</Quartermaster.SellSuggestKeep.Tooltip>
   <Quartermaster.SellSuggestKeep.DisplayCategory>Quartermaster</Quartermaster.SellSuggestKeep.DisplayCategory>
   <Quartermaster.SellingEnabled.DisplayName>Selling</Quartermaster.SellingEnabled.DisplayName>
-  <Quartermaster.SellingEnabled.Description>Turns on everything this mod does when you sell: the store's quality lines and the window's Sell tab.</Quartermaster.SellingEnabled.Description>
-  <Quartermaster.SellingEnabled.Tooltip>When on, the settings below for the store's quality lines and the Sell tab apply. When off, the store is the game's own (no quality lines, sales are not steered to the copies you picked), and the window has no Sell tab, no quick sell and no Suggest; a sale waiting for Yes or No is cancelled. A change applies at once, also while the store or the window is open.</Quartermaster.SellingEnabled.Tooltip>
+  <Quartermaster.SellingEnabled.Description>Turns on everything this mod does when you sell: the store's quality lines and the window's Sell screen.</Quartermaster.SellingEnabled.Description>
+  <Quartermaster.SellingEnabled.Tooltip>When on, the settings below for the store's quality lines and the Outpost menu's Sell line apply. When off, the store is the game's own (no quality lines, sales are not steered to the copies you picked), and the Outpost menu has no Sell line, no quick sell and no Suggest; a sale waiting for Yes or No is cancelled. A change applies at once, also while the store or the window is open.</Quartermaster.SellingEnabled.Tooltip>
   <Quartermaster.SellingEnabled.DisplayCategory>Features</Quartermaster.SellingEnabled.DisplayCategory>
   <Quartermaster.StoreQualityLines.DisplayName>Quality lines in the store</Quartermaster.StoreQualityLines.DisplayName>
   <Quartermaster.StoreQualityLines.Description>Lets you choose how many copies of each quality to sell at an outpost store.</Quartermaster.StoreQualityLines.Description>

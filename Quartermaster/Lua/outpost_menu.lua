@@ -5,7 +5,7 @@
 -- reason. Picking a screen module opens it; picking a menu_only module with ask()/confirm() asks in the prompt with
 -- Y/N (click or key). Number keys 1..N (row or numpad) and Y/N while asking are taken from the hotbar through
 -- terminal.lua. Hidden only when no module has a line. Loaded by Lua/Autorun/init.lua from modules.lua. Client-side.
--- luacheck: read globals Quartermaster LuaUserData
+-- luacheck: read globals Quartermaster LuaUserData Game
 
 local SBQ = Quartermaster
 local shared = SBQ.shared
@@ -29,7 +29,7 @@ local header_status, header_version, status_at = nil, 0, nil -- { docked, locati
 local stat_cache = nil -- cached status columns and formatted lines (zero alloc while unchanged)
 local lines_cache = nil -- cached menu line descriptors and keys (zero alloc while unchanged)
 local log, log_version = {}, 0
-local question = nil -- { view, tab, text, offer, cancel, shown }
+local question = nil -- { view, tab, text, offer, cancel, shown, drawn, drawn_offer, click_offer, click_set }
 local warned = {}
 local last_lines = nil -- the menu's current line descriptors (for picking by index and tests)
 
@@ -67,6 +67,7 @@ local function get_texts()
             title = text("quartermaster.outposttitle", "OUTPOST TERMINAL"),
             docked_at = text("quartermaster.outpostdocked", "DOCKED AT"),
             not_docked = text("quartermaster.outpostnotdocked", "NOT DOCKED"),
+            docked_unknown = text("quartermaster.outpostdockedunknown", "DOCKED ?"),
             balance = text("quartermaster.outpostbalance", "BALANCE"),
             unknown = text("quartermaster.outpostunknown", "?"),
             numbered = text("quartermaster.outpostnumbered", "[[n]] [command]"),
@@ -128,27 +129,42 @@ local function read_balance(campaign)
     return campaign.GetBalance()
 end
 
-local function probe_header()
-    local campaign = outpost.campaign()
-    if campaign == nil then return false, nil, nil end
-    local bal = nil
-    local ok_b, b = pcall(read_balance, campaign)
-    if ok_b then
-        local num = tonumber(b)
-        if num ~= nil then bal = num end
-    end
-    if Level ~= nil and Level.IsLoadedOutpost == true and outpost.docked_to_outpost() then
+local function read_campaign()
+    local session = Game ~= nil and Game.GameSession or nil
+    return session ~= nil and session.Campaign or nil
+end
+
+local function probe_docking(campaign)
+    if Level.IsLoadedOutpost == true and outpost.docked_to_outpost() then
         local location = campaign.Map ~= nil and campaign.Map.CurrentLocation or nil
-        return true, location_name(location), bal
+        return true, location_name(location)
     end
-    return false, nil, bal
+    return false, nil
 end
 
 local function read_header()
-    local docked, loc, bal = false, nil, nil
-    if outpost ~= nil then
-        local ok, d, l, b = pcall(probe_header)
-        if ok then docked, loc, bal = d, l, b end
+    local docked, loc, bal = nil, nil, nil
+    local ok_c, campaign = pcall(read_campaign)
+    if not ok_c then
+        win.log_error_once("Outpost.header", campaign)
+    elseif campaign ~= nil then
+        local ok_b, b = pcall(read_balance, campaign)
+        if ok_b then
+            local num = tonumber(b)
+            if num ~= nil then bal = num end
+        else
+            win.log_error_once("Outpost.balance", b)
+        end
+        if outpost ~= nil and Level ~= nil then
+            local ok_d, d, l = pcall(probe_docking, campaign)
+            if ok_d then
+                docked, loc = d, l
+            else
+                win.log_error_once("Outpost.docking", d)
+            end
+        end
+    elseif outpost ~= nil and Level ~= nil then
+        docked = false
     end
     if header_status == nil then
         header_status = { docked = docked, location = loc, balance = bal, }
@@ -204,10 +220,12 @@ local function build_status(texts)
     cache.header_ver = header_version
     local h = header_status
     local col1 = {}
-    if h ~= nil and h.docked then
+    if h ~= nil and h.docked == true then
         col1[1] = { name = texts.docked_at, value = string.upper(h.location or texts.unknown), }
-    else
+    elseif h ~= nil and h.docked == false then
         col1[1] = { name = texts.not_docked, }
+    else
+        col1[1] = { name = texts.docked_unknown, }
     end
     col1[2] = {
         name = texts.balance,
@@ -233,10 +251,10 @@ end
 
 -- Returns raw label string and whether it still needs upper-casing (deferred until rebuild: zero allocs when cached).
 local function raw_label_for(tab)
-    local lbl = tab.menu_label ~= nil and win.tab_call(tab, "menu_label") or nil
-    if type(lbl) == "string" and lbl ~= "" then return lbl, false end
-    lbl = win.tab_call(tab, "label")
-    if type(lbl) == "string" and lbl ~= "" then return lbl, true end
+    local lbl = win.tab_label(tab, "menu_label")
+    if lbl ~= nil then return lbl, false end
+    lbl = win.tab_label(tab, "label")
+    if lbl ~= nil then return lbl, true end
     return tab.id, true
 end
 
@@ -332,9 +350,9 @@ local function answer_no()
     add_log(cancel, false)
 end
 
-local function answer_yes()
-    local q = question
-    if q == nil then return end
+-- offer: the one drawn in the question; pressed: the one drawn when the mouse button went down on Yes (nil: none, or a
+-- key).
+local function confirm_question(q, offer, pressed)
     question = nil
     local texts = get_texts()
     if not frame_ok or not is_live() or win.is_tab_broken(q.tab.id) then
@@ -346,12 +364,45 @@ local function answer_yes()
         add_log(q.cancel or texts.cancelled, false)
         return
     end
-    local line, warn = win.tab_call(q.tab, "confirm", q.offer)
+    local line, warn = win.tab_call(q.tab, "confirm", offer, pressed)
     status_at = nil
     if type(line) == "string" and line ~= "" then
         add_log(line, warn == true)
     else
         add_log(q.cancel or texts.cancelled, false)
+    end
+end
+
+local function on_yes_down()
+    local q = question
+    if q == nil or not q.drawn then return end
+    q.click_set = true
+    q.click_offer = q.drawn_offer
+end
+
+local function answer_yes_click()
+    local q = question
+    if q == nil or not (q.click_set or q.shown == true) then return end
+    confirm_question(q, q.drawn_offer, q.click_offer)
+end
+
+local function answer_yes_key()
+    local q = question
+    if q == nil or q.shown ~= true then return end
+    confirm_question(q, q.drawn_offer)
+end
+
+local function refresh_question()
+    local q = question
+    if q == nil or q.tab.refresh_ask == nil then return end
+    local a, b, c = win.tab_call(q.tab, "refresh_ask", q.offer)
+    if question ~= q then return end
+    if a == false or win.is_tab_broken(q.tab.id) then
+        answer_no()
+        return
+    end
+    if type(a) == "string" then
+        q.text, q.offer, q.cancel, q.shown = a, b, c, false
     end
 end
 
@@ -379,7 +430,8 @@ local function pick(view, i)
             add_log(fill(texts.dimmed, { command = entry.label, reason = (reason:gsub("%.$", "")), }), true)
             return
         end
-        question = { view = view, tab = tab, text = q_text, offer = offer, cancel = cancel_text, shown = false, }
+        question = { view = view, tab = tab, text = q_text, offer = offer, cancel = cancel_text, shown = false,
+            drawn = false, drawn_offer = nil, click_offer = nil, click_set = false, }
         return
     end
     if win.show_tab(view, tab.id) ~= true then
@@ -392,10 +444,15 @@ end
 local function render(view, sv)
     local texts = get_texts()
     local now = shared.get_time()
-    -- Cancel an open question at once if its module broke or is no longer ok (e.g. undocked, switch off).
+    -- Cancel an open question at once if its module broke or is no longer ok (e.g. undocked, switch off),
+    -- else refresh it when its quote changed.
     if question ~= nil then
         local q_st = win.tab_status(question.tab.id)
-        if q_st ~= "ok" or win.is_tab_broken(question.tab.id) then answer_no() end
+        if q_st ~= "ok" or win.is_tab_broken(question.tab.id) then
+            answer_no()
+        else
+            refresh_question()
+        end
     end
     local stats, stat_ver = build_status(texts)
     local lines, keys, line_n, cmd_ver = collect_lines(texts)
@@ -404,7 +461,8 @@ local function render(view, sv)
         sv.layout_spec = {
             prefix = "qm_outpost",
             on_pick = function(idx) pick(view, idx) end,
-            on_yes = answer_yes,
+            on_yes = answer_yes_click,
+            on_yes_down = on_yes_down,
             on_no = answer_no,
             is_live = is_live,
             context = "Outpost.click",
@@ -437,6 +495,10 @@ local function render(view, sv)
     end
     term.draw_log(sv, log, log_version)
     term.draw_prompt(sv, question, question ~= nil and question.text or "", texts.yes, texts.no, now)
+    if question ~= nil then
+        question.drawn = true
+        question.drawn_offer = question.offer
+    end
     if frame_ok and is_live() then
         local handler = sv.key_handler
         if handler == nil then
@@ -445,7 +507,7 @@ local function render(view, sv)
                 is_asking = function() return question ~= nil end,
                 is_question_shown = function() return question ~= nil and question.shown == true end,
                 on_number = pick,
-                on_yes = answer_yes,
+                on_yes = answer_yes_key,
                 on_no = answer_no,
                 is_live = is_live,
                 on_keys_off = on_keys_off,
@@ -485,6 +547,14 @@ function M.state(_now)
     return "hidden", ""
 end
 
+-- Lets an in-flight first Manifest count finish while the menu shows so BUY can show "[n] below desired",
+-- without starting a recount once a complete count exists.
+function M.wants_count()
+    if not win.is_amounts_enabled() then return false end
+    local st, _, _, is_broken = win.tab_status("buy")
+    return not is_broken and st ~= "hidden"
+end
+
 function M.read(now, shown)
     if not shown then
         answer_no()
@@ -507,9 +577,12 @@ function M.render(view, sv)
 end
 
 function M.tick(any_open)
-    if question ~= nil and (not any_open or not frame_ok or question.view.tab ~= M.id
-        or win.is_tab_broken(question.tab.id)) then
-        answer_no()
+    if question ~= nil then
+        if not any_open or not frame_ok or question.view.tab ~= M.id or win.is_tab_broken(question.tab.id) then
+            answer_no()
+        else
+            refresh_question()
+        end
     end
     term.step_keys(M.id, any_open)
 end
@@ -567,8 +640,10 @@ function M.install(window)
     win.try("Outpost.setup", function()
         local o = dofile(SBQ.Path .. "/Lua/outpost.lua")
         o.install()
+        local lvl = LuaUserData.CreateStatic("Barotrauma.Level")
+        if lvl == nil then error("the Level type was not found", 0) end
         outpost = o
-        Level = LuaUserData.CreateStatic("Barotrauma.Level")
+        Level = lvl
     end)
     return win.add_tab(M)
 end

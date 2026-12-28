@@ -41,21 +41,19 @@ per frame.
 | 3440x1440 | 21 / 17 / 20 | 10 px | 12 px | 0.83 |
 | 3840x2160 | 32 / 25 / 30 | 15 px | 18 px | 0.83 |
 
-How many characters of an item's name fit, before the look and now, and in brackets the share of the game's 1632 English item names
-(16 characters on average) that are whole. Worked out offline from the game's font files, not seen in the game; the name columns
-themselves are as wide as before (Buy: with the aboard column on).
+How many characters of an item's name fit, and in brackets the share of the game's 1632 English item names
+(16 characters on average) that are whole. Worked out offline from the game's font files, not seen in the game; Buy is with
+the aboard column on.
 
 | Screen | Manifest | Sell | Buy | Transfer |
 |---|---|---|---|---|
-| 1280x720 | 18, now 18 (71%, now 72%) | 19, now 19 (73%, now 75%) | 1, now 2 (0%, now 0%) | 17, now 14 (67%, now 44%) |
-| 1366x768 | 17, now 17 (65%, now 65%) | 18, now 17 (70%, now 65%) | 2, now 2 (0%, now 0%) | 15, now 13 (50%, now 38%) |
-| 1600x900 | 21, now 20 (81%, now 80%) | 21, now 21 (85%, now 83%) | 3, now 3 (0%, now 0%) | 18, now 16 (72%, now 57%) |
-| 1920x1080 | 25, now 25 (92%, now 91%) | 27, now 26 (94%, now 93%) | 10, now 10 (19%, now 16%) | 23, now 20 (88%, now 80%) |
-| 2560x1440 | 31, now 27 (97%, now 94%) | 33, now 28 (98%, now 95%) | 20, now 18 (81%, now 72%) | 28, now 21 (96%, now 83%) |
-| 3440x1440 | 23, now 24 (89%, now 90%) | 24, now 25 (91%, now 91%) | 13, now 13 (36%, now 38%) | 23, now 19 (88%, now 75%) |
-| 3840x2160 | 24, now 25 (90%, now 91%) | 25, now 26 (92%, now 93%) | 17, now 18 (65%, now 72%) | 24, now 20 (91%, now 80%) |
-
-Transfer loses the most because its names were in SmallFont, the others' in the larger Font.
+| 1280x720 | 18 (72%) | 19 (75%) | 2 (0%) | 14 (44%) |
+| 1366x768 | 17 (65%) | 17 (65%) | 2 (0%) | 13 (38%) |
+| 1600x900 | 20 (80%) | 21 (83%) | 3 (0%) | 16 (57%) |
+| 1920x1080 | 25 (91%) | 26 (93%) | 10 (16%) | 20 (80%) |
+| 2560x1440 | 27 (94%) | 28 (95%) | 18 (72%) | 21 (83%) |
+| 3440x1440 | 24 (90%) | 25 (91%) | 13 (38%) | 19 (75%) |
+| 3840x2160 | 25 (91%) | 26 (93%) | 18 (72%) | 20 (80%) |
 
 `OW28` checks the scale, the number columns and the labels of Buy at six of the screens, `TN17` and `OA3` the numbers and the cart
 texts of Sell, Trades and Transfer at all seven; `OW29`, `OA3` and `TN14` walk each screen's

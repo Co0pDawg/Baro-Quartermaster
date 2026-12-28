@@ -49,6 +49,7 @@ M.TYPES = { "Barotrauma.CharacterInfo", "Barotrauma.CharacterHealth", "Barotraum
 local NO_DEFAULTS = {}
 local win, ui, outpost = nil, nil, nil
 local switches = {}
+local frame_on = false
 local Level, InteractionType, HealResult = nil, nil, nil
 local available = false -- the types and the clinic's methods were reached, and no treatment has raised
 local texts_cache = nil
@@ -247,7 +248,7 @@ local function heal_click(offered)
     local texts = get_texts()
     local ok, outcome, count, total = pcall(treat, offered)
     if not ok then
-        win.log_error_once("Heal.treat (the tab is now off until cl_reloadlua)", outcome)
+        win.log_error_once("Heal.treat (Heal is now off until cl_reloadlua)", outcome)
         available = false
         return texts.failed, true
     elseif outcome == "done" then
@@ -285,8 +286,13 @@ function M.round_end()
     quote, quoted, locked_until = nil, nil, nil
 end
 
+function M.is_on()
+    return win.read_switch(switches, NO_DEFAULTS, M.HEAL_SETTING) == true
+end
+
 function M.state(now)
-    if not win.read_switch(switches, NO_DEFAULTS, M.HEAL_SETTING) then
+    frame_on = M.is_on()
+    if not frame_on then
         status, clinic, checked = "away", nil, nil
         quote, quoted = nil, nil
         return "hidden", ""
@@ -343,13 +349,34 @@ function M.ask()
     if quote.fighting then return nil, texts.note.fighting end
     if quote.balance < quote.total then return nil, format_quote_note(texts, quote, true) end
     local offered = quote.total
-    return ui.fill(texts.question, quote.hurt, ui.format_money(offered)), { offered = offered, }, texts.cancelled
+    return ui.fill(texts.question, quote.hurt, ui.format_money(offered)), { offered = offered, hurt = quote.hurt, },
+        texts.cancelled
 end
 
--- Runs the heal for at most offer.offered; returns log_line, warn.
-function M.confirm(offer)
+-- Called while Heal's question is open with its current offer (zero allocations while unchanged).
+-- Returns nil (unchanged), false (no longer ready: answer No), or (question_text, new_offer, cancel_text).
+function M.refresh_ask(offer)
+    if not available or not frame_on or win.is_tab_broken(M.id)
+        or (locked_until ~= nil and is_locked(shared.get_time())) or status ~= "ok"
+        or quote == nil or quote.failed or quote.hurt == 0 or quote.fighting or quote.balance < quote.total then
+        return false
+    end
+    if type(offer) == "table" and offer.offered == quote.total and offer.hurt == quote.hurt then
+        return nil
+    end
+    local texts = get_texts()
+    local offered = quote.total
+    return ui.fill(texts.question, quote.hurt, ui.format_money(offered)), { offered = offered, hurt = quote.hurt, },
+        texts.cancelled
+end
+
+-- Runs the heal for at most the lower of the price in the question (offer) and the one the click was pressed on
+-- (pressed, nil for a key); returns log_line, warn.
+function M.confirm(offer, pressed)
     if type(offer) ~= "table" or type(offer.offered) ~= "number" then return nil, false end
-    return heal_click(offer.offered)
+    local most = offer.offered
+    if type(pressed) == "table" and type(pressed.offered) == "number" then most = math.min(most, pressed.offered) end
+    return heal_click(most)
 end
 
 -- The Heal module's state for tests and the console.
@@ -361,10 +388,11 @@ end
 function M.install(window)
     win, ui = window, window.ui
     texts_cache = nil
+    frame_on = false
     note_texts, note_hurt, note_total, note_short, note_str = nil, nil, nil, nil, nil
     M.round_end()
     switches = win.find_switches({ M.HEAL_SETTING, }, NO_DEFAULTS)
-    available = win.try("Heal setup (the Heal tab is off)", function()
+    available = win.try("Heal setup (Heal is off)", function()
         outpost = dofile(SBQ.Path .. "/Lua/outpost.lua")
         outpost.install()
         for _, name in ipairs(M.TYPES) do LuaUserData.RegisterType(name) end

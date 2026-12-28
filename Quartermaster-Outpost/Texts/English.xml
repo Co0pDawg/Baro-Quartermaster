@@ -6,7 +6,7 @@
      _x0026_). -->
 <infotexts language="English" nowhitespace="false" translatedname="English">
   <entityname.quartermasterterminal>Quartermaster Terminal</entityname.quartermasterterminal>
-  <entitydescription.quartermasterterminal>A wall-mounted Quartermaster window: select it to see every item aboard, or at your own outpost the outpost's too. At your own outpost its Transfer tab moves items between the outpost's storage and the submarine's; that takes one terminal attached at the outpost and one aboard the submarine.</entitydescription.quartermasterterminal>
+  <entitydescription.quartermasterterminal>A wall-mounted Quartermaster window: select it to see every item aboard, or at your own outpost the outpost's too. On the Outpost menu its Transfer screen moves items between your own outpost's storage and the submarine's; that takes one terminal attached at the outpost and one aboard the submarine.</entitydescription.quartermasterterminal>
   <qmoutpost.place>Outpost</qmoutpost.place>
   <qmoutpost.tab>Transfer</qmoutpost.tab>
   <qmoutpost.menulabel>TRANSFER ITEMS</qmoutpost.menulabel>
@@ -18,9 +18,9 @@
   <qmoutpost.notemissingoutpost>needs outpost terminal</qmoutpost.notemissingoutpost>
   <qmoutpost.notemissingsub>needs sub terminal</qmoutpost.notemissingsub>
   <qmoutpost.notemissingboth>needs outpost and sub terminals</qmoutpost.notemissingboth>
-  <qmoutpost.missingoutpost>Attach a Quartermaster Terminal at the outpost to use this tab.</qmoutpost.missingoutpost>
-  <qmoutpost.missingsub>Attach a Quartermaster Terminal on the submarine to use this tab.</qmoutpost.missingsub>
-  <qmoutpost.missingboth>Attach a Quartermaster Terminal at the outpost and one on the submarine to use this tab.</qmoutpost.missingboth>
+  <qmoutpost.missingoutpost>Attach a Quartermaster Terminal at the outpost to use this screen.</qmoutpost.missingoutpost>
+  <qmoutpost.missingsub>Attach a Quartermaster Terminal on the submarine to use this screen.</qmoutpost.missingsub>
+  <qmoutpost.missingboth>Attach a Quartermaster Terminal at the outpost and one on the submarine to use this screen.</qmoutpost.missingboth>
   <qmoutpost.unavailable>The Transfer tab is off until the next load after an error. See the console (F3).</qmoutpost.unavailable>
   <qmoutpost.sidetake>Take to sub</qmoutpost.sidetake>
   <qmoutpost.sidesend>Send to outpost</qmoutpost.sidesend>
@@ -172,12 +172,12 @@
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Tooltip>Enables Manage Outpost on the Outpost menu at your own outpost. It needs a Quartermaster Terminal attached at the outpost. Every service is the game's own; single player only.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.Tooltip>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostManager.DisplayCategory>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayName>Outpost Trade tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayName>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>At your own outpost, the Quartermaster window's Trade tab arranges several of the outpost manager's trades with the neighbouring outposts at once.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>Shows the Trade tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost. Prices and partners are the game's own; single player only.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>Adds an Arrange Trades line to the Outpost menu that arranges several of the outpost manager's trades with the neighbouring outposts at once.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>Enables Arrange Trades on the Outpost menu (the line shows everywhere, dimmed away from your own outpost). It needs a Quartermaster Terminal attached at the outpost. Prices and partners are the game's own; single player only.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.Tooltip>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTrade.DisplayCategory>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayName>Outpost Transfer tab</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayName>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>At your own outpost, the Quartermaster window's Transfer tab moves items between the outpost and the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>
-  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>Shows the Transfer tab at your own outpost. It needs a Quartermaster Terminal attached at the outpost and one aboard the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>Adds a Transfer Items line to the Outpost menu that moves items between your own outpost and the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Description>
+  <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>Enables Transfer Items on the Outpost menu (the line shows everywhere, dimmed away from your own outpost). It needs a Quartermaster Terminal attached at the outpost and one aboard the submarine.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.Tooltip>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayCategory>Features</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostTransfer.DisplayCategory>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.DisplayName>Outpost keeps</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.DisplayName>
   <Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.Description>How much the Transfer tab's Suggest leaves at, or sends to, your own outpost.</Quartermaster_x0020_H_x0026_H_x0020_-_x0020_Outpost.OutpostKeep.Description>

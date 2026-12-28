@@ -119,6 +119,7 @@ return function(h)
             error("cannot access field " .. tostring(key) .. " of userdata<Barotrauma.MedicalClinic>", 0)
         end, })
         W.w.campaign.MedicalClinic = clinic
+        W.w.campaign.GetBalance = function() return W.wallet end -- the menu's BALANCE line
         qm_think(env)
         W.view = h.sl_view(W)
         return W, env
@@ -363,16 +364,19 @@ return function(h)
         W.view.outpost.yes.button.OnClicked()
         qm_frame(W.env)
         eq("HT6 down: the lower price", paid(W) .. "/" .. last_log(), "60/Healed 1 crew for 60 mk.")
-        -- Quote refreshed while question is still open: offer still caps at the asked price (100), not the higher 125.
+        -- Quote refreshed while question is still open: prompt updates to 125; mouse down on 100 before the rise
+        -- still caps the click at 100, not paying the higher 125.
         W.hurt(W.captain, { { 100, }, })
         step(W, 1.1)
         pick_heal(W)
+        W.view.outpost.yes.button.OnButtonDown()
         W.hurt(W.captain, { { 125, }, })
         step(W)
         eq("HT6 quote moved on to 125", line(W), "[2] HEAL CREW | 1 hurt, 125 mk | GREEN")
+        eq("HT6 prompt updated to 125", W.view.outpost.prompt.text, "HEAL 1 CREW FOR 125 mk?")
         W.view.outpost.yes.button.OnClicked()
         qm_frame(W.env)
-        eq("HT6 question capped at 100: not paid", paid(W) .. "/" .. last_log(),
+        eq("HT6 mouse down at 100: not paid", paid(W) .. "/" .. last_log(),
             "60/The price went up, so nobody was healed.")
         -- Invalid/nil offer: nothing paid.
         Quartermaster.heal_tab.confirm(nil)

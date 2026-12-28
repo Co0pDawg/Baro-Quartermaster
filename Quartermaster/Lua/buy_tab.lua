@@ -118,6 +118,7 @@ local texts_cache = nil -- the tab's texts, read again each time a window opens 
 -- delivery the setting gives (buy.delivery: immediate decides the multiplayer cap); the read in progress, the last
 -- complete one and when the last read ended; the cart ({ [line key] = qty }), shared by every window.
 local buy_state, buy_ctx, buy_checked, buy_docked = "off", nil, nil, false
+local outpost_ok = false
 local balance, balance_version = 0, 0
 local plan = nil -- buy.delivery's, for the setting as last checked
 local buy_read, buy_result, buy_read_at = nil, nil, nil
@@ -1688,6 +1689,7 @@ local function buy_render(view, bv, suggest_on, owned_on, pins_on)
         end
         -- Cut to the cart's share of the footer when it does not fit, its whole text as its tooltip.
         if bv.cart_fit == nil then
+            ui.set_scale(bv, "cart_text", bv.cart_block, nil)
             local fit = ui.fit_of(bv.cart_block)
             local pad = bv.cart_block.Padding
             fit.width = bv.footer.Rect.Width * bv.cart_share - ((pad ~= nil and ((pad.X or 0) + (pad.Z or 0))) or 0)
@@ -1898,8 +1900,17 @@ local function step_buy_status(now)
     plan = new_plan
     buy_state, buy_ctx = state, ctx
     if state == "outpost" then
-        local ok_d, docked = pcall(outpost.is_docked_at_outpost)
-        buy_docked = ok_d and docked == true
+        if not outpost_ok then
+            buy_docked = nil
+        else
+            local ok_d, docked = pcall(outpost.is_docked_at_outpost)
+            if ok_d then
+                buy_docked = docked == true
+            else
+                log_error_once("Buy.docked", docked)
+                buy_docked = nil
+            end
+        end
     else
         buy_docked = false
     end
@@ -1981,8 +1992,8 @@ end
 -- and prefs version, never starting a count.
 local function below_desired_note(texts)
     if not win.is_amounts_enabled() or win.item_prefs == nil then return "" end
-    local rows, rows_by_pid, count_seq = win.counted()
-    if rows == nil then return "" end
+    local rows, rows_by_pid, count_seq, skipped = win.counted()
+    if rows == nil or (skipped or 0) > 0 then return "" end
     local ok, pver = pcall(win.item_prefs.version)
     if not ok then return "" end
     if note_cache ~= nil and note_cache.seq == count_seq and note_cache.pver == pver and note_cache.rows == rows
@@ -2054,6 +2065,8 @@ function M.on_open()
     owned_request, owned_failed = nil, nil
 end
 
+M.is_on = buying_on
+
 -- Once a frame while a window is open: hidden while BuyingEnabled is off; greyed with why when no purchase may be made
 -- now (step_buy_status).
 function M.state(now)
@@ -2073,7 +2086,11 @@ function M.state(now)
     if buy_state == "ok" then return "ok", tip, below_desired_note(texts) end
     local note
     if buy_state == "outpost" then
-        note = buy_docked and texts.buy_note.no_store or texts.buy_note.outpost
+        if buy_docked == nil then
+            note = texts.buy_note.unavailable
+        else
+            note = buy_docked and texts.buy_note.no_store or texts.buy_note.outpost
+        end
     else
         note = texts.buy_note[buy_state] or texts.buy_note.unavailable
     end
@@ -2149,7 +2166,7 @@ function M.install(window)
     reads_done, reads_failed = 0, 0
     materials.install(win)
     buy.install(win.try)
-    pcall(outpost.install)
+    outpost_ok = win.try("Buy.outpost", outpost.install) == true
     switches = win.find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
     delivery_setting = find_delivery()
     spend_setting = find_spend()

@@ -119,10 +119,10 @@ local function get_texts()
             note_missing_sub = text("qmoutpost.notemissingsub", "needs sub terminal"),
             note_missing_both = text("qmoutpost.notemissingboth", "needs outpost and sub terminals"),
             missing_outpost = text("qmoutpost.missingoutpost",
-                "Attach a Quartermaster Terminal at the outpost to use this tab."),
-            missing_sub = text("qmoutpost.missingsub", "Attach a Quartermaster Terminal on the submarine to use this tab."),
+                "Attach a Quartermaster Terminal at the outpost to use this screen."),
+            missing_sub = text("qmoutpost.missingsub", "Attach a Quartermaster Terminal on the submarine to use this screen."),
             missing_both = text("qmoutpost.missingboth",
-                "Attach a Quartermaster Terminal at the outpost and one on the submarine to use this tab."),
+                "Attach a Quartermaster Terminal at the outpost and one on the submarine to use this screen."),
             unavailable = text("qmoutpost.unavailable",
                 "The Transfer tab is off until the next load after an error. See the console (F3)."),
             side_take = text("qmoutpost.sidetake", "Take to sub"),
@@ -559,8 +559,6 @@ local function suggest_fill()
     if result == nil then return false end
     local counts = materials.state() == "done" and materials.counts() or nil
     local scale_name = materials.scale()
-    -- Quartermaster 0.4.0+ exposes materials.target (desired amounts + keep levels); 0.3.0 has only keep_level.
-    local has_target = type(materials.target) == "function"
     local out = needs.suggest({
         population = result.population, reactors = result.reactors, stations = result.stations, scale = keep_scale(),
         crew = result.crew, types = result.types,
@@ -568,11 +566,8 @@ local function suggest_fill()
         keep = function(pid)
             local n = counts ~= nil and counts[pid] or nil
             local mat = n ~= nil and materials.keep_level(n, scale_name) or nil
-            if has_target then
-                local target, custom = materials.target(pid, scale_name)
-                return target, custom, mat ~= nil
-            end
-            return mat, false, mat ~= nil
+            local target, custom = materials.target(pid, scale_name)
+            return target, custom, mat ~= nil
         end,
     })
     cart, split = { take = {}, send = {}, }, { take = {}, send = {}, }
@@ -715,6 +710,7 @@ end
 
 -- A finished transfer's message, naming the items found changed or gone at their re-check when there are any.
 local function report(job)
+    if QO.manager_tab ~= nil and QO.manager_tab.items_moved ~= nil then QO.manager_tab.items_moved() end
     local texts = get_texts()
     local values = { taken = job.taken, sent = job.sent, noroom = job.no_room, }
     local gone = (job.gone or 0) > 0 and (" " .. fill(texts.gone, { gone = job.gone, })) or ""
@@ -1187,6 +1183,8 @@ end
 function M.unavailable()
     return get_texts().unavailable
 end
+
+M.is_on = transfer_on
 
 -- Hidden only with OutpostTransfer off; greyed away from the own outpost or until a terminal is attached at the
 -- outpost and on the submarine; else ok.
