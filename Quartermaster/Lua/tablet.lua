@@ -3013,6 +3013,8 @@ local function tick(dt)
         if shown_items[id] == nil then
             amounts.leave_view(view)
             if view.item == nil or view.item.Removed == true then
+                -- Left as when put away: its open question is No, and its keys are given back.
+                try("removed", function() leave_tab(view) end)
                 views[id] = nil
             else
                 -- Put away (or deselected): the window opens on the Manifest the next time the tablet is held.
@@ -3036,6 +3038,8 @@ local function tick(dt)
         local view = views[id]
         if view ~= nil and (view.item == nil or view.item.Removed == true) then
             -- A new tablet reusing a removed one's ID (a new round) gets its own window.
+            local gone = view
+            try("removed", function() leave_tab(gone) end)
             view = nil
         end
         if view ~= nil and not view.closed and view.look ~= ui.look_version() then

@@ -1987,6 +1987,86 @@ return function(h)
             qm_frame(env)
         end
     end
+    run_test("TN34 Yes held from one Heal question into another: its release pays nothing; a new press pays", function()
+        local W, env = full_addon_world()
+        W.hurt(W.captain, { { 100, }, })
+        settle_view(env, W.view, "outpost")
+        local sv = W.view.outpost
+        sv.cmd.heal.button.OnClicked()
+        qm_frame(env)
+        sv.yes.button.OnButtonDown()
+        press_key(env, W, "N")
+        W.hurt(W.captain, { { 80, }, })
+        settle_view(env, W.view)
+        sv.cmd.heal.button.OnClicked()
+        qm_frame(env)
+        qm_frame(env)
+        eq("TN34 asked again", sv.prompt.text, "HEAL 1 CREW FOR 80 mk?")
+        sv.yes.button.OnClicked()
+        eq("TN34 the old press pays nothing", #W.paid, 0)
+        sv.yes.button.OnButtonDown()
+        sv.yes.button.OnClicked()
+        eq("TN34 a press on this question pays", table.concat(W.paid, ","), "80")
+    end)
+    -- Two held tablets, their windows settled.
+    local function two_tablets(opts)
+        local W, env = full_addon_world(opts)
+        W.hurt(W.captain, { { 100, }, })
+        local other = W.item(W.P.tablet, {
+            { _clr_type = "Barotrauma.Items.Components.Holdable", },
+            { _clr_type = "Barotrauma.Items.Components.ItemComponent", DrawHudWhenEquipped = true, GuiFrame = env.new_frame(), },
+        })
+        W.captain._held = { W.tablet, other, }
+        qm_frame(env)
+        return W, env, W.view, Quartermaster.tablet.get_views()[other.ID], other
+    end
+    run_test("TN35 a tablet removed while its window asks to heal: answered No, its keys given back, though another "
+        .. "tablet's window stays open", function()
+        for _, reused in ipairs({ false, true, }) do
+            local W, env, first, second, other = two_tablets()
+            settle_view(env, second, "outpost")
+            second.outpost.cmd.heal.button.OnClicked()
+            qm_frame(env)
+            check("TN35 asking", Quartermaster.outpost_menu.get_state().question ~= nil)
+            other.Removed = true
+            W.captain._held = { W.tablet, }
+            if reused then -- a new tablet with the removed one's ID
+                local new = W.item(W.P.tablet, {
+                    { _clr_type = "Barotrauma.Items.Components.Holdable", },
+                    { _clr_type = "Barotrauma.Items.Components.ItemComponent", DrawHudWhenEquipped = true,
+                        GuiFrame = env.new_frame(), },
+                })
+                new.ID = other.ID
+                W.captain._held = { W.tablet, new, }
+            end
+            press_key(env, W, "Y")
+            qm_frame(env)
+            local label = "TN35 " .. (reused and "its ID reused" or "removed")
+            eq(label .. ": nothing paid, answered No", #W.paid .. "/"
+                .. tostring(Quartermaster.outpost_menu.get_state().question) .. "/" .. outpost_log(),
+                "0/nil/Nobody was healed.")
+            eq(label .. ": the other window stays", first.tab .. "/" .. tostring(first.closed == true), "manifest/false")
+            eq(label .. ": key 1 is the hotbar's", press_key(env, W, "D1"), true)
+        end
+    end)
+    run_test("TN36 Outpost and Manage open in two windows: the one with an open question has the keys, whichever is drawn "
+        .. "last", function()
+        for _, swap in ipairs({ false, true, }) do
+            local W, env, first, second = two_tablets({ manager_commands = true, })
+            local menu_view, manage_view = first, second
+            if swap then menu_view, manage_view = second, first end
+            settle_view(env, menu_view, "outpost")
+            settle_view(env, manage_view, "manager")
+            menu_view.outpost.cmd.heal.button.OnClicked()
+            qm_frame(env)
+            qm_frame(env)
+            local label = "TN36 " .. (swap and "swapped" or "in order")
+            press_key(env, W, "D1")
+            eq(label .. ": key 1 collects no taxes", W.balance, 1240)
+            press_key(env, W, "Y")
+            eq(label .. ": Y answers the question", table.concat(W.paid, ","), "100")
+        end
+    end)
     run_test("TN31 items moved by a transfer while a synced read is in progress: that read is dropped and synced again",
         function()
             local W, env, tab = menu_mid_read()

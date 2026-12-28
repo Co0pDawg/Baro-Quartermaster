@@ -29,7 +29,9 @@ local header_status, header_version, status_at = nil, 0, nil -- { docked, locati
 local stat_cache = nil -- cached status columns and formatted lines (zero alloc while unchanged)
 local lines_cache = nil -- cached menu line descriptors and keys (zero alloc while unchanged)
 local log, log_version = {}, 0
-local question = nil -- { view, tab, text, offer, cancel, shown, drawn, drawn_offer, click_offer, click_set }
+local question = nil -- { view, tab, text, offer, cancel, shown, drawn, drawn_offer }
+-- The last press of Yes: the question it was made on and the offer drawn then (nil once its click has come).
+local pressed_question, pressed_offer = nil, nil
 local warned = {}
 local last_lines = nil -- the menu's current line descriptors (for picking by index and tests)
 
@@ -375,15 +377,17 @@ end
 
 local function on_yes_down()
     local q = question
-    if q == nil or not q.drawn then return end
-    q.click_set = true
-    q.click_offer = q.drawn_offer
+    if q == nil then return end
+    pressed_question, pressed_offer = q, q.drawn_offer
 end
 
+-- A click ends a press: one made on an earlier question (held while that was answered No and another asked) answers
+-- nothing.
 local function answer_yes_click()
-    local q = question
-    if q == nil or not (q.click_set or q.shown == true) then return end
-    confirm_question(q, q.drawn_offer, q.click_offer)
+    local q, on, offer = question, pressed_question, pressed_offer
+    pressed_question, pressed_offer = nil, nil
+    if q == nil or not q.drawn or (on ~= nil and on ~= q) or (on == nil and q.shown ~= true) then return end
+    confirm_question(q, q.drawn_offer, offer)
 end
 
 local function answer_yes_key()
@@ -431,7 +435,7 @@ local function pick(view, i)
             return
         end
         question = { view = view, tab = tab, text = q_text, offer = offer, cancel = cancel_text, shown = false,
-            drawn = false, drawn_offer = nil, click_offer = nil, click_set = false, }
+            drawn = false, drawn_offer = nil, }
         return
     end
     if win.show_tab(view, tab.id) ~= true then
@@ -597,7 +601,7 @@ function M.on_close(view)
 end
 
 function M.round_end()
-    question = nil
+    question, pressed_question, pressed_offer = nil, nil, nil
     header_status, header_version, status_at = nil, header_version + 1, nil
     reset_caches()
     log, log_version = {}, log_version + 1
