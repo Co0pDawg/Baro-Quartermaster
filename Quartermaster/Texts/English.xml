@@ -37,7 +37,7 @@
   <quartermaster.newtooltip>Show only items gained since you last marked them seen.</quartermaster.newtooltip>
   <quartermaster.markall>Mark all seen</quartermaster.markall>
   <quartermaster.markallsure>Sure?</quartermaster.markallsure>
-  <quartermaster.markalltooltip>Mark everything currently shown on the Manifest as seen.</quartermaster.markalltooltip>
+  <quartermaster.markalltooltip>Mark everything aboard as seen, also what the search or category hides.</quartermaster.markalltooltip>
   <quartermaster.markseen>Mark seen</quartermaster.markseen>
   <quartermaster.newcount>[count] new</quartermaster.newcount>
   <quartermaster.newempty>Nothing new since you last marked everything seen.</quartermaster.newempty>

@@ -821,6 +821,8 @@ local function run_suite(h)
                 + 2 * Quartermaster.tablet.PLACE_BUTTON_WIDTH)))
 
         -- Switch to Outpost place: New, Mark all seen, and +n hidden; full list shows; search width = PLACE_SEARCH_WIDTH!
+        mark_btn.OnClicked()
+        eq("NI9 Mark all seen armed", mark_btn.Text.Value, "Sure?")
         out_b.OnClicked()
         qm_think(env)
         eq("NI9 on Outpost: New hidden", new_btn.Visible, false)
@@ -834,6 +836,7 @@ local function run_suite(h)
         sub_b.OnClicked()
         qm_think(env)
         eq("NI9 back on Submarine: New visible", new_btn.Visible, true)
+        eq("NI9 back on Submarine: Mark all seen no longer armed", mark_btn.Text.Value, "Mark all seen")
         eq("NI9 back on Submarine: New view still filters to wire", qm_row_pids(view), "wire")
 
         -- Per-window independence: open a second window (hotkey) while held tablet has New on; hotkey starts with New off!
@@ -1130,9 +1133,295 @@ local function run_suite(h)
         eq("NI16 the bought wires", qm_row_text(view, "wire", "qm_new_badge"), "")
         eq("NI16 the bought tool", qm_row_text(view, "weldingtool", "qm_new_badge"), "")
         eq("NI16 the revolver is seen", qm_row_text(view, "revolver", "qm_new_badge"), "")
-        -- A type the rows marked do not list keeps its baseline.
-        ni.mark_all_seen({})
-        eq("NI16 nothing listed: nothing becomes new", W.new("wire") + W.new("revolver"), 0)
+    end)
+
+    -- A home_world with the tablet's window open on n copies of the seen "hammerheadribs". W.ribs(n) puts n more
+    -- aboard, W.use(n) removes n, W.badge(pid) is a row's +n, W.mark(all) marks all or the ribs as the window's buttons
+    -- do (the rows it shows), W.buy(prefab, qty) is delivered at once.
+    local function mark_world(seed, n)
+        local W, env, ni = home_world(seed)
+        local prefab, aboard, count = W.prefab("hammerheadribs", "Hammerhead Ribs", QM_CAT.Misc), {}, 0
+        function W.ribs(more, q)
+            for _ = 1, more do
+                count = count + 1
+                aboard[count] = W.add_sub_item(prefab, q or 0)
+            end
+        end
+        function W.use(less)
+            for _ = 1, less do
+                local used = aboard[count]
+                used.Removed = true
+                count = count - 1
+            end
+        end
+        W.rib_prefab = prefab
+        W.ribs(n)
+        W.fire_round_start()
+        W.settle_opening(30)
+        W.hold(W.captain, W.tablet)
+        W.rescan()
+        local view = qm_tablet_view(W)
+        W.view = view
+        function W.badge(pid) return qm_row_text(view, pid or "hammerheadribs", "qm_new_badge") end
+        function W.mark(all)
+            if all then return ni.mark_all_seen(view.rendered_rows) end
+            for _, row in ipairs(view.rendered_rows) do
+                if row.pid == "hammerheadribs" then return ni.mark_pid_seen(row) end
+            end
+            return false
+        end
+        function W.buy(bought, qty, crates)
+            W.purchase({ { pid = string.lower(tostring(bought.Identifier)), prefab = bought, qty = qty, immediate = true, }, },
+                nil, crates and function()
+                    local new = {}
+                    for i = 1, crates do new[i] = W.add_sub_item(W.P.toolbox, 0) end
+                    ni.credit_delivery(make_iter(new), {})
+                end or nil)
+        end
+        return W, env, ni
+    end
+
+    run_test("NI19 marking: what was used up before the mark no longer hides loot after it, now and next round", function()
+        for _, all in ipairs({ true, false, }) do
+            local name = all and "NI19 mark all: " or "NI19 mark one: "
+            local W = mark_world(all and "NET_A" or "NET_B", 11)
+            eq(name .. "11 seen", W.badge(), "")
+            W.use(8)
+            W.rescan()
+            W.mark(all)
+            W.ribs(5)
+            W.rescan()
+            eq(name .. "8 used, 5 looted", W.badge(), "+5")
+            W.save_game(false)
+            W.fire_round_end()
+            W.fire_round_start()
+            W.settle_opening(30)
+            W.rescan()
+            eq(name .. "after a save and the next round", W.badge(), "+5")
+        end
+        -- All of a type used: the rows no longer list it.
+        local W = mark_world("NET_C", 4)
+        W.use(4)
+        W.rescan()
+        W.mark(true)
+        W.ribs(3)
+        W.rescan()
+        eq("NI19 mark all: all 4 used, 3 looted", W.badge(), "+3")
+        -- A variant all used, its type still shown.
+        W = mark_world("NET_D", 2)
+        W.ribs(3, 2)
+        W.fire_round_start()
+        W.settle_opening(30)
+        W.use(3)
+        W.rescan()
+        W.mark(false)
+        W.ribs(2, 2)
+        W.rescan()
+        eq("NI19 mark one: a quality all used, 2 looted", W.badge(), "+2")
+    end)
+
+    run_test("NI20 marking: goods and crates delivered since the rows were counted stay seen, however the counts fall",
+        function()
+        for _, all in ipairs({ true, false, }) do
+            local name = all and "NI20 mark all: " or "NI20 mark one: "
+            local W, env = mark_world(all and "CREDIT_A" or "CREDIT_B", 2)
+            W.buy(W.rib_prefab, 3, all and 1 or nil)
+            W.mark(all)
+            W.rescan()
+            eq(name .. "bought, marked before the next count", W.badge() .. W.badge("toolbox"), "")
+            W.ribs(1)
+            W.rescan()
+            eq(name .. "a loot after that", W.badge(), "+1")
+            W.mark(all)
+            -- Bought while a count of the window's runs: it starts again.
+            for _ = 1, 200 do W.add_sub_item(W.P.round, 0) end
+            W.rescan()
+            env.now = env.now + Quartermaster.tablet.REFRESH_INTERVAL + 0.1
+            qm_frame(env)
+            check(name .. "a count runs", Quartermaster.tablet.is_scanning())
+            W.buy(W.rib_prefab, 3)
+            qm_think(env)
+            W.mark(all)
+            W.rescan()
+            eq(name .. "bought while a count ran, marked after it", W.badge(), "")
+            env.now = env.now + Quartermaster.tablet.REFRESH_INTERVAL + 0.1
+            qm_frame(env)
+            W.buy(W.rib_prefab, 3)
+            W.mark(all)
+            qm_think(env)
+            W.rescan()
+            eq(name .. "bought while a count ran, marked at once", W.badge(), "")
+            -- Bought while the count reads the crew, so the same count would find the goods aboard.
+            local security, real_find = W.security.Inventory, W.security.Inventory.FindAllItems
+            security.FindAllItems = function()
+                local list = {}
+                for i = 1, 100 do list[i] = W.item(W.P.round, { { _clr_type = QM_COMP .. "Pickable", }, }, {}) end
+                return make_iter(list)
+            end
+            env.now = env.now + Quartermaster.tablet.REFRESH_INTERVAL + 0.1
+            qm_frame(env)
+            check(name .. "the crew's items are read", Quartermaster.tablet.is_scanning())
+            W.buy(W.rib_prefab, 3)
+            security.FindAllItems = real_find
+            qm_think(env)
+            eq(name .. "bought while the crew was read", W.badge(), "")
+            W.mark(all)
+            W.rescan()
+            -- As many used as bought: the next count shows the same rows, now newer than the purchase.
+            W.buy(W.rib_prefab, 2)
+            W.use(2)
+            W.rescan()
+            W.mark(all)
+            W.ribs(2)
+            W.rescan()
+            eq(name .. "an unchanged count, marked, 2 looted", W.badge(), "+2")
+        end
+    end)
+
+    run_test("NI21 a purchase leaves the +n shown as it is, until the next count too", function()
+        local W, env = mark_world("DIP", 2)
+        W.ribs(4)
+        W.rescan()
+        eq("NI21 looted", W.badge(), "+4")
+        W.buy(W.rib_prefab, 3)
+        for _ = 1, 3 do qm_frame(env) end
+        eq("NI21 right after the purchase", W.badge(), "+4")
+        W.rescan()
+        eq("NI21 after the next count", W.badge(), "+4")
+        -- As many used as bought in one interval: the rows are the same, the net gain is not.
+        W.buy(W.rib_prefab, 3)
+        W.use(3)
+        W.rescan()
+        eq("NI21 3 bought and 3 used", W.badge(), "+1")
+    end)
+
+    run_test("NI22 the switch off and on: nothing gained while off is new, what was new stays; off, one count and no more",
+        function()
+        local W, env, ni = mark_world("OFF_A", 2)
+        local switch = env.settings.ManifestNew
+        local function turn(on)
+            switch.Value = on
+            W.pass_time(2)
+        end
+        W.ribs(2)
+        W.rescan()
+        eq("NI22 +2 before", W.badge(), "+2")
+        W.put_away(W.captain)
+        qm_frame(env)
+        local scans, store = W.sub_scans, env.settings.ManifestUnseen.Value
+        turn(false)
+        check("NI22 off: frozen", ni.get_frozen() ~= nil)
+        eq("NI22 off: one count", W.sub_scans, scans + 1)
+        local real_map, reads = Game.GameSession.Campaign.Map, 0
+        Game.GameSession.Campaign.Map = setmetatable({}, { __index = function(_, k)
+            if k == "Seed" then reads = reads + 1 end
+            return real_map[k]
+        end, })
+        W.pass_time(2)
+        Game.GameSession.Campaign.Map = real_map
+        eq("NI22 off: the campaign not read either", reads, 0)
+        W.buy(W.P.wire, 6, 1)
+        W.add_sub_item(W.P.revolver, 0)
+        W.set_at_home(true)
+        for _ = 1, 7 do W.add_sub_item(W.P.knife, 0) end
+        W.set_at_home(false)
+        W.save_game(false)
+        eq("NI22 off: no more counts, a save's neither", W.sub_scans, scans + 1)
+        eq("NI22 off: nothing written", env.settings.ManifestUnseen.Value, store)
+        local function gained()
+            return W.new("wire") + W.new("toolbox") + W.new("revolver") + W.new("divingknife")
+        end
+        switch.Value = true
+        qm_frame(env)
+        eq("NI22 on, at once: the +2", W.new("hammerheadribs"), 2)
+        eq("NI22 on, at once: nothing else", gained(), 0)
+        W.pass_time(3)
+        eq("NI22 on: no longer frozen", ni.get_frozen(), nil)
+        eq("NI22 on: the +2", W.new("hammerheadribs"), 2)
+        eq("NI22 on: nothing else", gained(), 0)
+        W.ribs(1)
+        W.add_sub_item(W.P.wire, 0)
+        eq("NI22 on: counting again", W.new("hammerheadribs") + W.new("wire"), 4)
+    end)
+
+    run_test("NI23 the switch and home together: frozen until both are over", function()
+        local W, env, ni = mark_world("OFF_B", 2)
+        local switch = env.settings.ManifestNew
+        W.ribs(2)
+        W.set_at_home(true)
+        -- Off at home, left, on.
+        switch.Value = false
+        W.pass_time(2)
+        W.add_sub_item(W.P.wire, 0)
+        W.set_at_home(false)
+        W.add_sub_item(W.P.wire, 0)
+        check("NI23 left while off: still frozen", ni.get_frozen() ~= nil)
+        switch.Value = true
+        W.pass_time(2)
+        eq("NI23 on: over", ni.get_frozen(), nil)
+        eq("NI23 on: the loot is new, the rest not", W.new("hammerheadribs") * 10 + W.new("wire"), 20)
+        -- Off away, on at home, left.
+        switch.Value = false
+        W.pass_time(2)
+        W.add_sub_item(W.P.wire, 0)
+        W.at_home = true
+        switch.Value = true
+        W.pass_time(2)
+        check("NI23 on at home: still frozen", ni.get_frozen() ~= nil)
+        W.add_sub_item(W.P.wire, 0)
+        W.set_at_home(false)
+        eq("NI23 left: over", ni.get_frozen(), nil)
+        eq("NI23 left: the loot is new, the rest not", W.new("hammerheadribs") * 10 + W.new("wire"), 20)
+    end)
+
+    run_test("NI24 the switch turned before a count ends, and a round that starts off", function()
+        local W, env, ni = mark_world("OFF_C", 2)
+        local switch = env.settings.ManifestNew
+        for _ = 1, 200 do W.add_sub_item(W.P.round, 0) end
+        W.rescan()
+        W.mark(true)
+        W.put_away(W.captain)
+        W.pass_time(2)
+        W.ribs(1)
+        -- Off and on again before the count of it ends: as if never off, a purchase meanwhile seen all the same.
+        switch.Value = false
+        qm_frame(env)
+        eq("NI24 off: its count runs", ni.get_frozen(), nil)
+        W.buy(W.P.wire, 6)
+        W.ribs(1)
+        switch.Value = true
+        W.pass_time(2)
+        eq("NI24 off and on at once: never frozen", ni.get_frozen(), nil)
+        eq("NI24 off and on at once: 2 looted, the purchase seen", W.new("hammerheadribs") * 10 + W.new("wire"), 20)
+        -- A purchase while the count runs, then off for good.
+        switch.Value = false
+        qm_frame(env)
+        W.buy(W.P.wire, 6)
+        W.pass_time(2)
+        check("NI24 off: frozen", ni.get_frozen() ~= nil)
+        -- On and off again before that count ends: still frozen.
+        W.add_sub_item(W.P.knife, 0)
+        switch.Value = true
+        qm_frame(env)
+        switch.Value = false
+        W.pass_time(2)
+        check("NI24 on and off at once: still frozen", ni.get_frozen() ~= nil)
+        switch.Value = true
+        W.pass_time(2)
+        eq("NI24 on: the 2 looted, no purchase, no knife",
+            W.new("hammerheadribs") * 100 + W.new("wire") * 10 + W.new("divingknife"), 200)
+        W.save_game(false)
+        -- A round that starts off: nothing counted until on, then the opening count with the stored amounts.
+        switch.Value = false
+        W.fire_round_end()
+        W.fire_round_start()
+        W.add_sub_item(W.P.knife, 0)
+        W.pass_time(2)
+        eq("NI24 started off: no baseline", (ni.get_baseline()), nil)
+        switch.Value = true
+        W.settle_opening(30)
+        qm_frame(env)
+        eq("NI24 on: the stored 2, and what was aboard is seen", W.new("hammerheadribs") * 10 + W.new("divingknife"), 20)
     end)
 
     run_test("NI17 a next round without roundStart starts from the save, and the save after the round's end still has the "
@@ -1198,6 +1487,8 @@ local function run_suite(h)
         eq("NI10 newbutton", english:match("<quartermaster%.newbutton>([^<]+)</"), "New")
         eq("NI10 markall", english:match("<quartermaster%.markall>([^<]+)</"), "Mark all seen")
         eq("NI10 markallsure", english:match("<quartermaster%.markallsure>([^<]+)</"), "Sure?")
+        eq("NI10 markalltooltip", english:match("<quartermaster%.markalltooltip>([^<]+)</"),
+            "Mark everything aboard as seen, also what the search or category hides.")
         eq("NI10 markseen", english:match("<quartermaster%.markseen>([^<]+)</"), "Mark seen")
         eq("NI10 newcount", english:match("<quartermaster%.newcount>([^<]+)</"), "[count] new")
         eq("NI10 newempty", english:match("<quartermaster%.newempty>([^<]+)</"),

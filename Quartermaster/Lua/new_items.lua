@@ -7,7 +7,8 @@
 -- deferred purchases, mission cargo, hired crew gear and sub switches are covered by the opening count at round start.
 -- At the player's own outpost ("home": the predicate an add-on registers with set_home; none, never home) nothing can
 -- become new: arriving freezes the new amounts, and until the crew has left a type's new amount is the frozen one, at
--- most what is aboard. Leaving makes everything else aboard the baseline.
+-- most what is aboard. Leaving makes everything else aboard the baseline. The switch (is_enabled) turned off in a round
+-- freezes them the same way until it is on again, so nothing gained while off is new.
 -- Loaded by tablet.lua via dofile. Client-side only.
 -- luacheck: read globals Quartermaster ConfigService SettingBase Hook Game LuaUserData
 
@@ -34,11 +35,15 @@ local store_setting = nil -- ISettingBase<string> for ManifestUnseen when found 
 local campaigns = {} -- array of { seed = string, unseen = { [key] = n } }, most recently saved first, max MAX_CAMPAIGNS
 local baseline = nil -- { [key] = n } for the current round, nil until opening count completes
 local baseline_seed = nil -- campaign seed that baseline belongs to
-local frozen = nil -- { [key] = n } new amounts as the crew arrived home; not nil: they replace the baseline's (new_of)
+-- The deliveries put in the baseline, numbered: rows counted before one lack its goods (M.rows_counted). credits:
+-- { [key] = { { seq, qty }, ... } } of the current round; credit_seq: the last one's number, never reset in a load.
+local credits, credit_seq = {}, 0
+-- { [key] = n } new amounts as the crew arrived home or the switch went off; not nil: they replace the baseline's (new_of)
+local frozen = nil
 local home_fn = nil -- set_home's predicate
 local home, home_at = false, nil -- its last answer in this round, and when it was asked
--- The frame-budgeted manifest.new_pass in flight: the opening count (no baseline yet), the arrival's (home, nothing
--- frozen yet) or the departure's (away, still frozen).
+-- The frame-budgeted manifest.new_pass in flight: the opening count (no baseline yet), the arrival's (home or off, nothing
+-- frozen yet) or the departure's (away and on, still frozen).
 local scan = nil
 local scan_seed = nil
 local retry_at = nil -- clock time to retry after an incomplete count
@@ -354,6 +359,7 @@ local function drop_baseline()
     local had = baseline ~= nil or scan ~= nil
     baseline = nil
     baseline_seed = nil
+    credits = {}
     frozen = nil
     home, home_at = false, nil
     drop_scan()
@@ -388,17 +394,41 @@ local function poll_home(now)
     home = ok and at_home == true
 end
 
--- The new copies of a key with n aboard.
-local function new_of(key, n)
+-- A delivery of qty copies of a key: seen.
+local function credit(key, qty)
+    credit_seq = credit_seq + 1
+    local list = credits[key]
+    if list == nil then
+        list = {}
+        credits[key] = list
+    end
+    list[#list + 1] = { credit_seq, qty, }
+    if baseline ~= nil then baseline[key] = (baseline[key] or 0) + qty end
+end
+
+-- The copies of a key delivered after the credit numbered mark.
+local function credited_since(key, mark)
+    local list = credits[key]
+    if list == nil or mark >= credit_seq then return 0 end
+    local n = 0
+    for i = #list, 1, -1 do
+        if list[i][1] <= mark then break end
+        n = n + list[i][2]
+    end
+    return n
+end
+
+-- The new copies of a key with n aboard when the credit numbered mark was the last.
+local function new_of(key, n, mark)
     if frozen ~= nil then return math.min(frozen[key] or 0, n) end
-    return math.max(0, n - (baseline[key] or 0))
+    return math.max(0, n + credited_since(key, mark) - (baseline[key] or 0))
 end
 
 -- { [key] = new copies above 0 } of a count.
 local function new_amounts(counts)
     local out = {}
     for key, n in pairs(counts) do
-        local new = new_of(key, n)
+        local new = new_of(key, n, credit_seq)
         if new > 0 then out[key] = new end
     end
     return out
@@ -457,7 +487,8 @@ end
 
 -- Purchase patches (Barotrauma.CargoManager.PurchaseItems, Before + After) ----------------------------------------
 -- Reads DeliverImmediately quantities from GetPurchasedItems(storeIdentifier, false) before and after PurchaseItems,
--- crediting the difference to baseline[pid, variant 0]. Covers both the vanilla store and buy.lua in one path.
+-- crediting the difference to baseline[pid, variant 0]. Covers both the vanilla store and buy.lua in one path. With the
+-- switch off too: the count that freezes the new amounts may be running, and the rows shown once on may be older.
 
 local function read_immediate_purchases(cm, store_id)
     local out = {}
@@ -478,7 +509,6 @@ end
 
 local function handle_purchase_before(instance, ptable)
     pending_purchase = nil
-    if not is_enabled() then return end
     local seed = campaign_key()
     if seed == nil or instance == nil or ptable == nil then return end
     local store_id = ptable["storeIdentifier"]
@@ -493,7 +523,7 @@ end
 local function handle_purchase_after(instance)
     local pending = pending_purchase
     pending_purchase = nil
-    if pending == nil or not is_enabled() then return end
+    if pending == nil then return end
     local seed = campaign_key()
     if seed == nil or seed ~= pending.seed or instance == nil then return end
     local after = read_immediate_purchases(instance, pending.store_id)
@@ -506,14 +536,13 @@ local function handle_purchase_after(instance)
         end
     end
     if deltas == nil then return end
-    -- A count in flight starts again, so it has the delivered items; the opening one has no baseline to credit yet.
+    -- A count in flight starts again, so it has the delivered items (new crates too: credit_delivery runs inside this
+    -- purchase).
     if scan ~= nil then drop_scan() end
-    if baseline == nil or baseline_seed ~= seed then return end
+    if baseline ~= nil and baseline_seed ~= seed then return end
     for pid, diff in pairs(deltas) do
         local key = M.item_key(pid, 0)
-        if key ~= nil then
-            baseline[key] = (baseline[key] or 0) + diff
-        end
+        if key ~= nil then credit(key, diff) end
     end
     version = version + 1
 end
@@ -537,7 +566,7 @@ end
 -- holding both the spawned bought items and any newly created cargo crates). Subtracting the delivered PurchasedItem
 -- quantities leaves only the newly spawned crates, avoiding double-counting bought items.
 function M.credit_delivery(spawned, items)
-    if spawned == nil or not is_enabled() then return end
+    if spawned == nil then return end
     local seed = campaign_key()
     if seed == nil then return end
     local bought = {}
@@ -573,12 +602,8 @@ function M.credit_delivery(spawned, items)
             end
         end
     end
-    if crates == nil then return end
-    if scan ~= nil then drop_scan() end
-    if baseline == nil or baseline_seed ~= seed then return end
-    for key, qty in pairs(crates) do
-        baseline[key] = (baseline[key] or 0) + qty
-    end
+    if crates == nil or baseline ~= nil and baseline_seed ~= seed then return end
+    for key, qty in pairs(crates) do credit(key, qty) end
     version = version + 1
 end
 
@@ -609,8 +634,9 @@ function M.set_home(fn)
     home_at = nil
 end
 
--- A complete count: the opening one sets the baseline from the stored unseen counts, the arrival's freezes the new
--- amounts and the departure's turns the frozen ones into the baseline. A round that starts home is frozen at once.
+-- A complete count: the opening one sets the baseline from the stored unseen counts, the arrival's (or the switch-off's)
+-- freezes the new amounts and the departure's (or the switch-on's) turns the frozen ones into the baseline. A round that
+-- starts home is frozen at once.
 local function use_counts(counts, seed)
     if baseline == nil then
         baseline = baseline_for(counts, stored_unseen_for(seed))
@@ -630,15 +656,13 @@ end
 function M.tick(now, tablet_stepped_pass)
     check_round_over()
     frame_seed = nil
-    if not is_enabled() then
-        if scan ~= nil or retry_at ~= nil or pending_purchase ~= nil then
-            drop_scan()
-            pending_purchase = nil
-        end
+    local on = is_enabled()
+    if not on and (baseline == nil or frozen ~= nil) then
+        if scan ~= nil or retry_at ~= nil then drop_scan() end
         return
     end
     local seed = campaign_key()
-    frame_seed = seed
+    if on then frame_seed = seed end
     if seed == nil then
         if Game == nil or Game.GameSession == nil then
             if baseline ~= nil or scan ~= nil or round_started then
@@ -660,7 +684,7 @@ function M.tick(now, tablet_stepped_pass)
     if baseline ~= nil and round_over ~= nil then return end
     if baseline == nil and not is_round_running() then return end
     poll_home(now)
-    if baseline ~= nil and home == (frozen ~= nil) then
+    if baseline ~= nil and (home or not on) == (frozen ~= nil) then
         if scan ~= nil or retry_at ~= nil then drop_scan() end
         return
     end
@@ -705,62 +729,96 @@ function M.version()
     return version
 end
 
+-- The number of the last delivery: a window's count notes it as it starts, and starts again when it has changed.
+function M.credit_mark()
+    return credit_seq
+end
+
+-- rows (a complete window count's, or the same rows shown on after a count that found no change) were counted by a pass
+-- that started at credit_mark() == mark. Kept on the rows and each row, one table for all of them.
+function M.rows_counted(rows, mark)
+    local counted = rows.counted
+    if counted == nil then
+        counted = { mark = mark, }
+        rows.counted = counted
+        for i = 1, #rows do rows[i].counted = counted end
+    elseif counted.mark ~= mark then
+        counted.mark = mark
+        version = version + 1
+    end
+end
+
+-- The mark of rows or a row; none noted: just counted.
+local function mark_of(shown)
+    return shown.counted ~= nil and shown.counted.mark or credit_seq
+end
+
 -- Total new copies across every variant of row (0 when inactive, counting, or 0 row), kept on the row until the version
 -- changes: each count makes new rows, and the list asks for every row's several times a redraw. Reads no game object
--- (frame_seed).
+-- (frame_seed). A delivery the row was counted before changes nothing (credited_since).
 function M.row_new(row)
     if baseline == nil or frame_seed ~= baseline_seed then return 0 end
     if row == nil or row.total == 0 or row.by_variant == nil then return 0 end
     if row.new_version == version then return row.new_count end
     local pid_lower = norm_pid(row.pid)
     if pid_lower == nil then return 0 end
-    local total = 0
+    local total, mark = 0, mark_of(row)
     for v, n in pairs(row.by_variant) do
         if type(n) == "number" and n > 0 then
-            total = total + new_of(M.item_key(pid_lower, v), n)
+            total = total + new_of(M.item_key(pid_lower, v), n, mark)
         end
     end
     row.new_count, row.new_version = total, version
     return total
 end
 
--- Marks the copies row shows seen: per variant the baseline rises to them (never falls, so a purchase credited since the
--- row was counted stays).
-local function mark_row(row)
-    local pid_lower = row ~= nil and row.by_variant ~= nil and norm_pid(row.pid) or nil
-    if pid_lower == nil then return end
-    for v, n in pairs(row.by_variant) do
-        if type(n) == "number" and n > 0 then
-            local key = M.item_key(pid_lower, v)
-            baseline[key] = math.max(baseline[key] or 0, n)
+-- Marks seen what shown_rows show: every key's baseline (pid, lower case: only that item type's) becomes the copies they
+-- count and those delivered since they were counted, so a type or variant they do not list keeps its deliveries alone.
+-- Frozen, none of those stays frozen, a type now all at the outpost included: brought back, it is not new.
+local function mark_seen(shown_rows, mark, pid)
+    local prefix = pid ~= nil and pid .. "\0" or ""
+    local function ours(key) return key:sub(1, #prefix) == prefix end
+    for key in pairs(baseline) do
+        if ours(key) then baseline[key] = nil end
+    end
+    for key in pairs(credits) do
+        local n = ours(key) and credited_since(key, mark) or 0
+        if n > 0 then baseline[key] = n end
+    end
+    for i = 1, #shown_rows do
+        local row = shown_rows[i]
+        local row_pid = row ~= nil and row.by_variant ~= nil and norm_pid(row.pid) or nil
+        if row_pid ~= nil then
+            for v, n in pairs(row.by_variant) do
+                if type(n) == "number" and n > 0 then
+                    local key = M.item_key(row_pid, v)
+                    baseline[key] = (baseline[key] or 0) + n
+                end
+            end
         end
     end
+    if frozen ~= nil then
+        for key in pairs(frozen) do
+            if ours(key) then frozen[key] = nil end
+        end
+    end
+    version = version + 1
 end
 
--- Marks shown_rows (what is currently shown on screen, not a newer scan) seen, whatever the search or category. Home,
--- nothing stays frozen, a type now all at the outpost included: brought back, it is not new. Never writes the store.
+-- Marks everything seen as shown_rows count it (the rows on screen, not a newer scan), whatever the search or category.
+-- Never writes the store.
 function M.mark_all_seen(shown_rows)
     if not is_enabled() or baseline == nil or shown_rows == nil then return false end
     if campaign_key() ~= baseline_seed then return false end
-    for i = 1, #shown_rows do mark_row(shown_rows[i]) end
-    if frozen ~= nil then frozen = {} end
-    version = version + 1
+    mark_seen(shown_rows, mark_of(shown_rows), nil)
     return true
 end
 
--- Marks one row (as currently shown on screen) seen; home, nothing of its item type stays frozen. Never writes the store.
+-- Marks one row's item type (every variant) seen as the row on screen counts it. Never writes the store.
 function M.mark_pid_seen(row)
-    if not is_enabled() or baseline == nil or row == nil or row.pid == nil then return false end
+    if not is_enabled() or baseline == nil or row == nil or norm_pid(row.pid) == nil then return false end
     if campaign_key() ~= baseline_seed then return false end
-    mark_row(row)
-    if frozen ~= nil then
-        -- The item type's other variants too, now all at the outpost.
-        local prefix = norm_pid(row.pid) .. "\0"
-        for key in pairs(frozen) do
-            if key:sub(1, #prefix) == prefix then frozen[key] = nil end
-        end
-    end
-    version = version + 1
+    mark_seen({ row, }, mark_of(row), norm_pid(row.pid))
     return true
 end
 
@@ -814,6 +872,7 @@ function M.install(opts)
     campaigns = {}
     baseline = nil
     baseline_seed = nil
+    credits, credit_seq = {}, 0
     frozen = nil
     home_fn, home, home_at = nil, false, nil
     drop_scan()

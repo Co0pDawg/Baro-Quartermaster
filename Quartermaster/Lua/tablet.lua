@@ -449,7 +449,7 @@ local function get_texts()
             mark_all = text("quartermaster.markall", "Mark all seen"),
             mark_all_sure = text("quartermaster.markallsure", "Sure?"),
             mark_all_tooltip = text("quartermaster.markalltooltip",
-                "Mark everything currently shown on the Manifest as seen."),
+                "Mark everything aboard as seen, also what the search or category hides."),
             mark_seen = text("quartermaster.markseen", "Mark seen"),
             new_count = text("quartermaster.newcount", "[count] new"),
             new_empty = text("quartermaster.newempty", "Nothing new since you last marked everything seen."),
@@ -754,6 +754,8 @@ local function end_pass(now)
         count_failed = false
         rows_version = rows_version + 1
     end
+    -- The rows, new or the same, now count what was aboard as this pass started.
+    try("new_items.rows_counted", function() new_items.rows_counted(rows, done.credit_mark) end)
     if request ~= nil then request.state, request.seq, request.skipped = "done", count_seq, done.skipped end
     return done
 end
@@ -2713,7 +2715,6 @@ set_place = function(id)
     for _, view in ipairs(all_views()) do
         view.list.BarScroll = 0
         view.rendered_rows = nil
-        new_ui.reset_confirm(view)
     end
     try("Locate.place", function() locate.set_place(place_sub) end)
     update_place_device()
@@ -3556,7 +3557,8 @@ local function tick(dt)
         if menu_readers[tab] then tab_call(tab, "menu_read", now, true) end
     end
     last_menu_readers = menu_readers
-    if not manifest_needed then
+    -- A pass that started before a delivery starts again: it may have read only some of the goods.
+    if not manifest_needed or (pass ~= nil and pass.credit_mark ~= new_items.credit_mark()) then
         pass = nil
         stats = nil
     end
@@ -3564,6 +3566,7 @@ local function tick(dt)
     -- Time-gated only, so a scan that keeps failing is retried once per interval, not every frame.
     if manifest_needed and pass == nil and (last_scan == nil or now - last_scan >= M.REFRESH_INTERVAL) then
         pass = manifest.new_pass(try, get_gene_words(), place_id ~= M.PLACE_SUB and { sub = place_sub, } or nil)
+        pass.credit_mark = new_items.credit_mark()
         if report_pending and stats == nil then
             stats = { frames = 0, total = 0, worst = 0, ended = nil, }
         end
