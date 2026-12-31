@@ -1,7 +1,7 @@
 -- Quartermaster Manifest "New" view model: tracks items gained aboard the submarine (and crew) since the player last
 -- marked them seen, in a single-player campaign only (inert and hidden in multiplayer and outside a campaign).
 -- Kept across rounds in the campaign's own save: one entry of its CampaignMetadata (M.STORE_KEY), written only as the
--- game saves (SaveUtil.SaveGame with isSavingOnLoading false), so each save has the amounts of its time and quitting
+-- game saves (GameSession.Save with isSavingOnLoading false), so each save has the amounts of its time and quitting
 -- without saving rolls back with the save. Bought goods delivered at once (CargoManager.PurchaseItems) and new cargo
 -- crates spawned by buy.lua's cargo redirect are credited to the baseline so a store's goods are never counted as new (a
 -- vending machine's are: it is a fabricator that takes money); deferred purchases, mission cargo, hired crew gear and
@@ -446,7 +446,9 @@ local function step_scan(count)
     return last >= n
 end
 
--- Save patch (Barotrauma.SaveUtil.SaveGame, Before) ---------------------------------------------------------------
+-- Save patch (Barotrauma.GameSession.Save, Before) ----------------------------------------------------------------
+-- Not SaveUtil.SaveGame, its caller: LuaCs refuses every patch on SaveUtil. Not CampaignMetadata.Save, further in: the
+-- crew's items are deleted by then. An exception there makes the game give up the save.
 -- Runs synchronously on real saves (isSavingOnLoading == false) when this campaign has a baseline, on a count of its
 -- own: the frozen amounts while there are some, else what is above the baseline, whether or not an arrival's or a
 -- departure's count is still to end. Never sets PreventExecution, never returns a value, and wraps everything in pcall
@@ -469,7 +471,7 @@ end
 local function on_save_before(_, ptable)
     local ok, err = pcall(handle_save, ptable)
     if not ok then
-        log_error_once("SaveUtil.SaveGame", err)
+        log_error_once("GameSession.Save", err)
     end
 end
 
@@ -626,7 +628,7 @@ function M.on_round_start()
     if not ok then log_error_once("roundStart", err) end
 end
 
--- Keep baseline (and frozen) across roundEnd because SaveUtil.SaveGame runs after EndRound.
+-- Keep baseline (and frozen) across roundEnd because the game saves after EndRound.
 function M.round_end()
     round_started = false
     round_over = "ended"
@@ -847,7 +849,7 @@ end
 local function install_patches()
     local before, after = Hook.HookMethodType.Before, Hook.HookMethodType.After
     local patches = {
-        { M.SAVE_PATCH_ID, "Barotrauma.SaveUtil", "SaveGame", on_save_before, before, },
+        { M.SAVE_PATCH_ID, "Barotrauma.GameSession", "Save", on_save_before, before, },
         { M.PURCHASE_BEFORE_PATCH_ID, "Barotrauma.CargoManager", "PurchaseItems", on_purchase_before, before, },
         { M.PURCHASE_AFTER_PATCH_ID, "Barotrauma.CargoManager", "PurchaseItems", on_purchase_after, after, },
     }

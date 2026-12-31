@@ -356,6 +356,9 @@ end
 
 local function new_env(opts)
     opts = opts or {}
+    -- LuaPatcherService.prohibitedHooks: LuaCs takes no patch on a type whose full name starts with one of these.
+    local PROHIBITED_HOOKS = { "Barotrauma.Lua", "Barotrauma.Cs", "Barotrauma.ContentPackageManager", "Barotrauma.IO",
+        "Barotrauma.ToolBox", "Barotrauma.SaveUtil", "Barotrauma.Steam.", }
     local env = {
         logs = {},
         patches = {}, -- key = class.."."..method.."."..hookType -> { [id] = cb }
@@ -366,7 +369,7 @@ local function new_env(opts)
         exposed_members = {},
         sent_campaign_states = {},
         removed_queue = {},
-        fail_patch = opts.fail_patch, -- method name to fail Hook.Patch on
+        fail_patch = opts.fail_patch, -- method name (or "<method>.<Before or After>") to fail Hook.Patch on
         missing_member = opts.missing_member, -- "Class.Member" to report missing
         is_mp = opts.multiplayer == true,
         is_server = opts.server == true,
@@ -601,6 +604,7 @@ local function new_env(opts)
         end,
         -- The four LuaPatcherService.Patch overloads (LuaPatcherService.cs:857-879). A patch without an
         -- identifier gets a new GUID, and the same identifier on the same method replaces the old one.
+        -- PROHIBITED_HOOKS are refused (ValidatePatchTarget).
         Patch = function(a1, a2, a3, a4, a5, a6)
             local id, class_name, method, cb, hook_type
             if type(a3) == "function" then
@@ -616,7 +620,13 @@ local function new_env(opts)
                 env.next_patch_guid = env.next_patch_guid + 1
                 id = "guid-" .. tostring(env.next_patch_guid)
             end
-            if env.fail_patch ~= nil and method == env.fail_patch then
+            for _, prefix in ipairs(PROHIBITED_HOOKS) do
+                if class_name:sub(1, #prefix) == prefix then
+                    error("Hooks into the modding environment are prohibited.")
+                end
+            end
+            if env.fail_patch ~= nil and (method == env.fail_patch
+                or method .. "." .. tostring(hook_type) == env.fail_patch) then
                 error("simulated patch failure on " .. class_name .. "." .. method)
             end
             local key = class_name .. "." .. method .. "." .. tostring(hook_type)
@@ -652,10 +662,10 @@ local function new_env(opts)
     env.ESCAPE_PATCH_KEY = "Barotrauma.GUI.TogglePauseMenu.Before"
     -- The Buy tab's one patch (buy.lua's redirect, CargoManager.DeliverItemsToCharacter) is counted on its own too.
     env.BUY_PATCH_KEY = "Barotrauma.CargoManager.DeliverItemsToCharacter.Before"
-    -- The Manifest New view's three patches (SaveUtil.SaveGame Before, CargoManager.PurchaseItems Before & After) are
+    -- The Manifest New view's three patches (GameSession.Save Before, CargoManager.PurchaseItems Before & After) are
     -- counted on their own too.
     env.NEW_ITEMS_PATCH_KEYS = {
-        ["Barotrauma.SaveUtil.SaveGame.Before"] = true,
+        ["Barotrauma.GameSession.Save.Before"] = true,
         ["Barotrauma.CargoManager.PurchaseItems.Before"] = true,
         ["Barotrauma.CargoManager.PurchaseItems.After"] = true,
     }

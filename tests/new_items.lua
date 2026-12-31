@@ -86,7 +86,7 @@ local function run_suite(h)
     local UNSEEN = { _clr_type = "Barotrauma.Identifier", Value = "Quartermaster.Unseen", }
 
     -- Builds a single-player campaign world (or multiplayer / no-campaign when opts says so) with a submarine,
-    -- crew, stores, SaveGame trigger, PurchaseItems trigger, and helpers to add loot or advance rounds.
+    -- crew, stores, save trigger, PurchaseItems trigger, and helpers to add loot or advance rounds.
     local function ni_world(opts)
         opts = opts or {}
         local env = new_env({ multiplayer = opts.multiplayer == true, fail_patch = opts.fail_patch, })
@@ -170,19 +170,32 @@ local function run_suite(h)
             Hook.Call("roundEnd")
         end
 
-        -- Triggers Barotrauma.SaveUtil.SaveGame Before patch and returns whether the game's own save ran and whether
-        -- PreventExecution was set. W.disk is the last save that worked, W.save_error what the last one raised; fails: the
-        -- game gives up before it writes.
+        -- SaveUtil.SaveGame: calls GameSession.Save in a try that gives the save up on an exception. That one runs its
+        -- Before patches, then writes the crew, deleting its items (SinglePlayerCampaign.Save), then the metadata.
+        -- Returns whether the game's own save ran and whether PreventExecution was set. W.disk is the last save that
+        -- worked, W.save_error what the last one raised; fails: it raises before it writes anything.
         function W.save_game(is_saving_on_loading, fails)
             local ptable = { filePath = "save.save", isSavingOnLoading = is_saving_on_loading == true, }
             local ran_orig = false
-            env.call_patched("Barotrauma.SaveUtil", "SaveGame", nil, ptable, function()
+            local deleted = {}
+            local ok, out = pcall(env.call_patched, "Barotrauma.GameSession", "Save", Game.GameSession, ptable, function()
                 ran_orig = true
-                W.save_error = nil
-                if fails then return end
-                local ok, out = pcall(W.metadata().Save)
-                if ok then W.disk = out else W.save_error = out end
+                if fails then error("simulated save failure", 0) end
+                for _, ch in ipairs(W.crew) do
+                    for _, it in ipairs(ch._items) do
+                        if it.Removed ~= true then
+                            it.Removed = true
+                            deleted[#deleted + 1] = it
+                        end
+                    end
+                end
+                local metadata = W.metadata()
+                return env.call_patched("Barotrauma.CampaignMetadata", "Save", metadata, {}, metadata.Save)
             end)
+            W.save_error = nil
+            if ok then W.disk = out else W.save_error = out end
+            -- The crew has them again, as the next round builds it from the save.
+            for _, it in ipairs(deleted) do it.Removed = false end
             return ran_orig, ptable.PreventExecution == true
         end
 
@@ -1649,10 +1662,15 @@ local function run_suite(h)
         round()
         eq("NI25 the round after a save while off: the older amounts",
             W.new("wire") * 100 + W.new("revolver", 3) * 10 + W.new("divingknife"), 100)
-        -- New Game+ clears it.
         W.load({})
         round()
         eq("NI25 nothing stored: nothing new", W.new("wire") + W.new("revolver", 3), 0)
+        -- New Game+ clears the metadata, and the save after it writes the current amounts, the crew's own loot included.
+        W.give(W.captain, W.revolver(2))
+        W.fire_round_end()
+        W.metadata().Load({})
+        W.save_game(false)
+        eq("NI25 a campaign's end: the current amounts again", W.text(), "1;revolver|n2=1")
         eq("NI25 every load clean", W.metadata().errors, 0)
         eq("NI25 nothing logged", ni_logs(env), 0)
     end)
@@ -1736,7 +1754,7 @@ local function run_suite(h)
     end)
 
     run_test("NI28 a patch that cannot be installed: New is off, one line says why, nothing is stored or counted", function()
-        for _, method in ipairs({ "SaveGame", "PurchaseItems", }) do
+        for _, method in ipairs({ "Save", "PurchaseItems.Before", "PurchaseItems.After", }) do
             local W, env = ni_world({ seed = "PATCH", stored_unseen = "1;wire|n0=1", fail_patch = method, })
             local ni = Quartermaster.tablet.new_items
             W.fire_round_start()
@@ -1751,6 +1769,21 @@ local function run_suite(h)
             eq("NI28 " .. method .. ": it says why", ni_logs(env, "simulated patch failure"), 1)
             check("NI28 " .. method .. ": the Manifest works", qm_row_pids(qm_tablet_view(W)):find("revolver", 1, true) ~= nil)
         end
+        -- What LuaCs itself refuses (LuaPatcherService.prohibitedHooks), whatever the method.
+        local _, env = ni_world({ seed = "REFUSED", })
+        local function patch(class_name)
+            return pcall(Hook.Patch, "NI28", class_name, "Any", function() end, Hook.HookMethodType.Before)
+        end
+        for _, class_name in ipairs({ "Barotrauma.LuaCsSetup", "Barotrauma.CsScriptBase", "Barotrauma.ContentPackageManager",
+            "Barotrauma.IO.File", "Barotrauma.ToolBox", "Barotrauma.SaveUtil", "Barotrauma.Steam.SteamManager", }) do
+            local ok, err = patch(class_name)
+            eq("NI28 a patch on " .. class_name .. ": refused", ok, false)
+            check("NI28 a patch on " .. class_name .. ": LuaCs's words",
+                tostring(err):find("Hooks into the modding environment are prohibited.", 1, true) ~= nil, tostring(err))
+        end
+        eq("NI28 a patch on another type: taken", (patch("Barotrauma.GameSession")), true)
+        eq("NI28 the module's three patches: taken", env.count_new_items_patches(), 3)
+        eq("NI28 nothing logged", ni_logs(env), 0)
     end)
 
     run_test("NI29 a failing save or purchase callback, a raising count, an unreadable campaign or round: logged once, the "
@@ -1796,8 +1829,9 @@ local function run_suite(h)
         Game.GameSession.Campaign.Map = real_map
         W.pass_time(1)
         eq("NI29 the seed back: the revolver still new", W.new("revolver"), 1)
-        -- The round's state unreadable after a round's end.
-        W.fire_round_end()
+        -- The round's state unreadable after the round's end (the hook runs while the game still says it runs), then read
+        -- again before the save: not taken for a stopped round and a new one.
+        Hook.Call("roundEnd")
         local real_session = Game.GameSession
         Game.GameSession = setmetatable({}, { __index = function(_, k)
             if k == "IsRunning" then error("simulated round failure", 0) end
@@ -1806,6 +1840,12 @@ local function run_suite(h)
         W.pass_time(1)
         eq("NI29 the round's state unreadable: logged once", ni_logs(env, "simulated round failure"), 1)
         check("NI29 the round's state unreadable: the baseline stays", ni.get_baseline() ~= nil)
+        Game.GameSession = real_session
+        qm_frame(env)
+        check("NI29 the round's state read again: the baseline stays", ni.get_baseline() ~= nil)
+        Game.GameSession.IsRunning = false
+        W.save_game(false)
+        eq("NI29 the round's state read again: the save has the revolver", W.text(), "1;revolver|n0=1")
         -- The session gone, which is no error, then back.
         local logged = ni_logs(env)
         Game.GameSession = nil
@@ -1817,7 +1857,7 @@ local function run_suite(h)
         W.add_sub_item(W.P.wire, 0)
         W.fire_round_start()
         W.settle_opening(20)
-        eq("NI29 the session back: a new baseline", W.new("wire") + W.new("revolver"), 0)
+        eq("NI29 the session back: a new baseline, the saved revolver still new", W.new("wire") * 10 + W.new("revolver"), 1)
     end)
 
     run_test("NI30 a finished count is grouped GROUP_PER_TICK records a tick, and a purchase meanwhile starts it again",
@@ -1855,6 +1895,7 @@ local function run_suite(h)
         eq("NI30 the most in a tick", most, ni.GROUP_PER_TICK)
         eq("NI30 the ticks", ticks, 3)
         eq("NI30 all seen", W.new("revolverround"), 0)
+        eq("NI30 each record grouped once", ni.get_baseline()[ni.item_key("revolverround", 0)], select(2, W.rows()).revolverround.total)
         -- In the middle of the grouping, a purchase.
         W.fire_round_start()
         until_read()
@@ -1980,6 +2021,23 @@ local function run_suite(h)
 
     run_test("NI33 the New view shows a failed first count, not Counting; the search row written again after a widget "
         .. "raised, with no confirmation left armed; the round end's error logged", function()
+        -- A search row that cannot be built: not tried again every frame.
+        local U, unbuilt = home_world("UNBUILT")
+        local ui, tries = Quartermaster.tablet.ui, 0
+        local real_switch = ui.switch_button
+        ui.switch_button = function(rt, width, label, user_data)
+            if user_data == "qm_new" then
+                tries = tries + 1
+                error("simulated build failure", 0)
+            end
+            return real_switch(rt, width, label, user_data)
+        end
+        U.hold(U.captain, U.tablet)
+        for _ = 1, 5 do qm_frame(unbuilt) end
+        eq("NI33 a row that cannot be built: tried once", tries, 1)
+        eq("NI33 a row that cannot be built: logged once", #qm_tablet_logs(unbuilt), 1)
+        eq("NI33 a row that cannot be built: the list is drawn", qm_row_pids(qm_tablet_view(U)) ~= "", true)
+
         local W, env = home_world("FAILED")
         env.fail_sub_scan = true
         W.fire_round_start()
