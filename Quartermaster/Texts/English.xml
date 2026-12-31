@@ -33,6 +33,14 @@
   <quartermaster.desiredcap>At most [count] desired amounts can be set.</quartermaster.desiredcap>
   <quartermaster.desiredempty>[count] empty not counted.</quartermaster.desiredempty>
   <quartermaster.placesub>Submarine</quartermaster.placesub>
+  <quartermaster.newbutton>New</quartermaster.newbutton>
+  <quartermaster.newtooltip>Show only items gained since you last marked them seen.</quartermaster.newtooltip>
+  <quartermaster.markall>Mark all seen</quartermaster.markall>
+  <quartermaster.markallsure>Sure?</quartermaster.markallsure>
+  <quartermaster.markalltooltip>Mark everything currently shown on the Manifest as seen.</quartermaster.markalltooltip>
+  <quartermaster.markseen>Mark seen</quartermaster.markseen>
+  <quartermaster.newcount>[count] new</quartermaster.newcount>
+  <quartermaster.newempty>Nothing new since you last marked everything seen.</quartermaster.newempty>
   <quartermaster.tabmanifest>Manifest</quartermaster.tabmanifest>
   <quartermaster.tabfinder>Item Finder</quartermaster.tabfinder>
   <quartermaster.findertab>Show this tablet's Item Finder.</quartermaster.findertab>
@@ -275,6 +283,10 @@
   <Quartermaster.DesiredAmountsEnabled.Description>Lets you type a desired amount on each Manifest row so Suggest buys up to it and sells above it.</Quartermaster.DesiredAmountsEnabled.Description>
   <Quartermaster.DesiredAmountsEnabled.Tooltip>When on, each expanded Manifest row starts with a Desired amount line (0 to 9999), the row's total shows usable/desired (in orange while short), items with a number above 0 keep a 0 row when none are aboard, and Suggest on the Buy and Sell tabs (and the Outpost add-on's Transfer tab) follow the numbers instead of the recipe keep levels. When off, the line and 0 rows from numbers are gone, totals are plain and Suggest works as before; saved numbers are kept for when it is turned on again.</Quartermaster.DesiredAmountsEnabled.Tooltip>
   <Quartermaster.DesiredAmountsEnabled.DisplayCategory>Features</Quartermaster.DesiredAmountsEnabled.DisplayCategory>
+  <Quartermaster.ManifestNew.DisplayName>New items view on the Manifest</Quartermaster.ManifestNew.DisplayName>
+  <Quartermaster.ManifestNew.Description>Adds a New view and +n marks to the Manifest so you can see what you gained since you last marked items seen.</Quartermaster.ManifestNew.Description>
+  <Quartermaster.ManifestNew.Tooltip>When on, in a single-player campaign, the Manifest has a New button beside the search box, +n beside each row's total for newly gained copies, and Mark seen / Mark all seen buttons; unseen counts carry over across rounds when you save, and bought goods are not counted as new. When off, the buttons and +n marks are gone, no opening count runs and nothing is written to the unseen store. Single-player campaign only.</Quartermaster.ManifestNew.Tooltip>
+  <Quartermaster.ManifestNew.DisplayCategory>Features</Quartermaster.ManifestNew.DisplayCategory>
   <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
   <Quartermaster.SellFromWindow.Description>Adds a Sell screen that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
   <Quartermaster.SellFromWindow.Tooltip>When on, the Outpost menu has a Sell line, live in a campaign while the sub is docked at a friendly outpost with a store, and dimmed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the line is gone.</Quartermaster.SellFromWindow.Tooltip>
@@ -347,4 +359,8 @@
   <Quartermaster.DesiredAmounts.Description>The desired amounts typed on the Manifest, kept between rounds and restarts.</Quartermaster.DesiredAmounts.Description>
   <Quartermaster.DesiredAmounts.Tooltip>Set on each expanded row of the Manifest, not by hand. Up to 300 item types are kept.</Quartermaster.DesiredAmounts.Tooltip>
   <Quartermaster.DesiredAmounts.DisplayCategory>Quartermaster</Quartermaster.DesiredAmounts.DisplayCategory>
+  <Quartermaster.ManifestUnseen.DisplayName>Unseen items on the Manifest</Quartermaster.ManifestUnseen.DisplayName>
+  <Quartermaster.ManifestUnseen.Description>The unseen item counts kept between rounds and restarts for the Manifest's New view.</Quartermaster.ManifestUnseen.Description>
+  <Quartermaster.ManifestUnseen.Tooltip>Saved automatically when the game saves in a single-player campaign, not edited by hand. Up to 5 campaigns are kept.</Quartermaster.ManifestUnseen.Tooltip>
+  <Quartermaster.ManifestUnseen.DisplayCategory>Quartermaster</Quartermaster.ManifestUnseen.DisplayCategory>
 </infotexts>
