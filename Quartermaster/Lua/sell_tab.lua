@@ -444,11 +444,13 @@ function suggest.fill_cart()
         elseif group.marked ~= nil then
             choice = group.marked
         end
+        -- Under a desired amount too: once that is cleared the lines go like any other cooking ingredient's.
+        local filled_food = keep ~= nil and materials.DROPS[string.lower(tostring(group.pid))] == "food"
         if choice ~= nil then
             for _, line in ipairs(group.variants) do
                 local qty = choice[line.variant]
                 if qty ~= nil and qty <= 0 then qty = nil end
-                if why == "food" and qty ~= nil then food_cart[line.key] = true end
+                if filled_food and qty ~= nil then food_cart[line.key] = true end
                 if cart[line.key] ~= qty then
                     cart[line.key] = qty
                     changed = true

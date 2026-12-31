@@ -17610,6 +17610,17 @@ do
         env, _, view = drop_world({ tags = { "fooditem", }, no_setting = true, })
         click(env, view)
         eq("SG16 the setting missing: off", carted(FOOD), "0,0,0,0,0,0")
+        -- Filled for a desired amount, then the amount cleared: taken back the same, a line changed by hand since kept.
+        env, _, view = drop_world({ tags = { "fooditem", }, })
+        local prefs = Quartermaster.tablet.item_prefs
+        for _, pid in ipairs(FOOD) do prefs.set_amount(pid, 1) end
+        click(env, view)
+        eq("SG16 desired amounts", carted(FOOD), "9,9,9,9,9,9")
+        sl_row_click(view, "mantisroe", "qm_sell_row_less")
+        sl_settle(env, view)
+        for _, pid in ipairs(FOOD) do prefs.set_amount(pid, nil) end
+        click(env, view)
+        eq("SG16 amounts cleared: only the one changed by hand stays", carted(FOOD), "0,0,0,8,0,0")
     end)
 end
 
