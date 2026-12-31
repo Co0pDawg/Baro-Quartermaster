@@ -5,7 +5,8 @@
 -- each recipe counted once per type), sets the level: N >= 40 keeps 64, 20 to 39 keeps 32, 9 to 19 keeps 16, 1 to 8
 -- keeps 8; a type no recipe uses has none, and neither has a source: a type meant to be broken down for what it gives
 -- (an ore, a plant, a gland; count_material), which counts as used by none. An alien material (the Alien category too:
--- physicorium, dementonite) is not counted at all: there are few enough to keep track of by hand. The SellSuggestKeep
+-- physicorium, dementonite) is not counted at all: there are few enough to keep track of by hand. A few creature drops
+-- that are no such material have a target on the Sell tab alone (M.DROPS, M.sell_target). The SellSuggestKeep
 -- setting scales the level (Less: half, More: double, rounded up). The recipes are read once per load, a frame at a
 -- time, by whichever tab asks first (step); the scan's state is this file's, so it works with either tab alone. Loaded
 -- by each tab with dofile; the first load of a mod load is kept on the Quartermaster table (Quartermaster.materials)
@@ -32,6 +33,18 @@ M.COMMON_RECIPES = 20
 -- (the lowest tier). Such a use is often a recipe that takes any plant (biofuel), or a mod's that packs many copies into
 -- one, and says nothing of a need for it.
 M.SOURCE_RECIPES = 9
+-- Creature drops the Sell tab's Suggest handles whatever their category (vanilla's Items/CreatureLoot/creatureloot.xml).
+-- "ingredient": the recipe level, as a material's. "sell": all offered while no recipe uses it, else the recipe level.
+-- "food": Home & Harbor cooks it (its Items/FoodItems.xml); while it has FOOD_TAG or a recipe uses it, left alone or,
+-- with SellSuggestFood on, all offered; without either, as "sell". Left out on purpose: watchershell and endwormshell
+-- (they break down into dementonite and physicorium), eggs and wearables.
+M.DROPS = {
+    alienblood = "ingredient",
+    molochbone = "sell", spinelingspikeloot = "sell", hammerheadribs = "sell",
+    molochmilk = "food", hammerheadspawnmeat = "food", mudraptorexhausttubes = "food", mantisroe = "food",
+    crawlertorso = "food", tigerthresherbreastfillet = "food",
+}
+M.FOOD_TAG = "fooditem"
 -- Item types one frame of the recipe scan reads at most, and the mod's time one frame of it may take (seconds, on
 -- M.clock): a frame stops once it has passed, after one item type at least.
 M.SCAN_PER_FRAME = 50
@@ -50,8 +63,9 @@ M.DECONSTRUCT_CLASS = "Barotrauma.DeconstructItem"
 
 local win = nil -- the window (tablet.lua's module), set by install
 -- The scan in progress (M.new_recipe_scan), its state ("idle" until a tab first steps it, "working", "done",
--- "failed"), and once done N per Material type ({ [lower-case pid] = N }) and each one's ItemPrefab.
-local scan, state, counts, prefabs = nil, "idle", nil, nil
+-- "failed"), and once done N per Material type ({ [lower-case pid] = N }) and each one's ItemPrefab, and the DROPS the
+-- game has ({ [lower-case pid] = { n = recipes that use it, food = has FOOD_TAG } }).
+local scan, state, counts, prefabs, drops = nil, "idle", nil, nil, nil
 local material_flag, alien_flag = nil, nil -- the Material and Alien categories' flags (manifest.CATEGORIES)
 local keep_setting, keep_looked = nil, false -- the keep setting, when found; whether it was looked up
 
@@ -123,13 +137,34 @@ function M.target(pid, scale)
     return M.keep_level(counts[lpid], scale or M.scale()), false
 end
 
+-- The Sell tab's target of an item type: M.target's, but a drop's own rule (M.DROPS) in place of its recipe level. Kept
+-- apart so that neither the Buy tab nor the Outpost add-on ever moves a type for being a drop. sell_food: the
+-- SellSuggestFood setting. Returns the target (nil: none), whether it is a desired amount, the recipes that use the
+-- type, and for a drop with no level "unused" (no recipe uses it), "food" (a cooking ingredient, all offered) or
+-- "food_kept" (one left alone).
+function M.sell_target(pid, scale, sell_food)
+    local keep, custom = M.target(pid, scale)
+    if pid == nil or custom or counts == nil then return keep, custom end
+    local lpid = string.lower(tostring(pid))
+    local drop = drops[lpid]
+    if drop == nil then return keep, false, counts[lpid] end
+    local kind = M.DROPS[lpid]
+    if kind == "food" and (drop.food or drop.n > 0) then
+        if sell_food then return 0, false, drop.n, "food" end
+        return nil, false, drop.n, "food_kept"
+    end
+    if kind ~= "ingredient" and drop.n == 0 then return 0, false, 0, "unused" end
+    return M.keep_level(drop.n, scale or M.scale()), false, drop.n
+end
+
 -- The recipe scan --------------------------------------------------------------------------------------------------
 
 local function lower_id(id)
     return string.lower(tostring(id))
 end
 
--- A new scan of the game's recipes. is_material(prefab): whether the type is one to count (M.is_material). Reaches every
+-- A new scan of the game's recipes. is_material(prefab): whether the type is one to count (M.is_material); M.DROPS are
+-- counted too, apart. Reaches every
 -- item type through ItemPrefab.Prefabs (the LuaCs ItemPrefab static, DefaultLib/LibShared.lua:82; a PrefabCollection
 -- LuaCs registers, DefaultLuaRegistrar.cs:196): its GetEnumerator (PrefabCollection.cs:547) returns an enumerator of
 -- no registered type, which MoonSharp hands over as a callable iterator (ClrToScriptConversions.EnumerationToDynValue,
@@ -145,10 +180,12 @@ function M.new_recipe_scan(is_material)
         recipes = 0,
         by_id = {}, -- lower-case identifier -> { recipe numbers }
         by_tag = {}, -- lower-case tag -> { recipe numbers }
-        materials = {}, -- { { pid (lower case), tags = { lower-case tags }, prefab, raw (read_prefab) } }
+        -- { { pid (lower case), tags = { lower-case tags }, prefab, raw (read_prefab), material = is_material's answer } }
+        materials = {},
         mi = 1,
         counts = {}, -- lower-case identifier -> N (0 for a source), for every type counted
         prefab_of = {}, -- lower-case identifier -> ItemPrefab, for every type counted
+        drops = {}, -- lower-case identifier -> { n, food }, for every type of M.DROPS
         prefabs = 0, -- item types read
         done = false,
     }
@@ -210,20 +247,22 @@ local function read_prefab(s, prefab)
     for _, recipe in pairs(prefab.FabricationRecipes) do
         if index_recipe(s, recipe) then made = true end
     end
-    if s.is_material(prefab) then
+    local pid = lower_id(prefab.Identifier)
+    local material = s.is_material(prefab)
+    if material or M.DROPS[pid] ~= nil then
         -- ItemPrefab.Tags (ItemPrefab.cs:280; the tags attribute, ItemPrefab.cs:1055-1064), an ImmutableHashSet: a
         -- callable iterator, as above. A recipe's tag matches a type that has it (RequiredItemByTag.ItemPrefabs,
         -- FabricationRecipe.cs:146).
         local tags = {}
         for tag in iter_clr(prefab.Tags) do tags[#tags + 1] = lower_id(tag) end
         -- raw: it breaks down and no recipe makes it from other items.
-        local pid = lower_id(prefab.Identifier)
-        s.materials[#s.materials + 1] = { pid = pid, tags = tags, prefab = prefab,
-            raw = not made and breaks_down(prefab, pid), }
+        s.materials[#s.materials + 1] = { pid = pid, tags = tags, prefab = prefab, material = material,
+            raw = material and not made and breaks_down(prefab, pid), }
     end
 end
 
--- A Material type's N; 0 for a source (raw and used by fewer than SOURCE_RECIPES recipes).
+-- A Material type's N; 0 for a source (raw and used by fewer than SOURCE_RECIPES recipes). A drop's (M.DROPS), never
+-- taken for a source.
 local function count_material(s, m)
     local seen, n = {}, 0
     local function add(list)
@@ -235,7 +274,13 @@ local function count_material(s, m)
         end
     end
     add(s.by_id[m.pid])
-    for _, tag in ipairs(m.tags) do add(s.by_tag[tag]) end
+    local food = false
+    for _, tag in ipairs(m.tags) do
+        add(s.by_tag[tag])
+        if tag == M.FOOD_TAG then food = true end
+    end
+    if M.DROPS[m.pid] ~= nil then s.drops[m.pid] = { n = n, food = food, } end
+    if not m.material then return end
     if m.raw and n < M.SOURCE_RECIPES then n = 0 end
     s.counts[m.pid] = n
     s.prefab_of[m.pid] = m.prefab
@@ -305,7 +350,7 @@ function M.step(context)
             scan, state = nil, "failed"
             return
         end
-        counts, prefabs = scan.counts, scan.prefab_of
+        counts, prefabs, drops = scan.counts, scan.prefab_of, scan.drops
         scan, state = nil, "done"
     end
 end

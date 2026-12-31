@@ -876,6 +876,321 @@ local function run_suite(h)
         eq("NI9 no campaign: no New button", qm_find(nc_view.root, "qm_new"), nil)
     end)
 
+    -- =============================================================================================
+    -- 6. Home (set_home): nothing brought aboard at the own outpost is new; marking and round changes
+    -- =============================================================================================
+
+    -- A world in a round with the opening count done and no window open; W.at_home answers the predicate.
+    local function home_world(seed, at_home, stored)
+        local W, env = ni_world({ seed = seed, stored_unseen = stored, })
+        local ni = Quartermaster.tablet.new_items
+        W.put_away(W.captain)
+        W.at_home, W.asked = at_home == true, 0
+        ni.set_home(function()
+            W.asked = W.asked + 1
+            if W.raise then error("simulated home failure", 0) end
+            return W.at_home
+        end)
+        function W.new(pid, q)
+            -- The rows as the Manifest would show them now, counted apart from the module's own passes.
+            local manifest = Quartermaster.tablet.manifest
+            local pass = manifest.new_pass(function(_, fn) return fn() end, {}, nil)
+            manifest.step(pass, math.huge)
+            local n = 0
+            for i = 1, pass.record_count or #pass.records do
+                local rec = pass.records[i]
+                if rec ~= nil and string.lower(tostring(rec.pid)) == pid and ni.record_variant(rec) == (q or 0) then
+                    n = n + 1
+                end
+            end
+            return ni.row_new({ pid = pid, total = n, by_variant = { [q or 0] = n, }, })
+        end
+        -- Seconds of frames, a tenth each.
+        function W.pass_time(seconds)
+            for _ = 1, math.floor(seconds * 10 + 0.5) do
+                env.now = env.now + 0.1
+                qm_frame(env)
+            end
+        end
+        function W.set_at_home(on)
+            W.at_home = on
+            W.pass_time(2)
+        end
+        function W.stored(entry)
+            return env.settings.ManifestUnseen.Value:find(entry, 1, true) ~= nil
+        end
+        W.fire_round_start()
+        W.settle_opening(20)
+        qm_frame(env)
+        return W, env, ni
+    end
+
+    run_test("NI11 home: arriving freezes the new amounts, goods brought in are never new, leaving makes them seen, and "
+        .. "loot after that is new", function()
+        local W, env, ni = home_world("HOME_A")
+        local ribs = W.prefab("hammerheadribs", "Hammerhead Ribs", QM_CAT.Misc)
+        local loot = { W.add_sub_item(ribs, 0), W.add_sub_item(ribs, 0), }
+        local function send_away(n, gone)
+            for i, it in ipairs(loot) do
+                if i <= n then it.Removed = gone end
+            end
+        end
+        eq("NI11 looted before arriving", W.new("hammerheadribs"), 2)
+        eq("NI11 away: not frozen", ni.get_frozen(), nil)
+        W.set_at_home(true)
+        check("NI11 home: frozen", ni.get_frozen() ~= nil)
+        eq("NI11 home: the loot is still new", W.new("hammerheadribs"), 2)
+        for _ = 1, 3 do W.add_sub_item(W.P.wire, 0) end
+        W.add_sub_item(ribs, 0)
+        W.pass_time(3)
+        eq("NI11 brought in: wires not new", W.new("wire"), 0)
+        eq("NI11 brought in: ribs stay at 2", W.new("hammerheadribs"), 2)
+        -- New loot sent to the outpost and back: it falls, and comes back to what it was, never above.
+        send_away(2, true)
+        eq("NI11 loot sent away: 1 aboard, 1 new", W.new("hammerheadribs"), 1)
+        send_away(2, false)
+        eq("NI11 loot brought back: 2, never above", W.new("hammerheadribs"), 2)
+        -- A purchase at home.
+        W.purchase({ { pid = "wire", prefab = W.P.wire, qty = 2, immediate = true, }, })
+        eq("NI11 bought at home: not new", W.new("wire"), 0)
+        W.set_at_home(false)
+        eq("NI11 left: no longer frozen", ni.get_frozen(), nil)
+        eq("NI11 left: the loot is still new", W.new("hammerheadribs"), 2)
+        eq("NI11 left: what was brought in is seen", W.new("wire"), 0)
+        W.add_sub_item(W.P.wire, 0)
+        eq("NI11 loot after leaving is new", W.new("wire"), 1)
+        eq("NI11 nothing logged", ni_logs(env), 0)
+        -- Left with the loot at the outpost, fetched on the next visit: not new.
+        W.set_at_home(true)
+        send_away(2, true)
+        W.set_at_home(false)
+        W.set_at_home(true)
+        send_away(2, false)
+        eq("NI11 fetched on a later visit: only the one that stayed aboard is new", W.new("hammerheadribs"), 1)
+    end)
+
+    run_test("NI12 home: the predicate is asked about once a second in a round; frames between it and a settled home "
+        .. "start no count; raising is logged once and means away; without one nothing changes", function()
+        local W, env, ni = home_world("HOME_B")
+        local scans = W.sub_scans
+        W.asked = 0
+        W.pass_time(5)
+        check("NI12 asked once a second", W.asked >= 4 and W.asked <= 6, tostring(W.asked))
+        eq("NI12 away: no count", W.sub_scans, scans)
+        W.set_at_home(true)
+        eq("NI12 arriving: one count", W.sub_scans, scans + 1)
+        W.pass_time(5)
+        eq("NI12 at home: no more", W.sub_scans, scans + 1)
+        W.raise = true
+        W.pass_time(3)
+        eq("NI12 raising: away", ni.get_frozen(), nil)
+        eq("NI12 raising: logged once", ni_logs(env, "simulated home failure"), 1)
+        W.raise = false
+        -- The switch off: never asked.
+        env.settings.ManifestNew.Value = false
+        W.asked = 0
+        W.pass_time(3)
+        eq("NI12 switch off: not asked", W.asked, 0)
+        env.settings.ManifestNew.Value = true
+        -- No add-on.
+        ni.set_home(nil)
+        W.pass_time(3)
+        eq("NI12 no predicate: never frozen", ni.get_frozen(), nil)
+        W.add_sub_item(W.P.wire, 0)
+        eq("NI12 no predicate: a gain is new", W.new("wire"), 1)
+    end)
+
+    run_test("NI13 home: a save stores what is frozen, at most what is aboard, before and after each count", function()
+        local W, _, ni = home_world("HOME_C")
+        local ribs = W.prefab("hammerheadribs", "Hammerhead Ribs", QM_CAT.Misc)
+        local loot = { W.add_sub_item(ribs, 0), W.add_sub_item(ribs, 0), }
+        local function send_away(n, gone)
+            for i, it in ipairs(loot) do
+                if i <= n then it.Removed = gone end
+            end
+        end
+        -- Home, the arrival not noticed yet: the voyage's amounts.
+        W.at_home = true
+        W.save_game(false)
+        check("NI13 before the arrival's count: 2 ribs", W.stored("HOME_C:hammerheadribs|n0=2"))
+        W.set_at_home(true)
+        for _ = 1, 3 do W.add_sub_item(W.P.wire, 0) end
+        W.save_game(false)
+        check("NI13 home: the loot, no wires", W.stored("HOME_C:hammerheadribs|n0=2") and not W.stored("wire"))
+        send_away(1, true)
+        W.save_game(false)
+        check("NI13 home: one sent away", W.stored("HOME_C:hammerheadribs|n0=1"))
+        -- Left, the departure not noticed yet; then its round ended and saved, with the level gone.
+        W.at_home = false
+        W.save_game(false)
+        check("NI13 before the departure's count: the same", W.stored("HOME_C:hammerheadribs|n0=1") and not W.stored("wire"))
+        W.fire_round_end()
+        W.pass_time(3)
+        check("NI13 between rounds: still frozen", ni.get_frozen() ~= nil)
+        W.save_game(false)
+        check("NI13 the save after the round's end: the same", W.stored("HOME_C:hammerheadribs|n0=1") and not W.stored("wire"))
+        W.fire_round_start()
+        W.settle_opening(20)
+        eq("NI13 next round: 1 rib new", W.new("hammerheadribs"), 1)
+        eq("NI13 next round: no wires", W.new("wire"), 0)
+    end)
+
+    run_test("NI14 home: a round that starts there is frozen by its opening count; leaving before a count has ended, or "
+        .. "within a second of a transfer, neither loses nor invents", function()
+        local W, env, ni = home_world("HOME_D", true, "1;HOME_D:revolver|n0=1")
+        check("NI14 frozen at once", ni.get_frozen() ~= nil)
+        eq("NI14 the stored revolver is new", W.new("revolver"), 1)
+        W.add_sub_item(W.P.wire, 0)
+        eq("NI14 brought in: not new", W.new("wire"), 0)
+        -- Undocked within a second of the transfer.
+        W.at_home = false
+        W.pass_time(2)
+        eq("NI14 undocked at once: not new", W.new("wire"), 0)
+        eq("NI14 undocked at once: the revolver still is", W.new("revolver"), 1)
+        -- Home so briefly that the arrival's count never ended: as if never there.
+        env.fail_sub_scan = true
+        W.set_at_home(true)
+        eq("NI14 the arrival's count failed: not frozen", ni.get_frozen(), nil)
+        env.fail_sub_scan = false
+        W.set_at_home(false)
+        eq("NI14 left before it: the revolver still new", W.new("revolver"), 1)
+        eq("NI14 left before it: nothing else", W.new("wire"), 0)
+        -- The departure's count failing: frozen until one works, then back to normal.
+        W.set_at_home(true)
+        env.fail_sub_scan = true
+        W.set_at_home(false)
+        check("NI14 the departure's count failed: still frozen", ni.get_frozen() ~= nil)
+        env.fail_sub_scan = false
+        W.pass_time(2)
+        eq("NI14 the retry worked", ni.get_frozen(), nil)
+        eq("NI14 the revolver still new", W.new("revolver"), 1)
+        -- A purchase while the arrival's count runs: counted again, and the purchase is not new.
+        for _ = 1, 100 do W.add_sub_item(W.P.round, 0) end
+        W.set_at_home(true)
+        W.set_at_home(false)
+        local knives = W.new("divingknife")
+        W.at_home = true
+        env.now = env.now + ni.HOME_INTERVAL
+        qm_frame(env)
+        eq("NI14 the count is running", ni.get_frozen(), nil)
+        W.purchase({ { pid = "divingknife", prefab = W.P.knife, qty = 2, immediate = true, }, })
+        W.pass_time(2)
+        check("NI14 frozen in the end", ni.get_frozen() ~= nil)
+        eq("NI14 the bought knives are not new", W.new("divingknife"), knives)
+        -- And while the departure's runs, with the goods not among the items it reads.
+        W.at_home = false
+        env.now = env.now + ni.HOME_INTERVAL
+        qm_frame(env)
+        check("NI14 the departure's count is running", ni.get_frozen() ~= nil)
+        W.purchase({ { pid = "divingknife", prefab = W.P.knife, qty = 2, immediate = true, }, })
+        W.pass_time(2)
+        eq("NI14 the departure's count ended", ni.get_frozen(), nil)
+        eq("NI14 the knives bought meanwhile are not new", W.new("divingknife"), knives)
+        -- Left before the opening count ended.
+        W.fire_round_start()
+        W.at_home = false
+        W.settle_opening(20)
+        eq("NI14 left before the opening count ended: not frozen", ni.get_frozen(), nil)
+    end)
+
+    run_test("NI15 home: marking seen clears the frozen amounts, of a type now all at the outpost too", function()
+        local W, _, ni = home_world("HOME_E")
+        local gone = W.add_sub_item(W.P.revolver, 3)
+        W.add_sub_item(W.P.revolver, 0)
+        W.add_sub_item(W.P.wire, 0)
+        W.set_at_home(true)
+        gone.Removed = true
+        ni.mark_pid_seen({ pid = "revolver", total = 2, by_variant = { [0] = 2, }, })
+        eq("NI15 marked: not new", W.new("revolver"), 0)
+        gone.Removed = false
+        eq("NI15 the other quality brought back: not new", W.new("revolver", 3), 0)
+        eq("NI15 the wire still is", W.new("wire"), 1)
+        ni.mark_all_seen({})
+        eq("NI15 all marked", W.new("wire"), 0)
+        W.set_at_home(false)
+        eq("NI15 after leaving: none", W.new("wire") + W.new("revolver") + W.new("revolver", 3), 0)
+    end)
+
+    run_test("NI16 marking keeps a purchase credited since the rows were counted, and what the rows do not list", function()
+        local W, _, ni = home_world("MARK")
+        W.hold(W.captain, W.tablet)
+        W.rescan()
+        local view = qm_tablet_view(W)
+        W.add_sub_item(W.P.revolver, 0)
+        W.rescan()
+        eq("NI16 a revolver new", qm_row_text(view, "revolver", "qm_new_badge"), "+1")
+        local shown = view.rendered_rows
+        W.purchase({ { pid = "wire", prefab = W.P.wire, qty = 3, immediate = true, }, })
+        W.purchase({ { pid = "weldingtool", prefab = W.P.welder, qty = 1, immediate = true, }, })
+        for _, row in ipairs(shown) do
+            if row.pid == "wire" then ni.mark_pid_seen(row) end
+        end
+        ni.mark_all_seen(shown)
+        W.rescan()
+        eq("NI16 the bought wires", qm_row_text(view, "wire", "qm_new_badge"), "")
+        eq("NI16 the bought tool", qm_row_text(view, "weldingtool", "qm_new_badge"), "")
+        eq("NI16 the revolver is seen", qm_row_text(view, "revolver", "qm_new_badge"), "")
+        -- A type the rows marked do not list keeps its baseline.
+        ni.mark_all_seen({})
+        eq("NI16 nothing listed: nothing becomes new", W.new("wire") + W.new("revolver"), 0)
+    end)
+
+    run_test("NI17 a next round without roundStart starts from the save, and the save after the round's end still has the "
+        .. "round's amounts", function()
+        local W, _, ni = home_world("ROUNDS")
+        W.add_sub_item(W.P.revolver, 0)
+        -- roundEnd raised while the game still says the round runs (as inside EndRound): nothing dropped.
+        Hook.Call("roundEnd")
+        W.pass_time(1)
+        check("NI17 still running: the baseline stays", ni.get_baseline() ~= nil)
+        Game.GameSession.IsRunning = false
+        W.pass_time(1)
+        check("NI17 stopped: the baseline stays for the save", ni.get_baseline() ~= nil)
+        W.save_game(false)
+        check("NI17 the save has the revolver", W.stored("ROUNDS:revolver|n0=1"))
+        W.add_sub_item(W.P.wire, 0) -- delivered between the rounds
+        Game.GameSession.IsRunning = true
+        qm_frame(W.env)
+        W.settle_opening(20)
+        eq("NI17 next round: the revolver is new", W.new("revolver"), 1)
+        eq("NI17 next round: what came between is not", W.new("wire"), 0)
+        W.add_sub_item(W.P.wire, 0)
+        W.pass_time(2)
+        eq("NI17 that round's own baseline stays", W.new("wire"), 1)
+    end)
+
+    run_test("NI18 a redraw reads the campaign once a frame, not once a row, and each row's new copies once a version",
+        function()
+        local W, env, ni = home_world("PERF")
+        for i = 1, 60 do W.add_sub_item(W.prefab("perf" .. i, "Perf " .. i, QM_CAT.Misc), 0) end
+        W.hold(W.captain, W.tablet)
+        W.rescan()
+        local view = qm_tablet_view(W)
+        qm_find(view.root, "qm_new").OnClicked()
+        for _ = 1, 20 do qm_frame(env) end
+        local real_key, keys = ni.item_key, 0
+        ni.item_key = function(...)
+            keys = keys + 1
+            return real_key(...)
+        end
+        local real_map, reads = Game.GameSession.Campaign.Map, 0
+        Game.GameSession.Campaign.Map = setmetatable({}, { __index = function(_, k)
+            if k == "Seed" then reads = reads + 1 end
+            return real_map[k]
+        end, })
+        view.search.Text = "perf"
+        qm_frame(env)
+        check("NI18 the campaign read a few times a frame, whatever the rows", reads <= 5, tostring(reads))
+        eq("NI18 the rows' amounts are kept", keys, 0)
+        W.add_sub_item(W.P.wire, 0)
+        ni.mark_pid_seen({ pid = "perf1", total = 1, by_variant = { [0] = 1, }, })
+        for _ = 1, 20 do qm_frame(env) end
+        check("NI18 worked out again once a row after a mark", keys >= 60 and keys <= 80, tostring(keys))
+        check("NI18 the marked row left the list", qm_find(view.list.Content, "qm_row:perf1") == nil)
+        ni.item_key = real_key
+        Game.GameSession.Campaign.Map = real_map
+    end)
+
     run_test("NI10 English.xml texts, Settings.xml, version 0.7.0, 3 patches registered cleanly across reload", function()
         local f = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
         local english = f:read("*a")

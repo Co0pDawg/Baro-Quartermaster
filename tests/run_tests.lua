@@ -1621,6 +1621,7 @@ local function new_env(opts)
         SellNeedsMerchant = { _kind = "bool", Value = false, },
         SellSuggest = { _kind = "bool", Value = true, },
         SellSuggestKeep = { _kind = "listString", Value = "Normal", _options = { Less = true, Normal = true, More = true, }, },
+        SellSuggestFood = { _kind = "bool", Value = false, },
         BuyingEnabled = { _kind = "bool", Value = false, },
         BuyNeedsMerchant = { _kind = "bool", Value = false, },
         BuyDelivery = { _kind = "listString", Value = "Cargo", _options = { Cargo = true, Departure = true, Me = true, }, },
@@ -6135,6 +6136,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         .. "DesiredAmountsEnabled:bool=true,ManifestNew:bool=true,"
         .. "SellFromWindow:bool=true,QuickSell:bool=false,"
         .. "SellNeedsMerchant:bool=false,SellSuggest:bool=true,SellSuggestKeep:listString=Normal,"
+        .. "SellSuggestFood:bool=false,"
         .. "BuyingEnabled:bool=false,BuyNeedsMerchant:bool=false,BuyDelivery:listString=Cargo,"
         .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,BuyOwnedColumn:bool=true,HealTab:bool=true,"
         .. "OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
@@ -6184,7 +6186,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     for _, name in ipairs({ "SellingEnabled", "StoreQualityLines", "HotkeyEnabled", "Hotkey", "HotkeyNeedsTablet",
         "FinderTab", "LocateButton", "ManifestPins", "DesiredAmountsEnabled", "SellFromWindow", "QuickSell",
         "SellNeedsMerchant", "SellSuggest",
-        "SellSuggestKeep",
+        "SellSuggestKeep", "SellSuggestFood",
         "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery", "BuySuggest", "BuySuggestSpend", "BuyOwnedColumn",
         "HealTab",
         "OrganizeEnabled",
@@ -8929,9 +8931,10 @@ run_test("TX1 English.xml has this round's texts as the code says them when the 
         sellnotsent = "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console "
             .. "(F3).",
         selloffer = "The offer changed, so nothing was sold. Click Sell again.",
-        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping and with what is "
-            .. "above your desired amounts, and show only the items in the cart. Other rows are left as they are; Show all "
-            .. "brings back the whole list and Clear empties the cart. Nothing is sold until you click Sell.",
+        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping, creature drops no "
+            .. "recipe uses and what is above your desired amounts, and show only the items in the cart. Other rows are "
+            .. "left as they are; Show all brings back the whole list and Clear empties the cart. Nothing is sold until "
+            .. "you click Sell.",
         sellshowall = "Show all",
         sellshowalltooltip = "Show every item that can be sold again. The cart is kept.",
         sellsuggestnone = "Nothing to suggest.",
@@ -16955,9 +16958,9 @@ run_test("SG4 SellSuggest off: no Suggest button and no recipe scan; on: the sca
     sg_scan(env, view)
     eq("SG4 done: live", view.sell.suggest.Enabled, true)
     eq("SG4 done: its tooltip", view.sell.suggest.ToolTip.SanitizedValue,
-        "Fill the cart with the crafting materials beyond what is worth keeping and with what is above your desired "
-        .. "amounts, and show only the items in the cart. Other rows are left as they are; Show all brings back the whole "
-        .. "list and Clear empties the cart. Nothing is sold "
+        "Fill the cart with the crafting materials beyond what is worth keeping, creature drops no recipe uses and what "
+        .. "is above your desired amounts, and show only the items in the cart. Other rows are left as they are; Show all "
+        .. "brings back the whole list and Clear empties the cart. Nothing is sold "
         .. "until you click Sell.")
     -- Once per load: other tabs, a round end and the tab again read nothing more.
     view.tab_buttons.manifest.OnClicked()
@@ -17436,6 +17439,153 @@ run_test("SG13 the Sell tab shown before the window's first count ended, Suggest
     qm_frame(env)
     eq("SG13 off: dropped, read at once", tostring(tablet.is_scanning()) .. "/" .. W.reads, "false/1")
 end)
+
+-- The creature drops of materials.DROPS on the Sell tab: sg_world with four copies of each, and one recipe extra.
+do
+    local SELL = { "molochbone", "spinelingspikeloot", "hammerheadribs", }
+    local FOOD = { "molochmilk", "hammerheadspawnmeat", "mudraptorexhausttubes", "mantisroe", "crawlertorso",
+        "tigerthresherbreastfillet", }
+    -- opts.tags: the food's tags; opts.used: identifiers a recipe uses; opts.only: the drops the game has (all);
+    -- opts.no_setting: SellSuggestFood missing.
+    local function drop_world(opts)
+        opts = opts or {}
+        local env = new_env({ multiplayer = false, })
+        if opts.no_setting then env.settings.SellSuggestFood = nil end
+        env.load_mod()
+        local W = sg_world(env)
+        local function add(pid, category, n, tags)
+            if opts.only ~= nil and not opts.only[pid] then return end
+            local p = sg_prefab(env, W.prefab(pid, pid, category), tags or { "smallitem", })
+            p.DeconstructItems = { { ItemIdentifier = "carbon", Amount = 1, }, }
+            W.P[pid] = p
+            for _ = 1, n do W.sellable(p, 0) end
+        end
+        add("alienblood", QM_CAT.Medical, 12, { "smallitem", "chem", })
+        for _, pid in ipairs(SELL) do add(pid, pid == "spinelingspikeloot" and QM_CAT.Weapon or QM_CAT.Misc, 4) end
+        for _, pid in ipairs(FOOD) do add(pid, QM_CAT.Misc, 10, opts.tags) end
+        local recipes = {}
+        for i, pid in ipairs(opts.used or {}) do recipes[i] = { "id:" .. pid, } end
+        sg_prefab(env, W.prefab("dropuser", "Drop User", QM_CAT.Weapon), {}, recipes)
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        sg_scan(env, view)
+        return env, W, view
+    end
+    local function click(env, view)
+        sg_show_all(view)
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        sg_show_all(view)
+        sl_settle(env, view)
+    end
+    -- What the cart has of each pid, in the list's order.
+    local function carted(pids)
+        local out = {}
+        for i, pid in ipairs(pids) do out[i] = Quartermaster.sell_tab.get_sell().cart[pid .. "\1" .. "0"] or 0 end
+        return table.concat(out, ",")
+    end
+
+    run_test("SG14 alien blood keeps its recipe level (never taken for a source), and a sell-only drop is offered whole "
+        .. "while no recipe uses it, else kept as a material is; Buy's target and counts know neither", function()
+        local env, _, view = drop_world({ used = { "alienblood", }, })
+        local mat = Quartermaster.materials
+        click(env, view)
+        eq("SG14 alien blood: 12 less 8", carted({ "alienblood", }), "4")
+        eq("SG14 the sell-only drops: all", carted(SELL), "4,4,4")
+        eq("SG14 blood's tooltip", sg_name_tip(view, "alienblood"), "Used in 1 recipe; suggested keep 8. 12 aboard.")
+        eq("SG14 a drop's tooltip", sg_name_tip(view, "molochbone"),
+            "Used in no recipe, so Suggest offers them all. 4 aboard.")
+        for _, pid in ipairs({ "alienblood", "molochbone", "molochmilk", }) do
+            eq("SG14 " .. pid .. ": no shared target", (mat.target(pid, "Normal")), nil)
+            eq("SG14 " .. pid .. ": not among the counts", (mat.counts())[pid], nil)
+        end
+        env.settings.SellSuggestKeep.Value = "Less"
+        qm_frame(env)
+        click(env, view)
+        eq("SG14 Less: blood keeps 4", carted({ "alienblood", }), "8")
+        -- A desired amount wins, 0 included.
+        local prefs = Quartermaster.tablet.item_prefs
+        prefs.set_amount("alienblood", 11)
+        prefs.set_amount("molochbone", 3)
+        click(env, view)
+        eq("SG14 desired amounts", carted({ "alienblood", "molochbone", }), "1,1")
+        eq("SG14 its tooltip", sg_name_tip(view, "molochbone"), "Desired amount 3, 4 aboard.")
+        eq("SG14 nothing logged", qm_count_logs(env, "Sell"), 0)
+
+        -- A mod's recipe uses them; no recipe uses blood.
+        env, _, view = drop_world({ used = SELL, })
+        click(env, view)
+        eq("SG14 used by a recipe: 8 kept, none offered", carted(SELL), "0,0,0")
+        eq("SG14 its tooltip", sg_name_tip(view, "hammerheadribs"), "Used in 1 recipe; suggested keep 8. 4 aboard.")
+        eq("SG14 blood no recipe uses: left alone", carted({ "alienblood", }) .. sg_name_tip(view, "alienblood"), "0")
+
+        -- Not in the game: ignored.
+        env, _, view = drop_world({ only = { molochbone = true, }, })
+        click(env, view)
+        eq("SG14 the only one there", carted(SELL), "4,0,0")
+        eq("SG14 one not there has no target", (Quartermaster.materials.sell_target("hammerheadribs", "Normal", true)), nil)
+    end)
+
+    run_test("SG15 the food drops: a cooking ingredient (the fooditem tag, or a recipe) is left alone with SellSuggestFood "
+        .. "off and offered whole with it on; with neither it is offered either way; a desired amount wins", function()
+        for _, case in ipairs({ { "the tag", { tags = { "smallitem", "FoodItem", }, }, true, },
+            { "a recipe", { used = FOOD, }, true, }, { "neither", {}, false, }, }) do
+            local env, _, view = drop_world(case[2])
+            local name, food = "SG15 " .. case[1], case[3]
+            local none, all = "0,0,0,0,0,0", "10,10,10,10,10,10"
+            click(env, view)
+            eq(name .. ", off", carted(FOOD), food and none or all)
+            eq(name .. ", off: hammerhead ribs still offered", carted({ "hammerheadribs", }), "4")
+            eq(name .. ", off: the tooltip", sg_name_tip(view, "molochmilk"), food
+                and "A cooking ingredient, so Suggest leaves it."
+                or "Used in no recipe, so Suggest offers them all. 10 aboard.")
+            -- Flipped with the screen open: the tooltip follows, and so does the next Suggest.
+            env.settings.SellSuggestFood.Value = true
+            qm_frame(env)
+            sl_settle(env, view)
+            eq(name .. ", on: the tooltip", sg_name_tip(view, "molochmilk"), food
+                and "A cooking ingredient; Suggest offers them all. 10 aboard."
+                or "Used in no recipe, so Suggest offers them all. 10 aboard.")
+            click(env, view)
+            eq(name .. ", on", carted(FOOD), all)
+            local prefs = Quartermaster.tablet.item_prefs
+            for i, pid in ipairs(FOOD) do prefs.set_amount(pid, i) end
+            click(env, view)
+            eq(name .. ", on, desired amounts", carted(FOOD), "9,8,7,6,5,4")
+            env.settings.SellSuggestFood.Value = false
+            qm_frame(env)
+            click(env, view)
+            eq(name .. ", off, desired amounts", carted(FOOD), "9,8,7,6,5,4")
+        end
+    end)
+
+    run_test("SG16 SellSuggestFood off again: the next Suggest takes back the cooking ingredients it filled, not the lines "
+        .. "changed by hand since; a marked one is not offered either; the setting missing is off", function()
+        local env, _, view = drop_world({ tags = { "fooditem", }, })
+        env.settings.SellSuggestFood.Value = true
+        qm_frame(env)
+        click(env, view)
+        sl_row_click(view, "mantisroe", "qm_sell_row_less")
+        sl_click(view, "crawlertorso", 0, "qm_sell_less")
+        sl_settle(env, view)
+        eq("SG16 on, a row and a line changed by hand", carted(FOOD), "10,10,10,9,9,10")
+        env.settings.SellSuggestFood.Value = false
+        qm_frame(env)
+        click(env, view)
+        eq("SG16 off: only those two stay", carted(FOOD), "0,0,0,9,9,0")
+        click(env, view)
+        eq("SG16 and stay", carted(FOOD), "0,0,0,9,9,0")
+        for _, group in ipairs(Quartermaster.sell_tab.get_sell().result.groups) do
+            if group.pid == "molochmilk" then group.marked, group.marked_total = { [0] = 5, }, 5 end
+        end
+        click(env, view)
+        eq("SG16 marked: not offered", carted({ "molochmilk", }), "0")
+        env, _, view = drop_world({ tags = { "fooditem", }, no_setting = true, })
+        click(env, view)
+        eq("SG16 the setting missing: off", carted(FOOD), "0,0,0,0,0,0")
+    end)
+end
 
 run_test("SG8 the Sell footer: with Suggest hidden, as before Suggest (cart 0.56, Clear 0.2, Sell 0.2); shown, the cart "
     .. "gives it its room (cart 0.4, Suggest 0.16)", function()
@@ -21353,6 +21503,32 @@ local function buy_tests()
                 eq("BS1a " .. case[1] .. ": Buy", table.concat(buy_keeps, "|"), case[2])
                 eq("BS1a " .. case[1] .. ": Sell", table.concat(sell_keeps, "|"), case[2])
             end
+        end)
+
+        run_test("BS1c the creature drops of the Sell tab's Suggest are never bought: not listed short, not filled, with "
+            .. "enough recipes to be common and SellSuggestFood on", function()
+            local env, _, view = bs_ready(nil, { money = 100000, edit = function(env, W)
+                local recipes = {}
+                for _ = 1, 45 do recipes[#recipes + 1] = { "id:alienblood", "id:molochbone", "id:molochmilk", } end
+                sg_prefab(env, W.prefab("dropuser", "Drop User", QM_CAT.Weapon), {}, recipes)
+                for _, pid in ipairs({ "alienblood", "molochbone", "molochmilk", }) do
+                    local p = sg_prefab(env, W.prefab(pid, pid, QM_CAT.Medical), { "smallitem", "fooditem", })
+                    W.stock("merchantcity", p, 50, 10)
+                end
+                env.settings.SellSuggestFood.Value = true
+            end, })
+            local on_sale = bw_list(view)
+            bs_suggest(env, view)
+            check("BS1c Suggest filled the materials", bs_cart() ~= "")
+            for _, pid in ipairs({ "alienblood", "molochbone", "molochmilk", }) do
+                check("BS1c " .. pid .. " is sold here", on_sale:find(pid, 1, true) ~= nil, on_sale)
+                eq("BS1c " .. pid .. ": not in the cart", bw_cart():find(pid, 1, true), nil)
+                eq("BS1c " .. pid .. ": no line under it", bs_info(view, pid), nil)
+            end
+            -- With an amount of the player's own, as any type.
+            Quartermaster.tablet.item_prefs.set_amount("alienblood", 5)
+            bs_suggest(env, view)
+            check("BS1c a desired amount: bought", bw_cart():find("alienblood", 1, true) ~= nil, bw_cart())
         end)
 
         run_test("BS1b one recipe scan for both tabs, by whichever asks first; it works with selling off, and with either "

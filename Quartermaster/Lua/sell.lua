@@ -759,10 +759,10 @@ end
 -- Suggest -----------------------------------------------------------------------------------------------------
 -- The Sell tab's Suggest button fills the cart with surplus crafting materials: of each item type with the Material
 -- category that the game's fabrication recipes use, every copy aboard above its recommended level (materials.lua,
--- shared with the Buy tab), capped at the copies the store would sell. Aboard is the copies on the Sell list now plus
--- the others aboard as the window's latest Manifest count found them (docked same-team craft, the crew, places the
--- store does not sell from; sell_tab.lua's suggest.aboard): those count toward what is kept, and a sale lowers it at
--- the next read.
+-- shared with the Buy tab), and creature drops by a rule of their own (materials.sell_target, Sell's alone). Capped at
+-- the copies the store would sell. Aboard is the copies on the Sell list now plus the others aboard as the window's
+-- latest Manifest count found them (docked same-team craft, the crew, places the store does not sell from;
+-- sell_tab.lua's suggest.aboard): those count toward what is kept, and a sale lowers it at the next read.
 
 -- A type's suggestion ({ [variant] = qty }) from its sellable copies (count_by_variant, total of them): its copies
 -- aboard above keep (none when keep is nil), at most the sellable copies, taken lowest variant first as the row picker

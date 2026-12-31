@@ -56,8 +56,11 @@ M.SELL_SETTING = "SellFromWindow"
 M.QUICK_SELL_SETTING = "QuickSell"
 M.SELL_MERCHANT_SETTING = "SellNeedsMerchant"
 M.SUGGEST_SETTING = "SellSuggest"
-M.SWITCHES = { M.SELLING_SETTING, M.SELL_SETTING, M.QUICK_SELL_SETTING, M.SELL_MERCHANT_SETTING, M.SUGGEST_SETTING, }
-M.SWITCH_DEFAULTS = { [M.QUICK_SELL_SETTING] = false, [M.SELL_MERCHANT_SETTING] = false, }
+M.SUGGEST_FOOD_SETTING = "SellSuggestFood"
+M.SWITCHES = { M.SELLING_SETTING, M.SELL_SETTING, M.QUICK_SELL_SETTING, M.SELL_MERCHANT_SETTING, M.SUGGEST_SETTING,
+    M.SUGGEST_FOOD_SETTING, }
+M.SWITCH_DEFAULTS = { [M.QUICK_SELL_SETTING] = false, [M.SELL_MERCHANT_SETTING] = false,
+    [M.SUGGEST_FOOD_SETTING] = false, }
 -- Seconds between checks whether a sale may be made now (sell.status), while a window is open and selling is on.
 M.SELL_STATUS_INTERVAL = 0.5
 -- The sale messages' colour: a green of the mod's own (the game's GUIStyle.Green is 154,213,163, style.xml:7).
@@ -104,9 +107,11 @@ local sell_box = nil -- the open yes/no box ({ box, cart: the cart it was opened
 -- keep scale while suggestions are shown (the switch on and the scan done), else false, and version, bumped when it
 -- changes (the rows' tooltips are written again). snap: the copies aboard outside the Sell list ({ seq = the window's
 -- count sequence of the Manifest count it was taken for, extra = { [pid] = n } }, suggest.take_snapshot); shown_snap:
--- the one the tooltips were last written for (a new one bumps version too: the tooltips say how many are aboard). The
--- Suggest functions are its fields too.
-local suggest = { key = false, version = 0, snap = nil, shown_snap = false, counted = false, prefs_key = false, }
+-- the one the tooltips were last written for (a new one bumps version too: the tooltips say how many are aboard).
+-- food: SellSuggestFood as the tooltips were last written for; food_cart: the cooking ingredients' lines Suggest filled
+-- and no click changed since ({ [line key] = true }). The Suggest functions are its fields too.
+local suggest = { key = false, version = 0, snap = nil, shown_snap = false, counted = false, prefs_key = false,
+    food = false, food_cart = {}, }
 -- Suggest's narrowed view (a panel's sv.narrow: { pids, epoch, cart }): bumping narrow_epoch ends every panel's (a
 -- Clear, a cart sale that sold something, round end). frame_no counts the frames a window is open (M.state), so a panel
 -- tells a frame it was not shown (its tab or window left: a window opens on the Manifest), which ends its view too.
@@ -201,8 +206,9 @@ local function get_texts()
             sell_offer = text("quartermaster.selloffer", "The offer changed, so nothing was sold. Click Sell again."),
             sell_suggest = text("quartermaster.sellsuggest", "Suggest"),
             sell_suggest_tooltip = text("quartermaster.sellsuggesttooltip",
-                "Fill the cart with the crafting materials beyond what is worth keeping and with what is above your "
-                .. "desired amounts, and show only the items in the cart. Other rows are left as they are; Show all "
+                "Fill the cart with the crafting materials beyond what is worth keeping, creature drops no recipe uses "
+                .. "and what is above your desired amounts, and show only the items in the cart. Other rows are left as "
+                .. "they are; Show all "
                 .. "brings back the whole list and Clear empties the cart. "
                 .. "Nothing is sold until you click Sell."),
             sell_show_all = text("quartermaster.sellshowall", "Show all"),
@@ -219,6 +225,12 @@ local function get_texts()
             sell_suggest_tip_desired = text("quartermaster.sellsuggesttipdesired",
                 "Desired amount [keep], [count] aboard."),
             sell_suggest_tip_desired_only = text("quartermaster.sellsuggesttipdesiredonly", "Desired amount [keep]."),
+            sell_suggest_tip_unused = text("quartermaster.sellsuggesttipunused",
+                "Used in no recipe, so Suggest offers them all."),
+            sell_suggest_tip_food = text("quartermaster.sellsuggesttipfood",
+                "A cooking ingredient; Suggest offers them all."),
+            sell_suggest_tip_food_kept = text("quartermaster.sellsuggesttipfoodkept",
+                "A cooking ingredient, so Suggest leaves it."),
             sell_marked_tip = text("quartermaster.sellmarkedtip", "[count] marked for sale."),
             yes = text("Yes", "Yes"),
             no = text("No", "No"),
@@ -302,6 +314,7 @@ local function set_cart(key, qty)
     if qty == 0 then qty = nil end
     if cart[key] ~= qty then
         cart[key] = qty
+        suggest.food_cart[key] = nil
         cart_version = cart_version + 1
         touch(line.pid)
     end
@@ -329,6 +342,7 @@ local function set_row(pid, qty)
         if q ~= nil and q <= 0 then q = nil end
         if cart[line.key] ~= q then
             cart[line.key] = q
+            suggest.food_cart[line.key] = nil
             changed = true
         end
     end
@@ -402,24 +416,31 @@ function suggest.usable(pid, sellable)
     return math.max(0, aboard - win.manifest.empty_count(row))
 end
 
--- Suggest: each item type Suggest has a target for (a desired amount, or a Material type some recipe uses) gets its
--- suggestion for the shown read (sell.suggest_choice: usable copies beyond a desired amount, or all copies aboard
--- beyond a material keep level, capped at sellable; a desired amount of 0 offers every sellable copy); every other
+-- Suggest: each item type Suggest has a target for (materials.sell_target: a desired amount, a Material type some recipe
+-- uses, or a creature drop) gets its suggestion for the shown read (sell.suggest_choice: usable copies beyond a desired
+-- amount, or all copies aboard beyond a keep level, capped at sellable; an amount of 0 offers every sellable copy); every other
 -- line of the cart stays as the player set it. Only item types whose lines changed are touched. Does nothing while
 -- there is no snapshot (suggest.ready; the button is greyed then), and returns false then, else true. Sells nothing.
 -- An item type with no target and copies marked for sale (marks on: the read counted them) gets those copies, each
--- line its own (none on a line with no marked copy).
+-- line its own (none on a line with no marked copy). A cooking ingredient left alone (SellSuggestFood off) is never
+-- offered, marked or not, and what an earlier Suggest put in the cart of it goes, unless changed by hand since.
 function suggest.fill_cart()
     local counts = materials.counts()
     if sell_result == nil or counts == nil or suggest.ready() == nil then return false end
-    local scale = materials.scale()
+    local scale, sell_food = materials.scale(), switch_on(M.SUGGEST_FOOD_SETTING)
     local changed = false
+    local food_cart = {}
     for _, group in ipairs(sell_result.groups) do
-        local keep, custom = materials.target(group.pid, scale)
+        local keep, custom, _, why = materials.sell_target(group.pid, scale, sell_food)
         local choice = nil
         if keep ~= nil then
             local aboard = custom and suggest.usable(group.pid, group.total) or suggest.aboard(group.pid, group.total)
             choice = sell.suggest_choice(group.count_by_variant, group.total, keep, aboard, custom)
+        elseif why == "food_kept" then
+            choice = {}
+            for _, line in ipairs(group.variants) do
+                if not suggest.food_cart[line.key] then choice[line.variant] = cart[line.key] end
+            end
         elseif group.marked ~= nil then
             choice = group.marked
         end
@@ -427,6 +448,7 @@ function suggest.fill_cart()
             for _, line in ipairs(group.variants) do
                 local qty = choice[line.variant]
                 if qty ~= nil and qty <= 0 then qty = nil end
+                if why == "food" and qty ~= nil then food_cart[line.key] = true end
                 if cart[line.key] ~= qty then
                     cart[line.key] = qty
                     changed = true
@@ -435,6 +457,7 @@ function suggest.fill_cart()
             end
         end
     end
+    suggest.food_cart = food_cart
     if changed then cart_version = cart_version + 1 end
     return true
 end
@@ -470,13 +493,12 @@ end
 
 -- A row name's tooltip while suggestions are shown: for a desired amount, the desired amount and usable copies aboard;
 -- else for a material, how many recipes use the type, the copies Suggest keeps, and how many are aboard when there is
--- a snapshot; nil for a type it never suggests.
+-- a snapshot; for a creature drop with no such level, why all are offered or none; nil for a type it never suggests.
 -- An item type with no target and copies marked for sale (marked: the read's count, nil when none) says how many,
 -- whether or not suggestions are shown; none while the recipes are not read.
 function suggest.tip(pid, texts, sellable, marked)
-    local counts = materials.counts()
-    if counts == nil then return nil end
-    local keep, custom = materials.target(pid, suggest.key or materials.scale())
+    if materials.counts() == nil then return nil end
+    local keep, custom, n, why = materials.sell_target(pid, suggest.key or materials.scale(), suggest.food)
     if custom then
         if not suggest.key then return nil end
         local aboard = suggest.usable(pid, sellable)
@@ -485,14 +507,21 @@ function suggest.tip(pid, texts, sellable, marked)
         end
         return (texts.sell_suggest_tip_desired_only:gsub("%[keep%]", tostring(keep)))
     end
+    if why == "food_kept" and suggest.key then return texts.sell_suggest_tip_food_kept end
     if keep == nil then
         if marked ~= nil and marked > 0 then return fill(texts.sell_marked_tip, marked) end
         return nil
     end
     if not suggest.key then return nil end
-    local n = counts[string.lower(pid)]
-    local template = n == 1 and texts.sell_suggest_tip_one or texts.sell_suggest_tip
-    local tip = fill(template, n):gsub("%[keep%]", tostring(keep))
+    local tip
+    if why == "unused" then
+        tip = texts.sell_suggest_tip_unused
+    elseif why == "food" then
+        tip = texts.sell_suggest_tip_food
+    else
+        local template = n == 1 and texts.sell_suggest_tip_one or texts.sell_suggest_tip
+        tip = fill(template, n):gsub("%[keep%]", tostring(keep))
+    end
     local aboard = suggest.aboard(pid, sellable)
     if aboard ~= nil then tip = tip .. " " .. fill(texts.sell_suggest_tip_aboard, aboard) end
     return tip
@@ -1418,8 +1447,9 @@ end
 -- shows it to read and it is its turn), then once with shown false, the first frame no window shows it to read. Reads
 -- what can be sold (step_sell_read); the recipes are read once per load, from the first frame the tab is shown with the
 -- SellSuggest switch on, in frames that read nothing to sell (never both in one frame). Not shown: a read in progress is
--- dropped. On every call (only then) a new keep scale, a changed desired amount, a new snapshot while suggestions are
--- shown, or the recipes read (the marked tooltips need them) bumps suggest.version (the tooltips are written again).
+-- dropped. On every call (only then) a new keep scale, SellSuggestFood switched, a changed desired amount, a new snapshot
+-- while suggestions are shown, or the recipes read (the marked tooltips need them) bumps suggest.version (the tooltips
+-- are written again).
 function M.read(now, shown)
     local read_frame = false
     if shown then read_frame = step_sell_read(now) == true else sell_read, sell_left = nil, true end
@@ -1428,9 +1458,11 @@ function M.read(now, shown)
     local snap = suggest.ready() or false
     local counted = materials.state() == "done"
     local prefs_key = materials.amounts_key()
-    if scale ~= suggest.key or (scale and suggest.shown_snap ~= snap) or counted ~= suggest.counted
+    local food = switch_on(M.SUGGEST_FOOD_SETTING)
+    if scale ~= suggest.key or food ~= suggest.food or (scale and suggest.shown_snap ~= snap) or counted ~= suggest.counted
         or prefs_key ~= suggest.prefs_key then
         suggest.key = scale
+        suggest.food = food
         suggest.shown_snap = snap
         suggest.counted = counted
         suggest.prefs_key = prefs_key
@@ -1504,6 +1536,7 @@ function M.install(window)
     reset_sell()
     slow_list_said = false
     suggest.key, suggest.version, suggest.counted, suggest.prefs_key = false, 0, false, false
+    suggest.food, suggest.food_cart = false, {}
     materials.install(win)
     sell.install(win.try)
     outpost_ok = win.try("Sell.outpost", outpost.install) == true

@@ -5,6 +5,9 @@
 -- without saving rolls back with the save. Bought goods delivered at once (CargoManager.PurchaseItems) and new cargo
 -- crates spawned by buy.lua's cargo redirect are credited to the baseline so purchases are never counted as new;
 -- deferred purchases, mission cargo, hired crew gear and sub switches are covered by the opening count at round start.
+-- At the player's own outpost ("home": the predicate an add-on registers with set_home; none, never home) nothing can
+-- become new: arriving freezes the new amounts, and until the crew has left a type's new amount is the frozen one, at
+-- most what is aboard. Leaving makes everything else aboard the baseline.
 -- Loaded by tablet.lua via dofile. Client-side only.
 -- luacheck: read globals Quartermaster ConfigService SettingBase Hook Game LuaUserData
 
@@ -17,7 +20,8 @@ local M = {}
 M.STORE_SETTING = "ManifestUnseen"
 M.STORE_FORMAT = "1"
 M.MAX_CAMPAIGNS = 5
-M.RETRY_INTERVAL = 1.0 -- seconds before retrying an incomplete opening pass
+M.RETRY_INTERVAL = 1.0 -- seconds before retrying an incomplete count
+M.HOME_INTERVAL = 1.0 -- seconds between two calls of the home predicate (set_home)
 M.SAVE_PATCH_ID = "Quartermaster.new_items.save"
 M.PURCHASE_BEFORE_PATCH_ID = "Quartermaster.new_items.purchase_before"
 M.PURCHASE_AFTER_PATCH_ID = "Quartermaster.new_items.purchase_after"
@@ -30,12 +34,20 @@ local store_setting = nil -- ISettingBase<string> for ManifestUnseen when found 
 local campaigns = {} -- array of { seed = string, unseen = { [key] = n } }, most recently saved first, max MAX_CAMPAIGNS
 local baseline = nil -- { [key] = n } for the current round, nil until opening count completes
 local baseline_seed = nil -- campaign seed that baseline belongs to
-local opening_pass = nil -- frame-budgeted manifest.new_pass in flight for the opening count
-local opening_pass_seed = nil
-local retry_at = nil -- clock time to retry after an incomplete opening pass
+local frozen = nil -- { [key] = n } new amounts as the crew arrived home; not nil: they replace the baseline's (new_of)
+local home_fn = nil -- set_home's predicate
+local home, home_at = false, nil -- its last answer in this round, and when it was asked
+-- The frame-budgeted manifest.new_pass in flight: the opening count (no baseline yet), the arrival's (home, nothing
+-- frozen yet) or the departure's (away, still frozen).
+local scan = nil
+local scan_seed = nil
+local retry_at = nil -- clock time to retry after an incomplete count
 local round_started = false -- set on roundStart, cleared on roundEnd or no GameSession
+-- After roundEnd until the next round is seen: "ended", then "stopped" once the game's round was seen not running.
+local round_over = nil
+local frame_seed = nil -- the campaign key as this frame's tick read it (nil: off or no campaign), for row_new and is_counting
 local pending_purchase = nil -- { seed, store_id, before } between PurchaseItems Before and After
-local version = 0 -- bumped whenever baseline, new counts or opening-count completion changes
+local version = 0 -- bumped whenever baseline, frozen, new counts or opening-count completion changes
 local logged_errors = {}
 
 local function log_error_once(context, err)
@@ -331,15 +343,75 @@ local function is_round_running()
     return ok and running == true
 end
 
+-- Drops the count in flight; the next one starts at the next tick that wants one.
+local function drop_scan()
+    scan = nil
+    scan_seed = nil
+    retry_at = nil
+end
+
 local function drop_baseline()
-    local had = baseline ~= nil or opening_pass ~= nil
+    local had = baseline ~= nil or scan ~= nil
     baseline = nil
     baseline_seed = nil
-    opening_pass = nil
-    opening_pass_seed = nil
-    retry_at = nil
+    frozen = nil
+    home, home_at = false, nil
+    drop_scan()
     pending_purchase = nil
     if had then version = version + 1 end
+end
+
+-- A round that ended (round_end) and is seen running again without a roundStart is a new one: its baseline goes. Only
+-- after it was seen not running, so the save after EndRound still finds the baseline.
+local function check_round_over()
+    if round_over == nil then return end
+    local ok, running = pcall(read_round_running)
+    if not ok then return end
+    if not running then
+        round_over = "stopped"
+    elseif round_over == "stopped" then
+        round_over = nil
+        drop_baseline()
+    end
+end
+
+-- Whether the crew is home, asked every HOME_INTERVAL; a predicate that raises is logged once and means no.
+local function poll_home(now)
+    if home_fn == nil then
+        home = false
+        return
+    end
+    if home_at ~= nil and now - home_at < M.HOME_INTERVAL then return end
+    home_at = now
+    local ok, at_home = pcall(home_fn)
+    if not ok then log_error_once("home", at_home) end
+    home = ok and at_home == true
+end
+
+-- The new copies of a key with n aboard.
+local function new_of(key, n)
+    if frozen ~= nil then return math.min(frozen[key] or 0, n) end
+    return math.max(0, n - (baseline[key] or 0))
+end
+
+-- { [key] = new copies above 0 } of a count.
+local function new_amounts(counts)
+    local out = {}
+    for key, n in pairs(counts) do
+        local new = new_of(key, n)
+        if new > 0 then out[key] = new end
+    end
+    return out
+end
+
+-- The baseline that leaves unseen's amounts of a count new.
+local function baseline_for(counts, unseen)
+    local out = {}
+    for key, n in pairs(counts) do
+        local base = n - math.min(unseen[key] or 0, n)
+        if base > 0 then out[key] = base end
+    end
+    return out
 end
 
 local function count_pass(pass)
@@ -359,8 +431,10 @@ local function count_pass(pass)
 end
 
 -- Save patch (Barotrauma.SaveUtil.SaveGame, Before) ---------------------------------------------------------------
--- Runs synchronously on real saves (isSavingOnLoading == false) when this campaign has a baseline. Never sets
--- PreventExecution, never returns a value, and wraps everything in pcall so it can never stop the game saving.
+-- Runs synchronously on real saves (isSavingOnLoading == false) when this campaign has a baseline, on a count of its
+-- own: the frozen amounts while there are some, else what is above the baseline, whether or not an arrival's or a
+-- departure's count is still to end. Never sets PreventExecution, never returns a value, and wraps everything in pcall
+-- so it can never stop the game saving.
 
 local function handle_save(ptable)
     if not is_enabled() then return end
@@ -371,15 +445,7 @@ local function handle_save(ptable)
     local pass = deps.manifest.new_pass(pass_try, deps.get_gene_words(), nil)
     deps.manifest.step(pass, math.huge)
     if not pass.complete then return end
-    local current = count_pass(pass)
-    local unseen = {}
-    for key, count in pairs(current) do
-        local base = baseline[key] or 0
-        if count > base then
-            unseen[key] = count - base
-        end
-    end
-    save_campaign_unseen(seed, unseen)
+    save_campaign_unseen(seed, new_amounts(count_pass(pass)))
 end
 
 local function on_save_before(_, ptable)
@@ -440,13 +506,8 @@ local function handle_purchase_after(instance)
         end
     end
     if deltas == nil then return end
-    -- Opening count in flight: restart it instead so the delivered items enter S directly.
-    if opening_pass ~= nil then
-        opening_pass = nil
-        opening_pass_seed = nil
-        retry_at = nil
-        return
-    end
+    -- A count in flight starts again, so it has the delivered items; the opening one has no baseline to credit yet.
+    if scan ~= nil then drop_scan() end
     if baseline == nil or baseline_seed ~= seed then return end
     for pid, diff in pairs(deltas) do
         local key = M.item_key(pid, 0)
@@ -513,12 +574,7 @@ function M.credit_delivery(spawned, items)
         end
     end
     if crates == nil then return end
-    if opening_pass ~= nil then
-        opening_pass = nil
-        opening_pass_seed = nil
-        retry_at = nil
-        return
-    end
+    if scan ~= nil then drop_scan() end
     if baseline == nil or baseline_seed ~= seed then return end
     for key, qty in pairs(crates) do
         baseline[key] = (baseline[key] or 0) + qty
@@ -530,6 +586,7 @@ end
 
 local function on_round_start()
     drop_baseline()
+    round_over = nil
     round_started = true
 end
 
@@ -538,87 +595,97 @@ function M.on_round_start()
     if not ok then log_error_once("roundStart", err) end
 end
 
--- Keep baseline across roundEnd because SaveUtil.SaveGame runs after EndRound.
+-- Keep baseline (and frozen) across roundEnd because SaveUtil.SaveGame runs after EndRound.
 function M.round_end()
     round_started = false
-    opening_pass = nil
-    opening_pass_seed = nil
-    retry_at = nil
+    round_over = "ended"
+    drop_scan()
     pending_purchase = nil
 end
 
--- Per-frame step called from tablet.lua's think hook (whether or not a window is open). Never steps the opening pass
--- in a frame that also stepped tablet's own pass. Zero allocation when idle.
+-- fn(): whether the crew is at the player's own outpost, docked; cheap, called about once a second in a round. nil: none.
+function M.set_home(fn)
+    home_fn = type(fn) == "function" and fn or nil
+    home_at = nil
+end
+
+-- A complete count: the opening one sets the baseline from the stored unseen counts, the arrival's freezes the new
+-- amounts and the departure's turns the frozen ones into the baseline. A round that starts home is frozen at once.
+local function use_counts(counts, seed)
+    if baseline == nil then
+        baseline = baseline_for(counts, stored_unseen_for(seed))
+        baseline_seed = seed
+        if home then frozen = new_amounts(counts) end
+    elseif frozen == nil then
+        frozen = new_amounts(counts)
+    else
+        baseline = baseline_for(counts, frozen)
+        frozen = nil
+    end
+    version = version + 1
+end
+
+-- Per-frame step called from tablet.lua's think hook (whether or not a window is open). Never steps the count in a frame
+-- that also stepped tablet's own pass. Zero allocation when idle.
 function M.tick(now, tablet_stepped_pass)
+    check_round_over()
+    frame_seed = nil
     if not is_enabled() then
-        if opening_pass ~= nil or retry_at ~= nil or pending_purchase ~= nil then
-            opening_pass = nil
-            opening_pass_seed = nil
-            retry_at = nil
+        if scan ~= nil or retry_at ~= nil or pending_purchase ~= nil then
+            drop_scan()
             pending_purchase = nil
         end
         return
     end
     local seed = campaign_key()
+    frame_seed = seed
     if seed == nil then
         if Game == nil or Game.GameSession == nil then
-            if baseline ~= nil or opening_pass ~= nil or round_started then
+            if baseline ~= nil or scan ~= nil or round_started then
                 round_started = false
                 drop_baseline()
             end
-        elseif opening_pass ~= nil then
-            opening_pass = nil
-            opening_pass_seed = nil
-            retry_at = nil
+        elseif scan ~= nil then
+            drop_scan()
         end
         return
     end
     if baseline_seed ~= nil and baseline_seed ~= seed then
         drop_baseline()
     end
-    if opening_pass ~= nil and opening_pass_seed ~= seed then
-        opening_pass = nil
-        opening_pass_seed = nil
-        retry_at = nil
+    if scan ~= nil and scan_seed ~= seed then
+        drop_scan()
     end
-    if baseline ~= nil and baseline_seed == seed then return end
-    if not is_round_running() then return end
+    -- Between rounds the level is gone: the amounts stay as they are for the save.
+    if baseline ~= nil and round_over ~= nil then return end
+    if baseline == nil and not is_round_running() then return end
+    poll_home(now)
+    if baseline ~= nil and home == (frozen ~= nil) then
+        if scan ~= nil or retry_at ~= nil then drop_scan() end
+        return
+    end
     if tablet_stepped_pass then return end
-    if opening_pass == nil then
+    if scan == nil then
         if retry_at ~= nil and now < retry_at then return end
         retry_at = nil
-        opening_pass = deps.manifest.new_pass(pass_try, deps.get_gene_words(), nil)
-        opening_pass_seed = seed
+        scan = deps.manifest.new_pass(pass_try, deps.get_gene_words(), nil)
+        scan_seed = seed
     end
-    local ok, done = pcall(deps.manifest.step, opening_pass, deps.items_per_frame)
+    local ok, done = pcall(deps.manifest.step, scan, deps.items_per_frame)
     if not ok then
-        log_error_once("opening pass", done)
-        opening_pass = nil
-        opening_pass_seed = nil
+        log_error_once("counting", done)
+        drop_scan()
         retry_at = now + M.RETRY_INTERVAL
         return
     end
     if not done then return end
-    local finished = opening_pass
-    opening_pass = nil
-    opening_pass_seed = nil
+    local finished = scan
+    drop_scan()
     if not finished.complete then
         retry_at = now + M.RETRY_INTERVAL
         return
     end
-    local counts = count_pass(finished)
-    local unseen = stored_unseen_for(seed)
-    local next_base = {}
-    for key, s_val in pairs(counts) do
-        local u = unseen[key] or 0
-        if u > s_val then u = s_val end
-        local b = s_val - u
-        if b > 0 then next_base[key] = b end
-    end
-    baseline = next_base
-    baseline_seed = seed
-    retry_at = nil
-    version = version + 1
+    use_counts(count_pass(finished), seed)
 end
 
 -- True when the feature is active for the current session (single-player campaign and ManifestNew on).
@@ -626,9 +693,10 @@ function M.is_available()
     return is_enabled() and campaign_key() ~= nil
 end
 
--- True while waiting for the opening count to establish a baseline for this campaign.
+-- True while waiting for the opening count to establish a baseline for this campaign. The list asks once per category
+-- button, so the frame's campaign key serves when there is one.
 function M.is_counting()
-    local seed = is_enabled() and campaign_key() or nil
+    local seed = frame_seed or is_enabled() and campaign_key() or nil
     if seed == nil then return false end
     return baseline == nil or baseline_seed ~= seed
 end
@@ -637,67 +705,59 @@ function M.version()
     return version
 end
 
--- Total new copies across every variant of row (0 when inactive, counting, or 0 row).
+-- Total new copies across every variant of row (0 when inactive, counting, or 0 row), kept on the row until the version
+-- changes: each count makes new rows, and the list asks for every row's several times a redraw. Reads no game object
+-- (frame_seed).
 function M.row_new(row)
-    if baseline == nil or row == nil or row.total == 0 or row.by_variant == nil then return 0 end
-    if not is_enabled() or campaign_key() ~= baseline_seed then return 0 end
+    if baseline == nil or frame_seed ~= baseline_seed then return 0 end
+    if row == nil or row.total == 0 or row.by_variant == nil then return 0 end
+    if row.new_version == version then return row.new_count end
     local pid_lower = norm_pid(row.pid)
     if pid_lower == nil then return 0 end
     local total = 0
-    for v, count in pairs(row.by_variant) do
-        if type(count) == "number" and count > 0 then
-            local key = M.item_key(pid_lower, v)
-            local base = key ~= nil and baseline[key] or 0
-            if count > base then
-                total = total + (count - base)
-            end
+    for v, n in pairs(row.by_variant) do
+        if type(n) == "number" and n > 0 then
+            total = total + new_of(M.item_key(pid_lower, v), n)
         end
     end
+    row.new_count, row.new_version = total, version
     return total
 end
 
--- Sets baseline to the counts of shown_rows (what is currently shown on screen, not a newer scan), whatever the search
--- or category. Never writes the store.
-function M.mark_all_seen(shown_rows)
-    if not is_enabled() or baseline == nil or shown_rows == nil then return false end
-    local seed = campaign_key()
-    if seed == nil or seed ~= baseline_seed then return false end
-    local next_base = {}
-    for i = 1, #shown_rows do
-        local row = shown_rows[i]
-        if row ~= nil and row.pid ~= nil and row.by_variant ~= nil then
-            local pid_lower = norm_pid(row.pid)
-            if pid_lower ~= nil then
-                for v, count in pairs(row.by_variant) do
-                    if type(count) == "number" and count > 0 then
-                        next_base[M.item_key(pid_lower, v)] = count
-                    end
-                end
-            end
+-- Marks the copies row shows seen: per variant the baseline rises to them (never falls, so a purchase credited since the
+-- row was counted stays).
+local function mark_row(row)
+    local pid_lower = row ~= nil and row.by_variant ~= nil and norm_pid(row.pid) or nil
+    if pid_lower == nil then return end
+    for v, n in pairs(row.by_variant) do
+        if type(n) == "number" and n > 0 then
+            local key = M.item_key(pid_lower, v)
+            baseline[key] = math.max(baseline[key] or 0, n)
         end
     end
-    baseline = next_base
+end
+
+-- Marks shown_rows (what is currently shown on screen, not a newer scan) seen, whatever the search or category. Home,
+-- nothing stays frozen, a type now all at the outpost included: brought back, it is not new. Never writes the store.
+function M.mark_all_seen(shown_rows)
+    if not is_enabled() or baseline == nil or shown_rows == nil then return false end
+    if campaign_key() ~= baseline_seed then return false end
+    for i = 1, #shown_rows do mark_row(shown_rows[i]) end
+    if frozen ~= nil then frozen = {} end
     version = version + 1
     return true
 end
 
--- Sets baseline for one pid to the counts of row (as currently shown on screen). Never writes the store.
+-- Marks one row (as currently shown on screen) seen; home, nothing of its item type stays frozen. Never writes the store.
 function M.mark_pid_seen(row)
     if not is_enabled() or baseline == nil or row == nil or row.pid == nil then return false end
-    local seed = campaign_key()
-    if seed == nil or seed ~= baseline_seed then return false end
-    local pid_lower = norm_pid(row.pid)
-    if pid_lower == nil then return false end
-    local prefix = pid_lower .. "\0"
-    local plen = #prefix
-    for key in pairs(baseline) do
-        if key:sub(1, plen) == prefix then
-            baseline[key] = nil
-        end
-    end
-    for v, count in pairs(row.by_variant or {}) do
-        if type(count) == "number" and count > 0 then
-            baseline[M.item_key(pid_lower, v)] = count
+    if campaign_key() ~= baseline_seed then return false end
+    mark_row(row)
+    if frozen ~= nil then
+        -- The item type's other variants too, now all at the outpost.
+        local prefix = norm_pid(row.pid) .. "\0"
+        for key in pairs(frozen) do
+            if key:sub(1, #prefix) == prefix then frozen[key] = nil end
         end
     end
     version = version + 1
@@ -713,8 +773,13 @@ function M.get_campaigns()
     return campaigns
 end
 
+-- The new amounts frozen at home, nil while away.
+function M.get_frozen()
+    return frozen
+end
+
 function M.is_opening_in_flight()
-    return opening_pass ~= nil
+    return scan ~= nil and baseline == nil
 end
 
 local function install_patches()
@@ -749,10 +814,12 @@ function M.install(opts)
     campaigns = {}
     baseline = nil
     baseline_seed = nil
-    opening_pass = nil
-    opening_pass_seed = nil
-    retry_at = nil
+    frozen = nil
+    home_fn, home, home_at = nil, false, nil
+    drop_scan()
     round_started = false
+    round_over = nil
+    frame_seed = nil
     pending_purchase = nil
     version = 0
     logged_errors = {}

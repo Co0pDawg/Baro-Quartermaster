@@ -1,7 +1,8 @@
 -- Quartermaster H&H - Outpost: an add-on to Quartermaster's window for Home & Harbor's own outpost. At the crew's own
 -- outpost, with a Quartermaster Terminal attached there (and one on the submarine for the Transfer tab), the window's
 -- Manifest can list the outpost (Submarine | Outpost) and a Transfer tab moves items between the outpost's storage and
--- the submarine's, with a Suggest button that leaves the outpost what it needs and takes its surplus. Needs
+-- the submarine's, with a Suggest button that leaves the outpost what it needs and takes its surplus. The Manifest's New
+-- view learns when the crew is there (new_items.set_home, when Quartermaster has it). Needs
 -- Quartermaster 0.6.0 or later (its plug-in points: the loaded signal, tablet.add_place, add_device, add_tab,
 -- Quartermaster.terminal and the Sell tab's marks), Lua For Barotrauma and the DLC. Client-side only; does nothing
 -- on a server. At the own outpost,
@@ -28,7 +29,7 @@ QO.Path = ...
 -- settings (Config/Settings.xml).
 local mod_info = select(2, ...)
 QO.Package = type(mod_info) == "table" and mod_info.Package or nil
-QO.VERSION = "0.4.0"
+QO.VERSION = "0.4.1"
 -- The Quartermaster version whose plug-in points the add-on needs.
 QO.NEEDS = "0.6.0"
 -- The terminal's identifier (Items/quartermasterterminal.xml).
@@ -210,6 +211,11 @@ function QO.install()
         qm.tablet.add_place(QO.site.place)
         qm.tablet.add_tab(QO.transfer_tab)
         qm.sell_tab.use_marks(true)
+        -- Quartermaster 0.7.0's New view: nothing brought aboard at the own outpost counts as new. 0.6.0 has no such view.
+        local new_items = qm.tablet.new_items
+        if type(new_items) == "table" and type(new_items.set_home) == "function" then
+            new_items.set_home(function() return (QO.site.where()) end)
+        end
     end)
     if not ok then
         QO.log("not loaded: " .. tostring(err))

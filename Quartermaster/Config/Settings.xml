@@ -27,6 +27,7 @@
         <Value Value="More" />
       </Values>
     </Setting>
+    <Setting Name="SellSuggestFood" Type="bool" Value="false" />
     <Setting Name="BuyingEnabled" Type="bool" Value="false" />
     <Setting Name="BuyNeedsMerchant" Type="bool" Value="false" />
     <Setting Name="BuyDelivery" Type="listString" Value="Cargo">
