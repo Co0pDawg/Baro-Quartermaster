@@ -4,7 +4,7 @@
 --   pwsh -NoProfile -File tools/run_moonsharp.ps1 -Script tests/new_items.lua -Parts 1
 -- And also run from tests/run_tests.lua, which passes its harness table h.
 -- luacheck: globals Quartermaster Game Character Submarine Hook GUI ConfigService print
--- luacheck: read globals arg RawLString
+-- luacheck: read globals arg RawLString Vector2
 
 local function run_suite(h)
     local run_test, check, eq = h.run_test, h.check, h.eq
@@ -25,14 +25,71 @@ local function run_suite(h)
         return n
     end
 
+    -- Barotrauma.CampaignMetadata, as strict as the game's (CampaignMetadata.cs): keys are Identifiers (compared in any
+    -- case), any value may be set, null included, and then Save raises on it, as it does on a character XML does not
+    -- allow. Save returns what the save holds ({ { key, value, type }, ... }); Load replaces everything with such a list
+    -- and drops, with a game error (errors), a blank value or an unknown type. GetString is not there: it logs a game
+    -- error on another type.
+    local NULL = {}
+    local function new_metadata()
+        local data, m = {}, { _clr_type = "Barotrauma.CampaignMetadata", errors = 0, sets = 0, }
+        local function key_of(id)
+            if type(id) ~= "table" or id._clr_type ~= "Barotrauma.Identifier" then
+                error("cannot convert a " .. type(id) .. " to clr type Barotrauma.Identifier", 0)
+            end
+            return string.lower(id.Value)
+        end
+        m.HasKey = function(id) return data[key_of(id)] ~= nil end
+        m.GetValue = function(id)
+            local value = data[key_of(id)]
+            if value == NULL then return nil end
+            return value
+        end
+        m.SetValue = function(id, value)
+            m.sets = m.sets + 1
+            data[key_of(id)] = value == nil and NULL or value
+        end
+        m.Save = function()
+            local out = {}
+            local types = { string = "System.String", number = "System.Double", boolean = "System.Boolean", }
+            for key, value in pairs(data) do
+                if value == NULL then error("System.NullReferenceException", 0) end
+                local text = tostring(value)
+                for i = 1, #text do
+                    local b = text:byte(i)
+                    if b < 32 and b ~= 9 and b ~= 10 and b ~= 13 then
+                        error("System.ArgumentException: '.', hexadecimal value " .. b .. ", is an invalid character.", 0)
+                    end
+                end
+                out[#out + 1] = { key = key, value = text, type = types[type(value)] or "MoonSharp.Interpreter.Table", }
+            end
+            return out
+        end
+        m.Load = function(elements)
+            data = {}
+            for _, e in ipairs(elements) do
+                if e.value:find("%S") == nil then
+                    m.errors = m.errors + 1
+                elseif e.type == "System.String" then
+                    data[e.key] = e.value
+                elseif e.type == "System.Double" then
+                    data[e.key] = tonumber(e.value)
+                elseif e.type == "System.Boolean" then
+                    data[e.key] = e.value == "true"
+                else
+                    m.errors = m.errors + 1
+                end
+            end
+        end
+        return m
+    end
+    local UNSEEN = { _clr_type = "Barotrauma.Identifier", Value = "Quartermaster.Unseen", }
+
     -- Builds a single-player campaign world (or multiplayer / no-campaign when opts says so) with a submarine,
     -- crew, stores, SaveGame trigger, PurchaseItems trigger, and helpers to add loot or advance rounds.
     local function ni_world(opts)
         opts = opts or {}
-        local env = new_env({ multiplayer = opts.multiplayer == true, })
-        if opts.stored_unseen ~= nil then
-            env.settings.ManifestUnseen.Value = opts.stored_unseen
-        end
+        local env = new_env({ multiplayer = opts.multiplayer == true, fail_patch = opts.fail_patch, })
         if opts.manifest_new == false then
             env.settings.ManifestNew.Value = false
         end
@@ -59,9 +116,26 @@ local function run_suite(h)
                 _clr_type = "Barotrauma.CampaignMode",
                 Map = { _clr_type = "Barotrauma.Map", Seed = W.seed, },
                 CargoManager = cm,
+                CampaignMetadata = new_metadata(),
                 ShowCampaignUI = false,
                 ForceMapUI = false,
             }
+        end
+
+        function W.metadata() return Game.GameSession.Campaign.CampaignMetadata end
+        -- The campaign's stored text (nil: none), and storing any value in it as another mod or a save would.
+        function W.text() return W.metadata().GetValue(UNSEEN) end
+        function W.set_text(value) W.metadata().SetValue(UNSEEN, value) end
+        if opts.stored_unseen ~= nil then W.set_text(opts.stored_unseen) end
+        -- Loads what W.save_game wrote (W.disk) or nothing: a new campaign with that save's own metadata, as LoadGame
+        -- builds, and no tick between the two.
+        function W.load(disk, seed)
+            local campaign = {}
+            for k, v in pairs(Game.GameSession.Campaign) do campaign[k] = v end
+            campaign.Map = { _clr_type = "Barotrauma.Map", Seed = seed or W.seed, }
+            campaign.CampaignMetadata = new_metadata()
+            campaign.CampaignMetadata.Load(disk or {})
+            Game.GameSession.Campaign = campaign
         end
         Game.GameSession.IsRunning = opts.is_running ~= false
 
@@ -96,18 +170,24 @@ local function run_suite(h)
             Hook.Call("roundEnd")
         end
 
-        -- Triggers Barotrauma.SaveUtil.SaveGame Before patch and returns whether PreventExecution was set.
-        function W.save_game(is_saving_on_loading)
+        -- Triggers Barotrauma.SaveUtil.SaveGame Before patch and returns whether the game's own save ran and whether
+        -- PreventExecution was set. W.disk is the last save that worked, W.save_error what the last one raised; fails: the
+        -- game gives up before it writes.
+        function W.save_game(is_saving_on_loading, fails)
             local ptable = { filePath = "save.save", isSavingOnLoading = is_saving_on_loading == true, }
             local ran_orig = false
             env.call_patched("Barotrauma.SaveUtil", "SaveGame", nil, ptable, function()
                 ran_orig = true
+                W.save_error = nil
+                if fails then return end
+                local ok, out = pcall(W.metadata().Save)
+                if ok then W.disk = out else W.save_error = out end
             end)
             return ran_orig, ptable.PreventExecution == true
         end
 
         -- Triggers Barotrauma.CargoManager.PurchaseItems (Before -> body -> After).
-        -- entries: array of { pid, qty, immediate, spawn_sub (bool), crates = { { prefab, qty }, ... } }
+        -- entries: array of { pid, qty, immediate, prefab, spawn (puts one copy aboard, W.add_sub_item when nil) }
         function W.purchase(entries, store_id, on_during)
             store_id = store_id or W.store_id
             local ptable = { storeIdentifier = store_id, itemsToPurchase = entries, removeFromCrate = false, }
@@ -127,6 +207,7 @@ local function run_suite(h)
                         found.Quantity = found.Quantity + e.qty
                     else
                         list[#list + 1] = {
+                            ItemPrefab = e.prefab,
                             ItemPrefabIdentifier = e.pid,
                             Quantity = e.qty,
                             DeliverImmediately = imm,
@@ -135,7 +216,7 @@ local function run_suite(h)
                     end
                     if imm and e.prefab ~= nil then
                         for _ = 1, e.qty do
-                            W.add_sub_item(e.prefab, 0)
+                            (e.spawn or W.add_sub_item)(e.prefab)
                         end
                     end
                 end
@@ -157,6 +238,36 @@ local function run_suite(h)
             qm_think(env)
         end
 
+        -- The Manifest's rows as it would show them now, counted apart from the module's own passes.
+        function W.rows()
+            local manifest, ni = Quartermaster.tablet.manifest, Quartermaster.tablet.new_items
+            local pass = manifest.new_pass(function(_, fn) return fn() end, {}, nil)
+            manifest.step(pass, math.huge)
+            local rows, by_pid = {}, {}
+            for i = 1, pass.record_count or #pass.records do
+                local rec = pass.records[i]
+                local pid = rec ~= nil and string.lower(tostring(rec.pid)) or nil
+                if pid ~= nil then
+                    local row = by_pid[pid]
+                    if row == nil then
+                        row = { pid = pid, total = 0, by_variant = {}, }
+                        by_pid[pid] = row
+                        rows[#rows + 1] = row
+                    end
+                    local variant = ni.record_variant(rec)
+                    row.total = row.total + 1
+                    row.by_variant[variant] = (row.by_variant[variant] or 0) + 1
+                end
+            end
+            return rows, by_pid
+        end
+        -- The new copies of pid at quality (or gene variant) q among them.
+        function W.new(pid, q)
+            local _, by_pid = W.rows()
+            local n = by_pid[pid] ~= nil and by_pid[pid].by_variant[q or 0] or 0
+            return Quartermaster.tablet.new_items.row_new({ pid = pid, total = n, by_variant = { [q or 0] = n, }, })
+        end
+
         return W, env
     end
 
@@ -164,12 +275,11 @@ local function run_suite(h)
     -- 1. Pure item keys, store serialization, escaping, gene variant round-trip, 5-campaign cap
     -- =============================================================================================
 
-    run_test("NI1 pure store: gene variant round trip, escaping, 6th campaign eviction, corrupt store", function()
+    run_test("NI1 pure store: gene variant round trip, escaping, bad entries, unusable texts, what may be stored", function()
         local env = new_env({ multiplayer = false, })
         env.load_mod()
         local ni = Quartermaster.tablet.new_items
 
-        -- Gene variant key round trip (with | and special characters in seed).
         local k_num = ni.item_key("Revolver", 3)
         local k_zero = ni.item_key("revolver", 0)
         local k_gene = ni.item_key("GeneticMaterialCrawler", "tainted|geneticmaterialmudraptor")
@@ -177,50 +287,61 @@ local function run_suite(h)
         eq("NI1 number key", k_num, "revolver\0n:3")
         eq("NI1 gene key", k_gene, "geneticmaterialcrawler\0s:tainted|geneticmaterialmudraptor")
 
-        local list = {
-            {
-                seed = "Seed:A;1,2|3=4%5",
-                unseen = { [k_num] = 2, [k_zero] = 5, [k_gene] = 1, [k_clean] = 3, },
-            },
-            {
-                seed = "EmptyCamp",
-                unseen = {},
-            },
-        }
-        local text = ni.serialize_store(list)
-        check("NI1 starts with format 1", text:sub(1, 2) == "1;", text)
-        check("NI1 gene pipe escaped", text:find("tainted%7Cgeneticmaterialmudraptor=1", 1, true) ~= nil, text)
-
+        local text = ni.serialize_store({ [k_num] = 2, [k_zero] = 5, [k_gene] = 1, [k_clean] = 3, [ni.item_key("wire", 0)] = 0, })
+        eq("NI1 the text", text, "1;geneticmaterialcrawler|stainted%7Cgeneticmaterialmudraptor=1,"
+            .. "geneticmaterialmudraptor|sclean=3,revolver|n0=5,revolver|n3=2")
         local parsed, usable, bad = ni.parse_store(text)
         eq("NI1 parsed usable", usable, true)
         eq("NI1 parsed zero bad", bad, 0)
-        eq("NI1 two campaigns", #parsed, 2)
-        eq("NI1 seed round-tripped with exact case and punctuation", parsed[1].seed, "Seed:A;1,2|3=4%5")
-        eq("NI1 Q3 revolver count", parsed[1].unseen[k_num], 2)
-        eq("NI1 Q0 revolver count", parsed[1].unseen[k_zero], 5)
-        eq("NI1 combined tainted gene count", parsed[1].unseen[k_gene], 1)
-        eq("NI1 clean gene count", parsed[1].unseen[k_clean], 3)
-        eq("NI1 empty campaign preserved", parsed[2].seed, "EmptyCamp")
-        eq("NI1 empty campaign unseen empty", next(parsed[2].unseen), nil)
+        eq("NI1 back as it was", ni.serialize_store(parsed), text)
+        eq("NI1 Q3 revolver count", parsed[k_num], 2)
+        eq("NI1 combined tainted gene count", parsed[k_gene], 1)
+
+        -- Nothing unseen: the format alone, never blank.
+        eq("NI1 none", ni.serialize_store({}), "1;")
+        local none, none_usable, none_bad = ni.parse_store("1;")
+        eq("NI1 none, parsed", tostring(next(none)) .. tostring(none_usable) .. none_bad, "niltrue0")
+
+        -- Any identifier gives a text of the format's own ASCII, and one in Latin-1 with no NUL comes back.
+        for _, pid in ipairs({ "two words", "a|b", "a=b", "a;b", "a,b", "a&b", "a<b>\"c\"'", "50%", "tab\there", "nul\0l", "line\n",
+            "caf\233", "\240\159\146\128", "漢字", }) do
+            local key = ni.item_key(pid, 0)
+            local odd = ni.serialize_store({ [key] = 4, })
+            local plain = true
+            for i = 1, #odd do
+                local b = odd:byte(i)
+                -- MoonSharp's byte gives "?" for a character above U+00FF, which the format never writes.
+                if b < 32 or b > 126 or b == 63 then plain = false end
+            end
+            check("NI1 plain ASCII for " .. pid, plain, odd)
+            check("NI1 storable for " .. pid, ni.is_storable(odd), odd)
+            local back, _, odd_bad = ni.parse_store(odd)
+            eq("NI1 nothing dropped for " .. pid, odd_bad, 0)
+            if pid ~= "漢字" and pid ~= "nul\0l" then eq("NI1 round trip for " .. pid, back[key], 4) end
+        end
+        for name, value in pairs({ ["blank"] = "", ["spaces"] = "  ", ["a table"] = {}, ["a number"] = 1, ["an internal key"] =
+            "1;" .. k_num .. "=2", ["a control character"] = "1;a\1|n0=1", ["a letter not ASCII"] = "1;caf\233|n0=1",
+            ["XML's own"] = "1;a<b|n0=1", ["no format"] = "revolver|n0=1", }) do
+            eq("NI1 not storable: " .. name, ni.is_storable(value), false)
+        end
+        eq("NI1 not storable: nil", ni.is_storable(nil), false)
 
         -- Bad entries dropped while valid entries kept.
-        local partial_bad = "1;CampA:revolver|n0=2,badentry,wire|n0=0,wire|x0=1,bandage|n0=3;noseparator"
-        local p2, u2, bad2 = ni.parse_store(partial_bad)
+        local p2, u2, bad2 = ni.parse_store("1;revolver|n0=2,badentry,wire|n0=0,wire|x0=1,wi:re|n0=1,bandage|n0=3")
         eq("NI1 partial bad still usable", u2, true)
-        check("NI1 bad entries counted", bad2 >= 4, tostring(bad2))
-        eq("NI1 valid campaign kept", #p2, 1)
-        eq("NI1 valid entries kept", p2[1].unseen[ni.item_key("revolver", 0)], 2)
-        eq("NI1 second valid entry kept", p2[1].unseen[ni.item_key("bandage", 0)], 3)
+        eq("NI1 bad entries counted", bad2, 4)
+        eq("NI1 the valid entries kept", ni.serialize_store(p2), "1;bandage|n0=3,revolver|n0=2")
 
         -- Unreadable / future format: usable = false, left alone.
         local _, u_corrupt, _, ov_corrupt = ni.parse_store("not a valid store!!!")
         eq("NI1 corrupt not usable", u_corrupt, false)
         eq("NI1 corrupt not other version", ov_corrupt, false)
-        local _, u_future, _, ov_future = ni.parse_store("2;CampA:revolver|n0=1")
+        local _, u_future, _, ov_future = ni.parse_store("2;revolver|n0=1")
         eq("NI1 future version not usable", u_future, false)
         eq("NI1 future version flagged", ov_future, true)
         local _, u_garbage = ni.parse_store("1garbage")
         eq("NI1 trailing garbage after format not usable", u_garbage, false)
+        eq("NI1 blank not usable", (select(2, ni.parse_store(""))), false)
     end)
 
     -- =============================================================================================
@@ -316,11 +437,11 @@ local function run_suite(h)
         W.put_away(W.captain)
 
         -- Save with NO baseline yet: stores nothing, leaves old value, never prevents save.
-        env.settings.ManifestUnseen.Value = "1;OLD_CAMP:wire|n0=3"
+        W.set_text("1;knife|n0=3")
         local ran1, prev1 = W.save_game(false)
         eq("NI4 save with no baseline ran original", ran1, true)
         eq("NI4 save with no baseline never set PreventExecution", prev1, false)
-        eq("NI4 save with no baseline left old store untouched", env.settings.ManifestUnseen.Value, "1;OLD_CAMP:wire|n0=3")
+        eq("NI4 save with no baseline left old store untouched", W.text(), "1;knife|n0=3")
 
         -- Establish baseline, then loot 2 Masterwork revolvers.
         W.fire_round_start()
@@ -332,7 +453,7 @@ local function run_suite(h)
         local ran2, prev2 = W.save_game(true)
         eq("NI4 isSavingOnLoading ran original", ran2, true)
         eq("NI4 isSavingOnLoading never prevented save", prev2, false)
-        eq("NI4 isSavingOnLoading left store untouched", env.settings.ManifestUnseen.Value, "1;OLD_CAMP:wire|n0=3")
+        eq("NI4 isSavingOnLoading left store untouched", W.text(), "1;knife|n0=3")
 
         -- Save with incomplete count: stores nothing, leaves old value.
         env.fail_sub_scan = true
@@ -340,7 +461,7 @@ local function run_suite(h)
         env.fail_sub_scan = false
         eq("NI4 incomplete save ran original", ran3, true)
         eq("NI4 incomplete save never prevented save", prev3, false)
-        eq("NI4 incomplete save left store untouched", env.settings.ManifestUnseen.Value, "1;OLD_CAMP:wire|n0=3")
+        eq("NI4 incomplete save left store untouched", W.text(), "1;knife|n0=3")
 
         -- Keep baseline across roundEnd (the real save runs after EndRound!).
         W.fire_round_end()
@@ -349,12 +470,10 @@ local function run_suite(h)
         eq("NI4 real save after roundEnd ran original", ran4, true)
         eq("NI4 real save never prevented save", prev4, false)
         check("NI4 real save stored 2 Masterwork revolvers",
-            env.settings.ManifestUnseen.Value:find("SAVE_CAMP:revolver|n3=2", 1, true) ~= nil,
-            env.settings.ManifestUnseen.Value)
-        local saved_text = env.settings.ManifestUnseen.Value
+            W.text() == "1;revolver|n3=2", W.text())
+        local saved_text = W.text()
 
         -- Next round starts: loot carries over! Also simulate hired crew gear + deferred purchase arriving between rounds.
-        local saved_store = env.settings.ManifestUnseen.Value
         W.add_sub_item(W.P.knife, 0) -- arrived between rounds (e.g. deferred purchase or hired crew)
         W.fire_round_start()
         W.settle_opening(20)
@@ -370,10 +489,10 @@ local function run_suite(h)
         eq("NI4 wire shows +1 before quit", qm_row_text(view, "wire", "qm_new_badge"), "+1")
         ni.mark_all_seen(view.rendered_rows)
         qm_frame(env)
-        eq("NI4 mark_all_seen did NOT write store", env.settings.ManifestUnseen.Value, saved_text)
+        eq("NI4 mark_all_seen did NOT write store", W.text(), saved_text)
 
         -- Reload after unsaved round (fresh mod load with saved_store, world back to saved state without the unsaved wire).
-        local W2, env2 = ni_world({ seed = "SAVE_CAMP", stored_unseen = saved_store, })
+        local W2, env2 = ni_world({ seed = "SAVE_CAMP", stored_unseen = saved_text, })
         W2.add_sub_item(W2.P.revolver, 3)
         W2.add_sub_item(W2.P.revolver, 3)
         W2.fire_round_start()
@@ -412,51 +531,50 @@ local function run_suite(h)
         eq("NI5 round 2 looted wires show +2", qm_row_text(view, "wire", "qm_new_badge"), "+2")
 
         -- Switching to a different campaign seed drops the old baseline.
-        Game.GameSession.Campaign.Map.Seed = "OTHER_CAMP"
+        W.load(nil, "OTHER_CAMP")
         qm_frame(env)
         local _, bseed = ni.get_baseline()
         check("NI5 different campaign seed dropped old baseline", bseed ~= "STOCK_CAMP")
     end)
 
-    run_test("NI6 6th campaign evicts oldest; corrupt store left alone and never overwritten", function()
-        local W, env = ni_world({ seed = "C1", })
-        local ni = Quartermaster.tablet.new_items
-        W.put_away(W.captain)
-
-        -- Save 6 distinct campaigns in order C1..C6.
-        for i = 1, 6 do
-            local seed = "C" .. tostring(i)
-            Game.GameSession.Campaign.Map.Seed = seed
+    run_test("NI6 a stored value that cannot be read, of another version or of another type: left alone, logged once, and no "
+        .. "other campaign affected", function()
+        for name, case in pairs({ ["another version"] = { "99;corrupt_future_format", "another version", },
+            ["not the format"] = { "hello", "could not be read", }, ["a number"] = { 12, "could not be read", },
+            ["a boolean"] = { true, "could not be read", }, }) do
+            local W, env = ni_world({ seed = "CORRUPT_CAMP", stored_unseen = case[1], })
+            local ni = Quartermaster.tablet.new_items
+            W.put_away(W.captain)
+            for _ = 1, 2 do
+                W.fire_round_start()
+                W.settle_opening(20)
+                eq("NI6 " .. name .. ": nothing new at first", W.new("wire"), 0)
+                W.add_sub_item(W.P.wire, 0)
+                eq("NI6 " .. name .. ": still counts", W.new("wire"), 1)
+                W.fire_round_end()
+                W.save_game(false)
+                eq("NI6 " .. name .. ": untouched after a save", W.text(), case[1])
+                eq("NI6 " .. name .. ": the game saved", W.save_error, nil)
+            end
+            eq("NI6 " .. name .. ": logged once", ni_logs(env, case[2]), 1)
+            eq("NI6 " .. name .. ": nothing else logged", ni_logs(env), 1)
+            -- Another campaign, then that one again.
+            local bad_disk = W.disk
+            W.load(nil, "GOOD_CAMP")
             W.fire_round_start()
             W.settle_opening(20)
             W.add_sub_item(W.P.wire, 0)
+            W.fire_round_end()
             W.save_game(false)
+            eq("NI6 " .. name .. ": another campaign saves", W.text(), "1;wire|n0=1")
+            W.load(bad_disk, "CORRUPT_CAMP")
+            W.fire_round_start()
+            W.settle_opening(20)
+            eq("NI6 " .. name .. ": the bad one again: nothing new", W.new("wire"), 0)
+            W.save_game(false)
+            eq("NI6 " .. name .. ": and still untouched", W.text(), case[1])
+            check("NI6 " .. name .. ": baseline there", ni.get_baseline() ~= nil)
         end
-        local camps = ni.get_campaigns()
-        eq("NI6 capped at 5 campaigns", #camps, 5)
-        eq("NI6 most recently saved first", camps[1].seed, "C6")
-        eq("NI6 oldest surviving is C2", camps[5].seed, "C2")
-        check("NI6 C1 evicted from store text", env.settings.ManifestUnseen.Value:find("C1:", 1, true) == nil,
-            env.settings.ManifestUnseen.Value)
-
-        -- Saving C3 moves C3 to the front without dropping any of the 5.
-        Game.GameSession.Campaign.Map.Seed = "C3"
-        W.fire_round_start()
-        W.settle_opening(20)
-        W.save_game(false)
-        eq("NI6 re-saved C3 moved to front", ni.get_campaigns()[1].seed, "C3")
-        eq("NI6 still 5 campaigns", #ni.get_campaigns(), 5)
-
-        -- Corrupt store on load: left alone and never overwritten on save.
-        local corrupt_val = "99;corrupt_future_format"
-        local Wc, envc = ni_world({ seed = "CORRUPT_CAMP", stored_unseen = corrupt_val, })
-        Wc.put_away(Wc.captain)
-        Wc.fire_round_start()
-        Wc.settle_opening(20)
-        Wc.add_sub_item(Wc.P.wire, 0)
-        Wc.save_game(false)
-        eq("NI6 corrupt store untouched after save", envc.settings.ManifestUnseen.Value, corrupt_val)
-        check("NI6 corrupt store logged once", ni_logs(envc, "another version") == 1)
     end)
 
     -- =============================================================================================
@@ -571,6 +689,14 @@ local function run_suite(h)
         }
         local summary = buy_mod.buy({ [line_key] = 2, }, buy_lines, false, "Cargo",
             { count = 2, total = 20, where = "cargo", })
+        -- The crate credit raising: logged once, and the delivery stands.
+        local real_credit = ni.credit_delivery
+        ni.credit_delivery = function() error("simulated credit failure", 0) end
+        store_info.Stock = make_iter({ { ItemPrefab = W.P.knife, ItemPrefabIdentifier = "divingknife", Quantity = 5, }, })
+        local after = buy_mod.buy({ [line_key] = 1, }, buy_lines, false, "Cargo", { count = 1, total = 10, where = "cargo", })
+        ni.credit_delivery = real_credit
+        eq("NI7 the crate credit raising: bought all the same", tostring(after.count) .. tostring(after.error), "1nil")
+        eq("NI7 the crate credit raising: logged once", #qm_tablet_logs(env), 1)
         env.statics["Barotrauma.CargoManager"].DeliverItemsToSub = real_deliver_sub
         eq("NI7 buy.lua cargo purchase succeeded", summary.count, 2)
         eq("NI7 buy.lua went to cargo", summary.went.cargo, true)
@@ -652,9 +778,6 @@ local function run_suite(h)
             math.floor(r_width * 0.08))
         eq("NI8 split reduced to 0.21", r_row.FindChild("qm_split", true).RectTransform.NonScaledSize.X,
             math.floor(r_width * 0.21))
-        -- At 1280x720 (406 px row, 6 px/char) and 1920x1080 (619 px row, 7 px/char), +99 fits 0.08 without cutting total.
-        check("NI8 badge fits +99 at 1280x720", math.floor(406 * Quartermaster.tablet.NEW_BADGE_WIDTH) >= 18)
-        check("NI8 badge fits +999 at 1920x1080", math.floor(619 * Quartermaster.tablet.NEW_BADGE_WIDTH) >= 28)
 
         -- New button exists right of search box; Mark all seen hidden while New is off.
         local new_btn = qm_find(view.root, "qm_new")
@@ -849,14 +972,14 @@ local function run_suite(h)
         check("NI9 hotkey window opened with New off (full list)", qm_row_pids(hv):find("revolver", 1, true) ~= nil)
         eq("NI9 hotkey window shows +1 on wire in full list", qm_row_text(hv, "wire", "qm_new_badge"), "+1")
 
-        -- Setting ManifestNew off live: no buttons, no +n, no counts, no store writes!
+        -- Setting ManifestNew off live: no buttons, no +n, one last count at most, no store writes!
         env.settings.ManifestNew.Value = false
         qm_frame(env)
         eq("NI9 setting off: New button hidden", qm_find(hv.root, "qm_new").Visible, false)
         eq("NI9 setting off: no qm_new_badge", qm_find(hv.list.Content, "qm_new_badge"), nil)
-        local store_before = env.settings.ManifestUnseen.Value
+        W.set_text("1;wire|n0=9")
         W.save_game(false)
-        eq("NI9 setting off: save writes nothing", env.settings.ManifestUnseen.Value, store_before)
+        eq("NI9 setting off: save writes nothing", W.text(), "1;wire|n0=9")
 
         -- Multiplayer: inert and hidden (no New button, no +n, no opening count, no store writes).
         local Wmp, envmp = ni_world({ multiplayer = true, seed = "MP_CAMP", })
@@ -894,20 +1017,6 @@ local function run_suite(h)
             if W.raise then error("simulated home failure", 0) end
             return W.at_home
         end)
-        function W.new(pid, q)
-            -- The rows as the Manifest would show them now, counted apart from the module's own passes.
-            local manifest = Quartermaster.tablet.manifest
-            local pass = manifest.new_pass(function(_, fn) return fn() end, {}, nil)
-            manifest.step(pass, math.huge)
-            local n = 0
-            for i = 1, pass.record_count or #pass.records do
-                local rec = pass.records[i]
-                if rec ~= nil and string.lower(tostring(rec.pid)) == pid and ni.record_variant(rec) == (q or 0) then
-                    n = n + 1
-                end
-            end
-            return ni.row_new({ pid = pid, total = n, by_variant = { [q or 0] = n, }, })
-        end
         -- Seconds of frames, a tenth each.
         function W.pass_time(seconds)
             for _ = 1, math.floor(seconds * 10 + 0.5) do
@@ -920,7 +1029,7 @@ local function run_suite(h)
             W.pass_time(2)
         end
         function W.stored(entry)
-            return env.settings.ManifestUnseen.Value:find(entry, 1, true) ~= nil
+            return (W.text() or ""):find(entry, 1, true) ~= nil
         end
         W.fire_round_start()
         W.settle_opening(20)
@@ -973,7 +1082,7 @@ local function run_suite(h)
     end)
 
     run_test("NI12 home: the predicate is asked about once a second in a round; frames between it and a settled home "
-        .. "start no count; raising is logged once and means away; without one nothing changes", function()
+        .. "start no count; raising is logged once and changes nothing; without one nothing changes", function()
         local W, env, ni = home_world("HOME_B")
         local scans = W.sub_scans
         W.asked = 0
@@ -986,8 +1095,16 @@ local function run_suite(h)
         eq("NI12 at home: no more", W.sub_scans, scans + 1)
         W.raise = true
         W.pass_time(3)
-        eq("NI12 raising: away", ni.get_frozen(), nil)
+        check("NI12 raising at home: still home", ni.get_frozen() ~= nil)
+        W.add_sub_item(W.P.wire, 0) -- brought aboard meanwhile
         eq("NI12 raising: logged once", ni_logs(env, "simulated home failure"), 1)
+        W.raise = false
+        W.pass_time(2)
+        eq("NI12 raising: what came aboard meanwhile is not new", W.new("wire"), 0)
+        W.set_at_home(false)
+        W.raise = true
+        W.pass_time(3)
+        eq("NI12 raising away: still away", ni.get_frozen(), nil)
         W.raise = false
         -- The switch off: never asked.
         env.settings.ManifestNew.Value = false
@@ -1015,23 +1132,23 @@ local function run_suite(h)
         -- Home, the arrival not noticed yet: the voyage's amounts.
         W.at_home = true
         W.save_game(false)
-        check("NI13 before the arrival's count: 2 ribs", W.stored("HOME_C:hammerheadribs|n0=2"))
+        check("NI13 before the arrival's count: 2 ribs", W.stored("hammerheadribs|n0=2"))
         W.set_at_home(true)
         for _ = 1, 3 do W.add_sub_item(W.P.wire, 0) end
         W.save_game(false)
-        check("NI13 home: the loot, no wires", W.stored("HOME_C:hammerheadribs|n0=2") and not W.stored("wire"))
+        check("NI13 home: the loot, no wires", W.stored("hammerheadribs|n0=2") and not W.stored("wire"))
         send_away(1, true)
         W.save_game(false)
-        check("NI13 home: one sent away", W.stored("HOME_C:hammerheadribs|n0=1"))
+        check("NI13 home: one sent away", W.stored("hammerheadribs|n0=1"))
         -- Left, the departure not noticed yet; then its round ended and saved, with the level gone.
         W.at_home = false
         W.save_game(false)
-        check("NI13 before the departure's count: the same", W.stored("HOME_C:hammerheadribs|n0=1") and not W.stored("wire"))
+        check("NI13 before the departure's count: the same", W.stored("hammerheadribs|n0=1") and not W.stored("wire"))
         W.fire_round_end()
         W.pass_time(3)
         check("NI13 between rounds: still frozen", ni.get_frozen() ~= nil)
         W.save_game(false)
-        check("NI13 the save after the round's end: the same", W.stored("HOME_C:hammerheadribs|n0=1") and not W.stored("wire"))
+        check("NI13 the save after the round's end: the same", W.stored("hammerheadribs|n0=1") and not W.stored("wire"))
         W.fire_round_start()
         W.settle_opening(20)
         eq("NI13 next round: 1 rib new", W.new("hammerheadribs"), 1)
@@ -1040,7 +1157,7 @@ local function run_suite(h)
 
     run_test("NI14 home: a round that starts there is frozen by its opening count; leaving before a count has ended, or "
         .. "within a second of a transfer, neither loses nor invents", function()
-        local W, env, ni = home_world("HOME_D", true, "1;HOME_D:revolver|n0=1")
+        local W, env, ni = home_world("HOME_D", true, "1;revolver|n0=1")
         check("NI14 frozen at once", ni.get_frozen() ~= nil)
         eq("NI14 the stored revolver is new", W.new("revolver"), 1)
         W.add_sub_item(W.P.wire, 0)
@@ -1308,7 +1425,8 @@ local function run_suite(h)
         eq("NI22 +2 before", W.badge(), "+2")
         W.put_away(W.captain)
         qm_frame(env)
-        local scans, store = W.sub_scans, env.settings.ManifestUnseen.Value
+        W.set_text("1;wire|n0=9")
+        local scans, store = W.sub_scans, W.text()
         turn(false)
         check("NI22 off: frozen", ni.get_frozen() ~= nil)
         eq("NI22 off: one count", W.sub_scans, scans + 1)
@@ -1327,7 +1445,7 @@ local function run_suite(h)
         W.set_at_home(false)
         W.save_game(false)
         eq("NI22 off: no more counts, a save's neither", W.sub_scans, scans + 1)
-        eq("NI22 off: nothing written", env.settings.ManifestUnseen.Value, store)
+        eq("NI22 off: nothing written", W.text(), store)
         local function gained()
             return W.new("wire") + W.new("toolbox") + W.new("revolver") + W.new("divingknife")
         end
@@ -1437,7 +1555,7 @@ local function run_suite(h)
         W.pass_time(1)
         check("NI17 stopped: the baseline stays for the save", ni.get_baseline() ~= nil)
         W.save_game(false)
-        check("NI17 the save has the revolver", W.stored("ROUNDS:revolver|n0=1"))
+        check("NI17 the save has the revolver", W.stored("revolver|n0=1"))
         W.add_sub_item(W.P.wire, 0) -- delivered between the rounds
         Game.GameSession.IsRunning = true
         qm_frame(W.env)
@@ -1479,6 +1597,452 @@ local function run_suite(h)
         check("NI18 the marked row left the list", qm_find(view.list.Content, "qm_row:perf1") == nil)
         ni.item_key = real_key
         Game.GameSession.Campaign.Map = real_map
+    end)
+
+    run_test("NI25 the campaign's save: a backup of the same campaign loaded in the same Lua session has its own amounts; a "
+        .. "failed save, then the old save loaded; a save while off, then the next round; a campaign's end", function()
+        local W, env = home_world("BACKUP")
+        local function round()
+            W.fire_round_start()
+            W.settle_opening(20)
+        end
+        -- Save A: 2 revolvers new. Save B: marked seen, and a wire new.
+        W.add_sub_item(W.P.revolver, 3)
+        W.add_sub_item(W.P.revolver, 3)
+        W.fire_round_end()
+        W.save_game(false)
+        local save_a = W.disk
+        round()
+        Quartermaster.tablet.new_items.mark_pid_seen(select(2, W.rows()).revolver)
+        local wire = W.add_sub_item(W.P.wire, 0)
+        W.fire_round_end()
+        W.save_game(false)
+        local save_b = W.disk
+        eq("NI25 save B", W.text(), "1;wire|n0=1")
+        round()
+        eq("NI25 after B: the wire alone", W.new("wire") * 10 + W.new("revolver", 3), 10)
+        -- The backup, with its own sub.
+        W.load(save_a)
+        wire.Removed = true
+        round()
+        eq("NI25 the backup: the revolvers alone", W.new("wire") * 10 + W.new("revolver", 3), 2)
+        W.load(save_b)
+        wire.Removed = false
+        round()
+        eq("NI25 B again: the wire alone", W.new("wire") * 10 + W.new("revolver", 3), 10)
+        -- A save the game gives up, then B again.
+        for _ = 1, 3 do W.add_sub_item(W.P.knife, 0) end
+        W.fire_round_end()
+        eq("NI25 the failed save: the game tried", (W.save_game(false, true)), true)
+        eq("NI25 the failed save: nothing on disk", W.disk, save_b)
+        W.load(W.disk)
+        round()
+        eq("NI25 after it: as B", W.new("wire") * 100 + W.new("revolver", 3) * 10 + W.new("divingknife"), 100)
+        -- Marked seen, then saved while off: the next round has the last save's amounts made while on.
+        Quartermaster.tablet.new_items.mark_all_seen((W.rows()))
+        eq("NI25 marked", W.new("wire"), 0)
+        env.settings.ManifestNew.Value = false
+        W.fire_round_end()
+        W.save_game(false)
+        eq("NI25 saved while off: the text of before", W.text(), "1;wire|n0=1")
+        env.settings.ManifestNew.Value = true
+        round()
+        eq("NI25 the round after a save while off: the older amounts",
+            W.new("wire") * 100 + W.new("revolver", 3) * 10 + W.new("divingknife"), 100)
+        -- New Game+ clears it.
+        W.load({})
+        round()
+        eq("NI25 nothing stored: nothing new", W.new("wire") + W.new("revolver", 3), 0)
+        eq("NI25 every load clean", W.metadata().errors, 0)
+        eq("NI25 nothing logged", ni_logs(env), 0)
+    end)
+
+    run_test("NI26 whatever an identifier holds, the game's save works and loads back clean", function()
+        local W, env = ni_world({ seed = "ODD", })
+        W.put_away(W.captain)
+        W.fire_round_start()
+        W.settle_opening(20)
+        for _, pid in ipairs({ "two words", "a|b", "a=b", "a;b", "a,b", "a&b<c>", "caf\233", "漢字", "bell\7", }) do
+            W.add_sub_item(W.prefab(pid, pid, QM_CAT.Misc), 0)
+        end
+        W.fire_round_end()
+        W.save_game(false)
+        eq("NI26 saved", W.save_error, nil)
+        check("NI26 a string of the format's own ASCII", type(W.text()) == "string"
+            and W.text():find("^1;[A-Za-z0-9 _%.%-%%|=,;]+$") ~= nil, tostring(W.text()))
+        W.load(W.disk)
+        eq("NI26 loads clean", W.metadata().errors, 0)
+        W.fire_round_start()
+        W.settle_opening(20)
+        eq("NI26 each still new", W.new("two words") + W.new("a|b") + W.new("a=b") + W.new("a;b") + W.new("a,b")
+            + W.new("a&b<c>") + W.new("bell\7"), 7)
+        -- Nothing new is a value too.
+        Quartermaster.tablet.new_items.mark_all_seen((W.rows()))
+        W.save_game(false)
+        eq("NI26 nothing new", W.text(), "1;")
+        W.load(W.disk)
+        eq("NI26 nothing new loads clean", W.metadata().errors, 0)
+        eq("NI26 nothing logged", ni_logs(env), 0)
+    end)
+
+    run_test("NI27 the metadata out of reach (the field gone or raising, the Identifier type missing, a read or a write "
+        .. "raising): logged once, the game saves, and the amounts last in memory per campaign", function()
+        local breaks = {
+            gone = function() Game.GameSession.Campaign.CampaignMetadata = nil end,
+            raising = function()
+                local real = Game.GameSession.Campaign
+                Game.GameSession.Campaign = setmetatable({}, { __index = function(_, k)
+                    if k == "CampaignMetadata" then error("simulated field failure", 0) end
+                    return real[k]
+                end, })
+            end,
+            ["no Identifier"] = function(env) env.missing_static = "Barotrauma.Identifier" end,
+            ["reading raises"] = function(_, W) W.metadata().HasKey = function() error("simulated HasKey failure", 0) end end,
+        }
+        for name, break_it in pairs(breaks) do
+            local W, env = ni_world({ seed = "MEM_A", })
+            local real_map = Game.GameSession.Campaign.Map
+            W.put_away(W.captain)
+            break_it(env, W)
+            -- The game's save without this mod's part of it.
+            W.metadata = function() return { Save = function() return {} end, } end
+            W.fire_round_start()
+            W.settle_opening(20)
+            W.add_sub_item(W.P.wire, 0)
+            W.fire_round_end()
+            eq("NI27 " .. name .. ": the game's save ran", (W.save_game(false)), true)
+            real_map.Seed = "MEM_B"
+            W.fire_round_start()
+            W.settle_opening(20)
+            eq("NI27 " .. name .. ": another campaign: nothing", W.new("wire"), 0)
+            real_map.Seed = "MEM_A"
+            W.fire_round_start()
+            W.settle_opening(20)
+            eq("NI27 " .. name .. ": the first again: still new", W.new("wire"), 1)
+            eq("NI27 " .. name .. ": logged once", ni_logs(env), 1)
+            eq("NI27 " .. name .. ": why", ni_logs(env, "metadata"), 1)
+            eq("NI27 " .. name .. ": no callback raised", #env.patch_errors, 0)
+        end
+        -- A write that raises: the last text stays and the game saves.
+        local W, env = ni_world({ seed = "WRITE", stored_unseen = "1;wire|n0=1", })
+        W.put_away(W.captain)
+        W.fire_round_start()
+        W.settle_opening(20)
+        W.metadata().SetValue = function() error("simulated SetValue failure", 0) end
+        W.add_sub_item(W.P.wire, 0)
+        for _ = 1, 2 do eq("NI27 a write raising: the game's save ran", (W.save_game(false)), true) end
+        eq("NI27 a write raising: the last text stays", W.text(), "1;wire|n0=1")
+        eq("NI27 a write raising: logged once", ni_logs(env, "simulated SetValue failure"), 1)
+    end)
+
+    run_test("NI28 a patch that cannot be installed: New is off, one line says why, nothing is stored or counted", function()
+        for _, method in ipairs({ "SaveGame", "PurchaseItems", }) do
+            local W, env = ni_world({ seed = "PATCH", stored_unseen = "1;wire|n0=1", fail_patch = method, })
+            local ni = Quartermaster.tablet.new_items
+            W.fire_round_start()
+            for _ = 1, 20 do qm_frame(env) end
+            qm_think(env)
+            eq("NI28 " .. method .. ": not available", ni.is_available(), false)
+            eq("NI28 " .. method .. ": no New button", qm_find(qm_tablet_view(W).root, "qm_new"), nil)
+            eq("NI28 " .. method .. ": no baseline", (ni.get_baseline()), nil)
+            W.save_game(false)
+            eq("NI28 " .. method .. ": the text stays", W.text(), "1;wire|n0=1")
+            eq("NI28 " .. method .. ": one line", ni_logs(env), 1)
+            eq("NI28 " .. method .. ": it says why", ni_logs(env, "simulated patch failure"), 1)
+            check("NI28 " .. method .. ": the Manifest works", qm_row_pids(qm_tablet_view(W)):find("revolver", 1, true) ~= nil)
+        end
+    end)
+
+    run_test("NI29 a failing save or purchase callback, a raising count, an unreadable campaign or round: logged once, the "
+        .. "game's own call runs, New goes on; the session gone drops the baseline", function()
+        local W, env, ni = home_world("RAISE")
+        local manifest = Quartermaster.tablet.manifest
+        local real_pass, real_step = manifest.new_pass, manifest.step
+        W.save_game(false)
+        manifest.new_pass = function() error("simulated pass failure", 0) end
+        eq("NI29 the save's count raising: the game's save ran", (W.save_game(false)), true)
+        eq("NI29 the save's count raising: the text stays", W.text(), "1;")
+        manifest.new_pass = real_pass
+        eq("NI29 the save's count raising: logged", ni_logs(env, "simulated pass failure"), 1)
+        local real_list, bought = W.cm.GetPurchasedItems, 0
+        W.cm.GetPurchasedItems = function() error("simulated list failure", 0) end
+        W.purchase({ { pid = "wire", qty = 1, immediate = true, }, }, nil, function() bought = bought + 1 end)
+        W.cm.GetPurchasedItems = real_list
+        eq("NI29 a purchase's read raising: bought", bought, 1)
+        eq("NI29 a purchase's read raising: logged once", ni_logs(env, "simulated list failure"), 1)
+        W.purchase({ { pid = "wire", prefab = W.P.wire, qty = 2, immediate = true, }, })
+        eq("NI29 the next purchase is credited", W.new("wire"), 0)
+        W.P.knife.ConfigElement = nil
+        W.purchase({ { pid = "divingknife", prefab = W.P.knife, qty = 2, immediate = true, }, })
+        eq("NI29 a type whose XML cannot be read: credited as a quality", W.new("divingknife"), 0)
+        eq("NI29 a type whose XML cannot be read: logged", ni_logs(env, "bought item's components"), 1)
+        -- The count's step raising, then working.
+        manifest.step = function() error("simulated step failure", 0) end
+        W.fire_round_start()
+        W.pass_time(3)
+        eq("NI29 the count raising: counting", ni.is_counting(), true)
+        eq("NI29 the count raising: logged once", ni_logs(env, "simulated step failure"), 1)
+        manifest.step = real_step
+        W.pass_time(2)
+        eq("NI29 the count again: done", ni.is_counting(), false)
+        eq("NI29 no patch callback raised", #env.patch_errors, 0)
+        -- The seed unreadable for a while: unavailable, logged once, and back with the same baseline.
+        W.add_sub_item(W.P.revolver, 0)
+        local real_map = Game.GameSession.Campaign.Map
+        Game.GameSession.Campaign.Map = setmetatable({}, { __index = function() error("simulated seed failure", 0) end, })
+        W.pass_time(1)
+        eq("NI29 the seed unreadable: not available", ni.is_available(), false)
+        eq("NI29 the seed unreadable: logged once", ni_logs(env, "simulated seed failure"), 1)
+        Game.GameSession.Campaign.Map = real_map
+        W.pass_time(1)
+        eq("NI29 the seed back: the revolver still new", W.new("revolver"), 1)
+        -- The round's state unreadable after a round's end.
+        W.fire_round_end()
+        local real_session = Game.GameSession
+        Game.GameSession = setmetatable({}, { __index = function(_, k)
+            if k == "IsRunning" then error("simulated round failure", 0) end
+            return real_session[k]
+        end, })
+        W.pass_time(1)
+        eq("NI29 the round's state unreadable: logged once", ni_logs(env, "simulated round failure"), 1)
+        check("NI29 the round's state unreadable: the baseline stays", ni.get_baseline() ~= nil)
+        -- The session gone, which is no error, then back.
+        local logged = ni_logs(env)
+        Game.GameSession = nil
+        W.pass_time(1)
+        eq("NI29 no session: the baseline goes", (ni.get_baseline()), nil)
+        eq("NI29 no session: not available", ni.is_available(), false)
+        eq("NI29 no session: nothing logged", ni_logs(env), logged)
+        Game.GameSession = real_session
+        W.add_sub_item(W.P.wire, 0)
+        W.fire_round_start()
+        W.settle_opening(20)
+        eq("NI29 the session back: a new baseline", W.new("wire") + W.new("revolver"), 0)
+    end)
+
+    run_test("NI30 a finished count is grouped GROUP_PER_TICK records a tick, and a purchase meanwhile starts it again",
+        function()
+        local W, env, ni = home_world("GROUP")
+        local manifest = Quartermaster.tablet.manifest
+        for _ = 1, 250 do W.add_sub_item(W.P.round, 0) end
+        local real_step, real_key, keys, read = manifest.step, ni.record_key, 0, false
+        manifest.step = function(...)
+            local done = real_step(...)
+            read = done
+            return done
+        end
+        ni.record_key = function(rec)
+            keys = keys + 1
+            return real_key(rec)
+        end
+        local function until_read()
+            read = false
+            for _ = 1, 40 do
+                if read then break end
+                qm_frame(env)
+            end
+            check("NI30 every item read", read)
+        end
+        W.fire_round_start()
+        until_read()
+        local most, ticks = 0, 0
+        while ni.is_counting() and ticks < 20 do
+            keys = 0
+            qm_frame(env)
+            ticks = ticks + 1
+            most = math.max(most, keys)
+        end
+        eq("NI30 the most in a tick", most, ni.GROUP_PER_TICK)
+        eq("NI30 the ticks", ticks, 3)
+        eq("NI30 all seen", W.new("revolverround"), 0)
+        -- In the middle of the grouping, a purchase.
+        W.fire_round_start()
+        until_read()
+        qm_frame(env)
+        eq("NI30 grouping", ni.is_opening_in_flight(), true)
+        W.purchase({ { pid = "wire", prefab = W.P.wire, qty = 3, immediate = true, }, })
+        eq("NI30 a purchase drops it", ni.is_opening_in_flight(), false)
+        W.settle_opening(30)
+        eq("NI30 the bought wires are in the count", W.new("wire"), 0)
+        -- The round's end drops it too, and grouping that raises is retried after the pause.
+        W.fire_round_start()
+        until_read()
+        qm_frame(env)
+        W.fire_round_end()
+        eq("NI30 the round's end drops it", ni.is_opening_in_flight(), false)
+        W.fire_round_start()
+        until_read()
+        ni.record_key = function() error("simulated grouping failure", 0) end
+        W.pass_time(3)
+        eq("NI30 grouping raising: counting", ni.is_counting(), true)
+        eq("NI30 grouping raising: logged once", ni_logs(env, "simulated grouping failure"), 1)
+        ni.record_key = real_key
+        manifest.step = real_step
+        W.pass_time(3)
+        eq("NI30 grouping again: done", ni.is_counting(), false)
+    end)
+
+    run_test("NI31 a gene bought (geneticmaterialhusk, sold by the husk merchant) is seen: credited as the clean one the "
+        .. "Manifest records", function()
+        local W = home_world("GENE")
+        local husk = W.prefab("geneticmaterialhusk", "Genetic Material (Husk)", QM_CAT.Material)
+        husk._xml = { geneticmaterial = true, }
+        W.add_gene(husk, false)
+        W.fire_round_start()
+        W.settle_opening(20)
+        local function buy(qty)
+            W.purchase({ { pid = "geneticmaterialhusk", prefab = husk, qty = qty, immediate = true,
+                spawn = function(p) W.add_gene(p, false) end, }, })
+        end
+        buy(2)
+        eq("NI31 bought: not new", W.new("geneticmaterialhusk", "clean"), 0)
+        W.add_gene(husk, false)
+        W.add_gene(husk, true)
+        eq("NI31 looted clean: new", W.new("geneticmaterialhusk", "clean"), 1)
+        eq("NI31 looted tainted: new", W.new("geneticmaterialhusk", "tainted"), 1)
+    end)
+
+    run_test("NI32 Mark all seen acts only on the rows on screen: greyed while counting or with none, and Sure? never "
+        .. "outlives a tab change, a closed window or the round", function()
+        local W, env, ni = home_world("GUARD")
+        local tablet = Quartermaster.tablet
+        tablet.add_tab({ id = "guard", name = "Guard", label = function() return "Guard" end,
+            state = function() return "ok" end, unavailable = function() return "" end,
+            render = function() return false end, build = function(view)
+                return { panel = GUI.LayoutGroup(GUI.RectTransform(Vector2(1, 1), view.body.RectTransform), true, 0), }
+            end, })
+        W.hold(W.captain, W.tablet)
+        W.rescan()
+        W.add_sub_item(W.P.wire, 0)
+        W.rescan()
+        local view = qm_tablet_view(W)
+        local new_btn, mark = qm_find(view.root, "qm_new"), qm_find(view.root, "qm_mark_all")
+        new_btn.OnClicked()
+        qm_frame(env)
+        eq("NI32 usable", tostring(mark.Visible) .. tostring(mark.Enabled), "truetrue")
+        -- Clicked twice where it cannot run: nothing marked, nothing armed.
+        local function twice(name)
+            mark.OnClicked()
+            eq("NI32 " .. name .. ": not armed", mark.Text.Value, "Mark all seen")
+            mark.OnClicked()
+            eq("NI32 " .. name .. ": still new", W.new("wire"), 1)
+        end
+        local function arm(name)
+            mark.OnClicked()
+            eq("NI32 " .. name .. ": armed", mark.Text.Value, "Sure?")
+        end
+        -- Right after a place switch and back, before the new count.
+        tablet.add_place({ id = "outpost", label = function() return "Outpost" end, state = function() return "ok" end,
+            sub = function() return { TeamID = "FriendlyNPC", GetItems = function() return make_iter({}) end, } end, })
+        qm_frame(env)
+        arm("before a place switch")
+        qm_find(view.root, "qm_place:outpost").OnClicked()
+        qm_find(view.root, "qm_place:sub").OnClicked()
+        eq("NI32 a place switch: no rows", view.rendered_rows, nil)
+        twice("a place switch")
+        qm_frame(env)
+        eq("NI32 a place switch: greyed", tostring(mark.Enabled) .. view.mark_all_btn.mode, "falsedim")
+        qm_think(env)
+        qm_frame(env)
+        eq("NI32 a place switch: usable after the count", tostring(mark.Enabled) .. view.mark_all_btn.mode, "trueok")
+        -- A tab change: the next click only arms again.
+        arm("before a tab change")
+        view.tab_buttons.guard.OnClicked()
+        eq("NI32 a tab change: on the other tab", view.tab, "guard")
+        view.tab_buttons.manifest.OnClicked()
+        qm_frame(env)
+        eq("NI32 a tab change: disarmed", mark.Text.Value, "Mark all seen")
+        arm("after a tab change")
+        eq("NI32 a tab change: still new", W.new("wire"), 1)
+        -- The window closed and opened again.
+        W.put_away(W.captain)
+        qm_frame(env)
+        W.hold(W.captain, W.tablet)
+        qm_think(env)
+        qm_frame(env)
+        eq("NI32 closed: disarmed", mark.Text.Value, "Mark all seen")
+        arm("after closing")
+        eq("NI32 closed: still new", W.new("wire"), 1)
+        -- The round's end.
+        Hook.Call("roundEnd")
+        eq("NI32 the round's end: no rows", view.rendered_rows, nil)
+        twice("the round's end")
+        qm_think(env)
+        -- The opening count running, with rows on screen.
+        qm_frame(env)
+        ni.on_round_start()
+        eq("NI32 counting", ni.is_counting(), true)
+        mark.OnClicked()
+        eq("NI32 counting: not armed", mark.Text.Value, "Mark all seen")
+        eq("NI32 counting: greyed", mark.Enabled, false)
+        eq("NI32 nothing logged", #qm_tablet_logs(env) + ni_logs(env), 0)
+    end)
+
+    run_test("NI33 the New view shows a failed first count, not Counting; the search row written again after a widget "
+        .. "raised, with no confirmation left armed; the round end's error logged", function()
+        local W, env = home_world("FAILED")
+        env.fail_sub_scan = true
+        W.fire_round_start()
+        W.hold(W.captain, W.tablet)
+        qm_frame(env)
+        local view = qm_tablet_view(W)
+        qm_find(view.root, "qm_new").OnClicked()
+        for _ = 1, 5 do qm_frame(env) end
+        check("NI33 failed: said so", qm_find(view.list.Content, "qm_failed") ~= nil)
+        eq("NI33 failed: not Counting", qm_find(view.list.Content, "qm_scanning"), nil)
+        env.fail_sub_scan = false
+        W.rescan()
+        W.pass_time(3)
+        W.add_sub_item(W.P.wire, 0)
+        W.rescan()
+        eq("NI33 the count works again", qm_row_pids(view), "wire")
+
+        -- The label's write raising once: not armed, and the row right again the next frame.
+        local mark = qm_find(view.root, "qm_mark_all")
+        local entry = view.mark_all_btn
+        local logs = #qm_tablet_logs(env)
+        entry.button = setmetatable({}, { __index = mark, __newindex = function(_, k, v)
+            if k == "Text" then error("simulated label failure", 0) end
+            mark[k] = v
+        end, })
+        mark.OnClicked()
+        eq("NI33 a label raising: the label as it was", mark.Text.Value, "Mark all seen")
+        eq("NI33 a label raising: not armed", view.mark_all_confirm_until, nil)
+        entry.button = mark
+        mark.OnClicked()
+        eq("NI33 the next click only arms", mark.Text.Value, "Sure?")
+        eq("NI33 the next click: still new", W.new("wire"), 1)
+        qm_frame(env)
+        eq("NI33 a label raising: logged once", #qm_tablet_logs(env) - logs, 1)
+        -- It keeps raising: the list is still drawn.
+        entry.button = setmetatable({}, { __index = mark, __newindex = function() error("simulated widget failure", 0) end, })
+        W.add_sub_item(W.P.revolver, 0)
+        W.rescan()
+        eq("NI33 a widget that keeps raising: the list goes on", qm_row_pids(view), "revolver,wire")
+        entry.button = mark
+        qm_frame(env)
+
+        local real_end = Quartermaster.tablet.new_items.round_end
+        Quartermaster.tablet.new_items.round_end = function() error("simulated round end failure", 0) end
+        logs = #qm_tablet_logs(env)
+        Hook.Call("roundEnd")
+        Quartermaster.tablet.new_items.round_end = real_end
+        eq("NI33 the round end's error logged", #qm_tablet_logs(env) - logs, 1)
+    end)
+
+    run_test("NI34 +999 beside a total is whole at every screen size", function()
+        local W, env = home_world("BADGE")
+        W.hold(W.captain, W.tablet)
+        qm_think(env)
+        h.look_fits("NI34", { qm_new_badge = "+999", }, function(screen)
+            for _ = 1, 2 do
+                qm_think(env)
+                local view = qm_tablet_view(W)
+                view.list.Content.Rect = { X = 5, Y = 0, Width = screen.row, Height = 400, }
+                view.width = nil
+            end
+            qm_think(env)
+        end)
     end)
 
     run_test("NI10 English.xml texts, Settings.xml, version 0.7.0, 3 patches registered cleanly across reload", function()
@@ -1541,6 +2105,9 @@ if script_path:match("new_items%.lua$") then
     end
     run_suite(h)
     print = real_print
+    -- What the harness's own helpers checked (h.look_fits).
+    local more_passed, more_failed = h.counts()
+    passed, failed = passed + more_passed, failed + more_failed
     real_print(string.format("Quartermaster tests: %d passed, %d failed", passed, failed))
     if failed > 0 then os.exit(1) end
     return

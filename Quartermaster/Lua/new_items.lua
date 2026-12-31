@@ -1,16 +1,17 @@
 -- Quartermaster Manifest "New" view model: tracks items gained aboard the submarine (and crew) since the player last
 -- marked them seen, in a single-player campaign only (inert and hidden in multiplayer and outside a campaign).
--- Kept across rounds in one hidden string setting (ManifestUnseen, Config/Settings.xml, up to 5 campaigns, most
--- recently saved first), written only when the game saves (SaveUtil.SaveGame with isSavingOnLoading false), so quitting
+-- Kept across rounds in the campaign's own save: one entry of its CampaignMetadata (M.STORE_KEY), written only as the
+-- game saves (SaveUtil.SaveGame with isSavingOnLoading false), so each save has the amounts of its time and quitting
 -- without saving rolls back with the save. Bought goods delivered at once (CargoManager.PurchaseItems) and new cargo
--- crates spawned by buy.lua's cargo redirect are credited to the baseline so purchases are never counted as new;
--- deferred purchases, mission cargo, hired crew gear and sub switches are covered by the opening count at round start.
+-- crates spawned by buy.lua's cargo redirect are credited to the baseline so a store's goods are never counted as new (a
+-- vending machine's are: it is a fabricator that takes money); deferred purchases, mission cargo, hired crew gear and
+-- sub switches are covered by the opening count at round start.
 -- At the player's own outpost ("home": the predicate an add-on registers with set_home; none, never home) nothing can
 -- become new: arriving freezes the new amounts, and until the crew has left a type's new amount is the frozen one, at
 -- most what is aboard. Leaving makes everything else aboard the baseline. The switch (is_enabled) turned off in a round
 -- freezes them the same way until it is on again, so nothing gained while off is new.
 -- Loaded by tablet.lua via dofile. Client-side only.
--- luacheck: read globals Quartermaster ConfigService SettingBase Hook Game LuaUserData
+-- luacheck: read globals Quartermaster Hook Game LuaUserData
 
 local SBQ = Quartermaster
 local shared = SBQ.shared
@@ -18,11 +19,11 @@ local iter_clr = shared.iter_clr
 
 local M = {}
 
-M.STORE_SETTING = "ManifestUnseen"
+M.STORE_KEY = "quartermaster.unseen"
 M.STORE_FORMAT = "1"
-M.MAX_CAMPAIGNS = 5
 M.RETRY_INTERVAL = 1.0 -- seconds before retrying an incomplete count
 M.HOME_INTERVAL = 1.0 -- seconds between two calls of the home predicate (set_home)
+M.GROUP_PER_TICK = 100 -- records of a finished count grouped in one tick
 M.SAVE_PATCH_ID = "Quartermaster.new_items.save"
 M.PURCHASE_BEFORE_PATCH_ID = "Quartermaster.new_items.purchase_before"
 M.PURCHASE_AFTER_PATCH_ID = "Quartermaster.new_items.purchase_after"
@@ -30,9 +31,11 @@ M.ROUND_START_HOOK_NAME = "Quartermaster.new_items.roundStart"
 
 -- Module state (reset on install / cl_reloadlua) ------------------------------------------------------------------
 
-local deps = nil -- { manifest, items_per_frame, get_gene_words, is_enabled, try, log_error_once }
-local store_setting = nil -- ISettingBase<string> for ManifestUnseen when found and writable for this load
-local campaigns = {} -- array of { seed = string, unseen = { [key] = n } }, most recently saved first, max MAX_CAMPAIGNS
+local deps = nil -- { manifest, items_per_frame, get_gene_words, is_enabled, try }
+local store_key = nil -- M.STORE_KEY as an Identifier, built at its first use
+-- { [seed] = unseen } as last saved in this load, read only while the campaign's metadata cannot be reached
+local kept = {}
+local patched = false -- every patch is in place: without one the amounts would be wrong, so New is off (is_enabled)
 local baseline = nil -- { [key] = n } for the current round, nil until opening count completes
 local baseline_seed = nil -- campaign seed that baseline belongs to
 -- The deliveries put in the baseline, numbered: rows counted before one lack its goods (M.rows_counted). credits:
@@ -42,8 +45,9 @@ local credits, credit_seq = {}, 0
 local frozen = nil
 local home_fn = nil -- set_home's predicate
 local home, home_at = false, nil -- its last answer in this round, and when it was asked
--- The frame-budgeted manifest.new_pass in flight: the opening count (no baseline yet), the arrival's (home or off, nothing
--- frozen yet) or the departure's (away and on, still frozen).
+-- The count in flight: { pass (manifest.new_pass's, a frame's budget a tick), counts (nil until the pass is complete, then
+-- its records are grouped into it, GROUP_PER_TICK a tick), next (the record to go on with) }. It is the opening count (no
+-- baseline yet), the arrival's (home or off, nothing frozen yet) or the departure's (away and on, still frozen).
 local scan = nil
 local scan_seed = nil
 local retry_at = nil -- clock time to retry after an incomplete count
@@ -106,13 +110,15 @@ function M.record_key(rec)
     return M.item_key(rec.pid, M.record_variant(rec))
 end
 
+-- ASCII spelled out: %w takes any Unicode letter in MoonSharp. There a character above U+00FF is escaped as "?": a type
+-- with one in its identifier loses its new amount at the next round.
 local function escape_part(s)
-    return (s:gsub("[^%w _%.%-]", function(ch) return string.format("%%%02X", ch:byte()) end))
+    return (s:gsub("[^A-Za-z0-9 _%.%-]", function(ch) return string.format("%%%02X", ch:byte()) end))
 end
 
 -- Decodes one escaped part preserving exact case, or nil when invalid.
 local function unescape_part(raw)
-    if type(raw) ~= "string" or raw == "" or raw:find("[^%w _%.%-%%]") ~= nil then return nil end
+    if type(raw) ~= "string" or raw == "" or raw:find("[^A-Za-z0-9 _%.%-%%]") ~= nil then return nil end
     local i = 1
     while true do
         local at = raw:find("%", i, true)
@@ -138,47 +144,24 @@ local function parse_item_entry(entry)
     return M.item_key(pid, v), n
 end
 
--- Parses ManifestUnseen text into (campaigns_list, usable, bad_count, other_version).
--- A text that does not start with STORE_FORMAT (or has garbage before the first ";") returns usable = false so the
+-- Parses a campaign's stored text into (unseen, usable, bad_count, other_version): "<format>;<entry>,<entry>...", an
+-- entry "<pid>|<n or s><variant>=<count>". A text that does not start with STORE_FORMAT and ";" is not usable: the
 -- caller leaves it alone and never overwrites it.
 function M.parse_store(text_value)
-    if type(text_value) ~= "string" or text_value == "" then return {}, true, 0, false end
-    local found_format, rest = text_value:match("^(%d+)(.*)$")
-    if found_format ~= M.STORE_FORMAT or (rest ~= "" and rest:sub(1, 1) ~= ";") then
-        return {}, false, 0, found_format ~= nil and found_format ~= M.STORE_FORMAT
+    local found_format, rest = text_value:match("^(%d+);(.*)$")
+    if found_format ~= M.STORE_FORMAT then
+        return {}, false, 0, found_format ~= nil
     end
-    local out, out_n, seen_seeds, bad = {}, 0, {}, 0
-    for chunk in rest:gmatch(";([^;]*)") do
-        local raw_seed, raw_items = chunk:match("^([^:]+):(.*)$")
-        local seed = raw_seed ~= nil and unescape_part(raw_seed) or nil
-        if seed == nil or seen_seeds[seed] then
+    local unseen, bad = {}, 0
+    for entry in rest:gmatch("[^,]+") do
+        local key, count = parse_item_entry(entry)
+        if key == nil then
             bad = bad + 1
-        else
-            seen_seeds[seed] = true
-            local unseen = {}
-            if raw_items ~= "" then
-                local pos = 1
-                local len = #raw_items
-                while pos <= len + 1 do
-                    local comma = raw_items:find(",", pos, true)
-                    local entry = comma ~= nil and raw_items:sub(pos, comma - 1) or raw_items:sub(pos)
-                    local key, count = parse_item_entry(entry)
-                    if key == nil then
-                        bad = bad + 1
-                    elseif unseen[key] == nil then
-                        unseen[key] = count
-                    end
-                    if comma == nil then break end
-                    pos = comma + 1
-                end
-            end
-            if out_n < M.MAX_CAMPAIGNS then
-                out_n = out_n + 1
-                out[out_n] = { seed = seed, unseen = unseen, }
-            end
+        elseif unseen[key] == nil then
+            unseen[key] = count
         end
     end
-    return out, true, bad, false
+    return unseen, true, bad, false
 end
 
 local function format_item_key(key)
@@ -187,136 +170,107 @@ local function format_item_key(key)
     return escape_part(pid) .. "|" .. vtype .. escape_part(vstr)
 end
 
--- Serializes campaigns_list (most recently saved first, capped at MAX_CAMPAIGNS) into ManifestUnseen text.
-function M.serialize_store(list)
-    local parts, pn = { M.STORE_FORMAT, }, 1
-    local limit = math.min(#list, M.MAX_CAMPAIGNS)
-    for i = 1, limit do
-        local camp = list[i]
-        if camp ~= nil and type(camp.seed) == "string" and camp.seed ~= "" then
-            local keys, kn = {}, 0
-            for key, count in pairs(camp.unseen or {}) do
-                if type(count) == "number" and count > 0 then
-                    kn = kn + 1
-                    keys[kn] = key
-                end
-            end
-            table.sort(keys)
-            local items, itn = {}, 0
-            for j = 1, kn do
-                local key = keys[j]
-                local encoded = format_item_key(key)
-                if encoded ~= nil then
-                    itn = itn + 1
-                    items[itn] = encoded .. "=" .. tostring(camp.unseen[key])
-                end
-            end
-            pn = pn + 1
-            parts[pn] = escape_part(camp.seed) .. ":" .. table.concat(items, ",")
+-- The text of { [key] = new copies }: the format alone with none.
+function M.serialize_store(unseen)
+    local keys, kn = {}, 0
+    for key, count in pairs(unseen) do
+        if type(count) == "number" and count > 0 then
+            kn = kn + 1
+            keys[kn] = key
         end
     end
-    return table.concat(parts, ";")
-end
-
--- Store (ConfigService, matching item_prefs.lua) ------------------------------------------------------------------
-
-local function value_of(setting)
-    return setting.Value
-end
-
-local function setting_value(setting, context)
-    if setting == nil then return nil end
-    local ok, value = pcall(value_of, setting)
-    if ok then return value end
-    log_error_once(context, value)
-    return nil, false
-end
-
-local function find_store_setting()
-    if ConfigService == nil or SettingBase == nil or SettingBase.String == nil or SBQ.Package == nil then
-        SBQ.log("new items: setting " .. M.STORE_SETTING .. " not available; unseen counts last until the Lua reloads.")
-        return nil
+    table.sort(keys)
+    local items, itn = {}, 0
+    for i = 1, kn do
+        local encoded = format_item_key(keys[i])
+        if encoded ~= nil then
+            itn = itn + 1
+            items[itn] = encoded .. "=" .. tostring(unseen[keys[i]])
+        end
     end
-    local ok, found, setting = pcall(function()
-        return ConfigService.TryGetConfig(SettingBase.String, SBQ.Package, M.STORE_SETTING)
-    end)
-    if not ok then
-        SBQ.log("new items: reading " .. M.STORE_SETTING .. " failed ("
-            .. (tostring(found):match("^[^\r\n]*") or "") .. "); unseen counts last until the Lua reloads.")
-        return nil
-    end
-    if found == true and setting ~= nil then return setting end
-    SBQ.log("new items: setting not found: " .. M.STORE_SETTING .. "; unseen counts last until the Lua reloads.")
-    return nil
+    return M.STORE_FORMAT .. ";" .. table.concat(items, ",")
 end
 
-local function read_store()
-    local text_value, readable = setting_value(store_setting, "reading " .. M.STORE_SETTING)
-    if readable == false then
-        campaigns = {}
-        store_setting = nil
-        return
-    end
-    local parsed, usable, bad, other_version = M.parse_store(text_value)
+-- Whether a text may go into the save. CampaignMetadata.Save raises on a null value or a character XML does not allow,
+-- and the game then gives up the whole save; a blank value is an error at every load.
+function M.is_storable(text_value)
+    return type(text_value) == "string" and text_value:find("^%d+;") ~= nil
+        and text_value:find("[^A-Za-z0-9 _%.%-%%|=,;]") == nil
+end
+
+-- Store (CampaignMode.CampaignMetadata, a dictionary the game writes into the campaign's save) ---------------------
+
+-- An Identifier, by its constructor (as sell.identifier). Raises when the type cannot be reached.
+local function make_identifier(text)
+    LuaUserData.RegisterType("Barotrauma.Identifier")
+    local static = LuaUserData.CreateStatic("Barotrauma.Identifier")
+    local id = static ~= nil and static.__new(text) or nil
+    if id == nil then error("no Identifier was built", 0) end
+    return id
+end
+
+local function read_metadata()
+    if store_key == nil then store_key = make_identifier(M.STORE_KEY) end
+    local metadata = Game.GameSession.Campaign.CampaignMetadata
+    if metadata == nil then error("the campaign has no metadata", 0) end
+    -- Not GetString: the game logs an error of its own when the value is no string.
+    if metadata.HasKey(store_key) ~= true then return metadata, nil end
+    return metadata, metadata.GetValue(store_key)
+end
+
+-- This campaign's metadata and what is stored in it (nil: nothing); nothing (logged once) when it cannot be reached.
+local function stored_value()
+    local ok, metadata, value = pcall(read_metadata)
+    if ok then return metadata, value end
+    log_error_once("the campaign's metadata (unseen counts last until the Lua reloads)", metadata)
+    return nil, nil
+end
+
+-- parse_store of a stored value, not usable when it is no string; one that is not usable is logged once.
+local function parse_value(value)
+    local unseen, usable, bad, other_version = {}, false, 0, false
+    if type(value) == "string" then unseen, usable, bad, other_version = M.parse_store(value) end
     if not usable then
-        SBQ.log("new items: the saved unseen counts " .. (other_version
-            and "are from another version of the mod" or "could not be read")
-            .. "; they are left as they are, nothing is marked unseen, and changes last until the Lua reloads.")
-        campaigns = {}
-        store_setting = nil
-        return
+        log_error_once("the campaign's saved unseen counts", (other_version and "they are from another version of the mod"
+            or "they could not be read") .. "; they are left as they are and new amounts last until the round ends")
     end
+    return unseen, usable, bad
+end
+
+local function load_unseen(seed)
+    local metadata, value = stored_value()
+    if metadata == nil then return kept[seed] or {} end
+    if value == nil then return {} end
+    local unseen, _, bad = parse_value(value)
     if bad > 0 then
         SBQ.log("new items: " .. bad .. " saved unseen entries could not be read and were dropped; the others are kept.")
     end
-    campaigns = parsed
+    return unseen
 end
 
-local function write_store()
-    if store_setting == nil then return end
-    local value = M.serialize_store(campaigns)
-    local current, readable = setting_value(store_setting, "reading " .. M.STORE_SETTING)
-    if readable == false then
-        store_setting = nil
+-- The text is built and checked before the metadata is touched; what is stored and not usable is never written over.
+local function save_unseen(seed, unseen)
+    local text_value = M.serialize_store(unseen)
+    if not M.is_storable(text_value) then
+        log_error_once("saving the unseen counts", "their text cannot go into a save; the last saved ones stay")
         return
     end
-    if current == value then return end
-    local ok, set = pcall(function() return store_setting.TrySetValue(value) end)
-    if not ok or set ~= true then
-        log_error_once("writing " .. M.STORE_SETTING .. " (unseen counts last until the Lua reloads)",
-            ok and "the setting refused the value" or set)
-        store_setting = nil
+    local metadata, value = stored_value()
+    if metadata == nil then
+        kept[seed] = unseen
         return
     end
-    local saved, err = pcall(function() ConfigService.SaveConfigValue(store_setting) end)
-    if not saved and not tostring(err):find("cannot convert clr type", 1, true) then
-        log_error_once("saving " .. M.STORE_SETTING .. " (unseen counts last until the Lua reloads)", err)
+    if value ~= nil then
+        local _, usable = parse_value(value)
+        if not usable then return end
     end
-end
-
-local function stored_unseen_for(seed)
-    for i = 1, #campaigns do
-        if campaigns[i].seed == seed then return campaigns[i].unseen end
-    end
-    return {}
-end
-
-local function save_campaign_unseen(seed, unseen)
-    local next_list, n = { { seed = seed, unseen = unseen, }, }, 1
-    for i = 1, #campaigns do
-        local camp = campaigns[i]
-        if camp.seed ~= seed and n < M.MAX_CAMPAIGNS then
-            n = n + 1
-            next_list[n] = camp
-        end
-    end
-    campaigns = next_list
-    write_store()
+    metadata.SetValue(store_key, text_value)
 end
 
 -- Game state helpers (zero per-frame closures) --------------------------------------------------------------------
 
 local function is_enabled()
+    if not patched then return false end
     if deps == nil or deps.is_enabled == nil then return true end
     return deps.is_enabled() == true
 end
@@ -332,7 +286,11 @@ local function campaign_key()
     if Game == nil or Game.IsSingleplayer ~= true or Game.IsMultiplayer == true then return nil end
     if Game.GameSession == nil then return nil end
     local ok, seed = pcall(read_campaign_seed)
-    if not ok or type(seed) ~= "string" or seed == "" then return nil end
+    if not ok then
+        log_error_once("reading the campaign", seed)
+        return nil
+    end
+    if type(seed) ~= "string" or seed == "" then return nil end
     return seed
 end
 
@@ -341,11 +299,18 @@ local function read_round_running()
     return session ~= nil and session.IsRunning == true
 end
 
+-- Whether the game's round runs; nil (logged once) when it cannot be read.
+local function round_running()
+    local ok, running = pcall(read_round_running)
+    if ok then return running end
+    log_error_once("reading the round's state", running)
+    return nil
+end
+
 local function is_round_running()
     if round_started then return true end
     if Game == nil or Game.GameSession == nil then return false end
-    local ok, running = pcall(read_round_running)
-    return ok and running == true
+    return round_running() == true
 end
 
 -- Drops the count in flight; the next one starts at the next tick that wants one.
@@ -371,8 +336,8 @@ end
 -- after it was seen not running, so the save after EndRound still finds the baseline.
 local function check_round_over()
     if round_over == nil then return end
-    local ok, running = pcall(read_round_running)
-    if not ok then return end
+    local running = round_running()
+    if running == nil then return end
     if not running then
         round_over = "stopped"
     elseif round_over == "stopped" then
@@ -381,7 +346,7 @@ local function check_round_over()
     end
 end
 
--- Whether the crew is home, asked every HOME_INTERVAL; a predicate that raises is logged once and means no.
+-- Whether the crew is home, asked every HOME_INTERVAL; one that raises is logged once and changes nothing.
 local function poll_home(now)
     if home_fn == nil then
         home = false
@@ -390,8 +355,11 @@ local function poll_home(now)
     if home_at ~= nil and now - home_at < M.HOME_INTERVAL then return end
     home_at = now
     local ok, at_home = pcall(home_fn)
-    if not ok then log_error_once("home", at_home) end
-    home = ok and at_home == true
+    if not ok then
+        log_error_once("home", at_home)
+        return
+    end
+    home = at_home == true
 end
 
 -- A delivery of qty copies of a key: seen.
@@ -444,11 +412,10 @@ local function baseline_for(counts, unseen)
     return out
 end
 
-local function count_pass(pass)
-    local counts = {}
+-- Adds a complete pass's records first..last to counts.
+local function group_records(pass, counts, first, last)
     local records = pass.records
-    local n = pass.record_count or #records
-    for i = 1, n do
+    for i = first, last do
         local rec = records[i]
         if rec ~= nil and rec.pid ~= nil then
             local key = M.record_key(rec)
@@ -457,7 +424,26 @@ local function count_pass(pass)
             end
         end
     end
-    return counts
+end
+
+local function record_count(pass)
+    return pass.record_count or #pass.records
+end
+
+-- One tick of a count: a budget of items read, then of records grouped. True once it ended (without counts: incomplete).
+local function step_scan(count)
+    local pass = count.pass
+    if count.counts == nil then
+        if not deps.manifest.step(pass, deps.items_per_frame) then return false end
+        if not pass.complete then return true end
+        count.counts, count.next = {}, 1
+        return false
+    end
+    local n = record_count(pass)
+    local last = math.min(count.next + M.GROUP_PER_TICK - 1, n)
+    group_records(pass, count.counts, count.next, last)
+    count.next = last + 1
+    return last >= n
 end
 
 -- Save patch (Barotrauma.SaveUtil.SaveGame, Before) ---------------------------------------------------------------
@@ -475,7 +461,9 @@ local function handle_save(ptable)
     local pass = deps.manifest.new_pass(pass_try, deps.get_gene_words(), nil)
     deps.manifest.step(pass, math.huge)
     if not pass.complete then return end
-    save_campaign_unseen(seed, new_amounts(count_pass(pass)))
+    local counts = {}
+    group_records(pass, counts, 1, record_count(pass))
+    save_unseen(seed, new_amounts(counts))
 end
 
 local function on_save_before(_, ptable)
@@ -487,24 +475,41 @@ end
 
 -- Purchase patches (Barotrauma.CargoManager.PurchaseItems, Before + After) ----------------------------------------
 -- Reads DeliverImmediately quantities from GetPurchasedItems(storeIdentifier, false) before and after PurchaseItems,
--- crediting the difference to baseline[pid, variant 0]. Covers both the vanilla store and buy.lua in one path. With the
--- switch off too: the count that freezes the new amounts may be running, and the rows shown once on may be older.
+-- crediting the difference to the baseline, as the variant of a fresh copy. Covers both the vanilla store and buy.lua in
+-- one path. With the switch off too: the count that freezes the new amounts may be running, and the rows shown once on
+-- may be older.
 
+local function is_gene(purchased)
+    local prefab = purchased.ItemPrefab
+    return prefab ~= nil and prefab.ConfigElement.GetChildElement("geneticmaterial") ~= nil
+end
+
+-- The variant the Manifest records for a fresh copy of a PurchasedItem's type (shared.item_variant): "clean" for one whose
+-- XML has a GeneticMaterial component, else quality 0.
+local function fresh_variant(purchased)
+    local ok, gene = pcall(is_gene, purchased)
+    if ok then return gene and "clean" or 0 end
+    log_error_once("reading a bought item's components", gene)
+    return 0
+end
+
+-- { [pid] = copies } delivered at once by the store so far, and { [pid] = a PurchasedItem of it }.
 local function read_immediate_purchases(cm, store_id)
-    local out = {}
-    if cm == nil or store_id == nil then return out end
+    local out, entries = {}, {}
+    if cm == nil or store_id == nil then return out, entries end
     local list = cm.GetPurchasedItems(store_id, false)
-    if list == nil then return out end
+    if list == nil then return out, entries end
     for pi in iter_clr(list) do
         if pi ~= nil and pi.DeliverImmediately == true then
             local pid = norm_pid(pi.ItemPrefabIdentifier)
             local qty = tonumber(pi.Quantity) or 0
             if pid ~= nil and qty > 0 then
                 out[pid] = (out[pid] or 0) + qty
+                entries[pid] = pi
             end
         end
     end
-    return out
+    return out, entries
 end
 
 local function handle_purchase_before(instance, ptable)
@@ -516,7 +521,7 @@ local function handle_purchase_before(instance, ptable)
     pending_purchase = {
         seed = seed,
         store_id = store_id,
-        before = read_immediate_purchases(instance, store_id),
+        before = (read_immediate_purchases(instance, store_id)),
     }
 end
 
@@ -526,7 +531,7 @@ local function handle_purchase_after(instance)
     if pending == nil then return end
     local seed = campaign_key()
     if seed == nil or seed ~= pending.seed or instance == nil then return end
-    local after = read_immediate_purchases(instance, pending.store_id)
+    local after, entries = read_immediate_purchases(instance, pending.store_id)
     local deltas = nil
     for pid, qty in pairs(after) do
         local diff = qty - (pending.before[pid] or 0)
@@ -540,8 +545,9 @@ local function handle_purchase_after(instance)
     -- purchase).
     if scan ~= nil then drop_scan() end
     if baseline ~= nil and baseline_seed ~= seed then return end
+    -- Credited as paid for: a delivery that fails part way (no known trigger) credits the missing copies too.
     for pid, diff in pairs(deltas) do
-        local key = M.item_key(pid, 0)
+        local key = M.item_key(pid, fresh_variant(entries[pid]))
         if key ~= nil then credit(key, diff) end
     end
     version = version + 1
@@ -639,7 +645,7 @@ end
 -- starts home is frozen at once.
 local function use_counts(counts, seed)
     if baseline == nil then
-        baseline = baseline_for(counts, stored_unseen_for(seed))
+        baseline = baseline_for(counts, load_unseen(seed))
         baseline_seed = seed
         if home then frozen = new_amounts(counts) end
     elseif frozen == nil then
@@ -692,10 +698,10 @@ function M.tick(now, tablet_stepped_pass)
     if scan == nil then
         if retry_at ~= nil and now < retry_at then return end
         retry_at = nil
-        scan = deps.manifest.new_pass(pass_try, deps.get_gene_words(), nil)
+        scan = { pass = deps.manifest.new_pass(pass_try, deps.get_gene_words(), nil), }
         scan_seed = seed
     end
-    local ok, done = pcall(deps.manifest.step, scan, deps.items_per_frame)
+    local ok, done = pcall(step_scan, scan)
     if not ok then
         log_error_once("counting", done)
         drop_scan()
@@ -705,14 +711,15 @@ function M.tick(now, tablet_stepped_pass)
     if not done then return end
     local finished = scan
     drop_scan()
-    if not finished.complete then
+    if finished.counts == nil then
         retry_at = now + M.RETRY_INTERVAL
         return
     end
-    use_counts(count_pass(finished), seed)
+    use_counts(finished.counts, seed)
 end
 
--- True when the feature is active for the current session (single-player campaign and ManifestNew on).
+-- True when the feature is active for the current session (single-player campaign, ManifestNew on and
+-- every patch in place).
 function M.is_available()
     return is_enabled() and campaign_key() ~= nil
 end
@@ -827,11 +834,7 @@ function M.get_baseline()
     return baseline, baseline_seed
 end
 
-function M.get_campaigns()
-    return campaigns
-end
-
--- The new amounts frozen at home, nil while away.
+-- The new amounts frozen at home or while the switch is off, else nil.
 function M.get_frozen()
     return frozen
 end
@@ -840,36 +843,31 @@ function M.is_opening_in_flight()
     return scan ~= nil and baseline == nil
 end
 
+-- Adds the three patches (a reload's old ones go first) and returns whether all are in place; one line says why not.
 local function install_patches()
-    pcall(function()
-        Hook.RemovePatch(M.SAVE_PATCH_ID, "Barotrauma.SaveUtil", "SaveGame", Hook.HookMethodType.Before)
-    end)
-    pcall(function()
-        Hook.RemovePatch(M.PURCHASE_BEFORE_PATCH_ID, "Barotrauma.CargoManager", "PurchaseItems", Hook.HookMethodType.Before)
-    end)
-    pcall(function()
-        Hook.RemovePatch(M.PURCHASE_AFTER_PATCH_ID, "Barotrauma.CargoManager", "PurchaseItems", Hook.HookMethodType.After)
-    end)
-    local ok_save, err_save = pcall(function()
-        Hook.Patch(M.SAVE_PATCH_ID, "Barotrauma.SaveUtil", "SaveGame", on_save_before, Hook.HookMethodType.Before)
-    end)
-    if not ok_save then log_error_once("Hook.Patch(SaveUtil.SaveGame)", err_save) end
-    local ok_pb, err_pb = pcall(function()
-        Hook.Patch(M.PURCHASE_BEFORE_PATCH_ID, "Barotrauma.CargoManager", "PurchaseItems", on_purchase_before,
-            Hook.HookMethodType.Before)
-    end)
-    if not ok_pb then log_error_once("Hook.Patch(CargoManager.PurchaseItems.Before)", err_pb) end
-    local ok_pa, err_pa = pcall(function()
-        Hook.Patch(M.PURCHASE_AFTER_PATCH_ID, "Barotrauma.CargoManager", "PurchaseItems", on_purchase_after,
-            Hook.HookMethodType.After)
-    end)
-    if not ok_pa then log_error_once("Hook.Patch(CargoManager.PurchaseItems.After)", err_pa) end
+    local before, after = Hook.HookMethodType.Before, Hook.HookMethodType.After
+    local patches = {
+        { M.SAVE_PATCH_ID, "Barotrauma.SaveUtil", "SaveGame", on_save_before, before, },
+        { M.PURCHASE_BEFORE_PATCH_ID, "Barotrauma.CargoManager", "PurchaseItems", on_purchase_before, before, },
+        { M.PURCHASE_AFTER_PATCH_ID, "Barotrauma.CargoManager", "PurchaseItems", on_purchase_after, after, },
+    }
+    for _, p in ipairs(patches) do
+        pcall(function() Hook.RemovePatch(p[1], p[2], p[3], p[5]) end)
+    end
+    for _, p in ipairs(patches) do
+        local ok, err = pcall(function() Hook.Patch(p[1], p[2], p[3], p[4], p[5]) end)
+        if not ok then
+            log_error_once("Hook.Patch(" .. p[2] .. "." .. p[3] .. "), so the New view is off", err)
+            return false
+        end
+    end
+    return true
 end
 
 function M.install(opts)
     deps = opts
-    store_setting = nil
-    campaigns = {}
+    store_key = nil
+    kept = {}
     baseline = nil
     baseline_seed = nil
     credits, credit_seq = {}, 0
@@ -882,12 +880,11 @@ function M.install(opts)
     pending_purchase = nil
     version = 0
     logged_errors = {}
-    for _, type_name in ipairs({ "Barotrauma.Map", "Barotrauma.CargoManager", "Barotrauma.PurchasedItem", }) do
+    for _, type_name in ipairs({ "Barotrauma.Map", "Barotrauma.CargoManager", "Barotrauma.PurchasedItem",
+        "Barotrauma.CampaignMetadata", "Barotrauma.ItemPrefab", "Barotrauma.ContentXElement", }) do
         pcall(function() LuaUserData.RegisterType(type_name) end)
     end
-    store_setting = find_store_setting()
-    if store_setting ~= nil then read_store() end
-    install_patches()
+    patched = install_patches()
     local ok_hook, err_hook = pcall(function()
         Hook.Add("roundStart", M.ROUND_START_HOOK_NAME, M.on_round_start)
     end)

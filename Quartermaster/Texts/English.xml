@@ -366,8 +366,4 @@
   <Quartermaster.DesiredAmounts.Description>The desired amounts typed on the Manifest, kept between rounds and restarts.</Quartermaster.DesiredAmounts.Description>
   <Quartermaster.DesiredAmounts.Tooltip>Set on each expanded row of the Manifest, not by hand. Up to 300 item types are kept.</Quartermaster.DesiredAmounts.Tooltip>
   <Quartermaster.DesiredAmounts.DisplayCategory>Quartermaster</Quartermaster.DesiredAmounts.DisplayCategory>
-  <Quartermaster.ManifestUnseen.DisplayName>Unseen items on the Manifest</Quartermaster.ManifestUnseen.DisplayName>
-  <Quartermaster.ManifestUnseen.Description>The unseen item counts kept between rounds and restarts for the Manifest's New view.</Quartermaster.ManifestUnseen.Description>
-  <Quartermaster.ManifestUnseen.Tooltip>Saved automatically when the game saves in a single-player campaign, not edited by hand. Up to 5 campaigns are kept.</Quartermaster.ManifestUnseen.Tooltip>
-  <Quartermaster.ManifestUnseen.DisplayCategory>Quartermaster</Quartermaster.ManifestUnseen.DisplayCategory>
 </infotexts>

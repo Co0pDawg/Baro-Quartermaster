@@ -374,7 +374,8 @@ local function redirect_delivery(r, ptable, st)
     if ok and res ~= nil then
         local ni = SBQ.tablet ~= nil and SBQ.tablet.new_items or nil
         if ni ~= nil and ni.credit_delivery ~= nil then
-            pcall(ni.credit_delivery, res, items)
+            local ok_credit, err_credit = pcall(ni.credit_delivery, res, items)
+            if not ok_credit then SBQ.tablet.log_error_once("new_items.credit_delivery", err_credit) end
         end
     end
     local err = ok and nil or res

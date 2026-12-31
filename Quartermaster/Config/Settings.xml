@@ -61,7 +61,5 @@
     <Setting Name="ManifestPinned" Type="string" Value="" ShowInMenus="false" />
     <!-- Desired amounts per item type on the Manifest, set on each expanded row; Lua keeps it here, so it is not in the menu. -->
     <Setting Name="DesiredAmounts" Type="string" Value="" ShowInMenus="false" />
-    <!-- Unseen item counts per campaign for the Manifest's New view, written when the game saves; Lua keeps it here, so it is not in the menu. -->
-    <Setting Name="ManifestUnseen" Type="string" Value="" ShowInMenus="false" />
   </Settings>
 </Configuration>

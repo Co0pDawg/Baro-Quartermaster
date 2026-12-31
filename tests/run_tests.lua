@@ -29,10 +29,11 @@ end
 
 -- QM_PART=i/n runs only every n-th test, from the i-th (tools/run_moonsharp.ps1 -Parts n runs the n parts one after
 -- another, each in a process of its own); unset, every test runs. QM_FILTER=<lua pattern> runs only tests whose name
--- matches. Passing "harness" as the chunk argument skips all tests and returns the harness table for standalone test
+-- matches; one that matches none fails the run (counted before the parts, so an empty part of one that matches passes).
+-- Passing "harness" as the chunk argument skips all tests and returns the harness table for standalone test
 -- files (tests/new_items.lua). Read with a guard: os.getenv may be missing.
 local harness_only = ... == "harness"
-local run_test
+local run_test, filter_missed
 do
     local ok_env, part_env = pcall(function() return os.getenv("QM_PART") end)
     local part, parts = string.match(ok_env and type(part_env) == "string" and part_env or "", "^(%d+)/(%d+)$")
@@ -41,6 +42,7 @@ do
     local ok_f, filter_env = pcall(function() return os.getenv("QM_FILTER") end)
     local filter = (ok_f and type(filter_env) == "string" and filter_env ~= "") and filter_env or nil
     local test_no = 0
+    filter_missed = function() return test_no == 0 and filter or nil end
     run_test = function(name, fn)
         if harness_only then return end
         if filter ~= nil and not name:find(filter) then return end
@@ -521,6 +523,9 @@ local function new_env(opts)
         ["Barotrauma.Map"] = {},
         ["Barotrauma.Location"] = {},
         ["Barotrauma.ItemPrefab"] = {},
+        -- The New view's (new_items.lua): the campaign's saved dictionary, and an item type's XML.
+        ["Barotrauma.CampaignMetadata"] = {},
+        ["Barotrauma.ContentXElement"] = {},
         -- The Suggest button's recipe scan (materials.new_recipe_scan).
         ["Barotrauma.DeconstructItem"] = {},
         ["Barotrauma.FabricationRecipe"] = {},
@@ -1639,7 +1644,6 @@ local function new_env(opts)
         OrganizeSortByCabinet = { _kind = "string", Value = "", },
         ManifestPinned = { _kind = "string", Value = "", },
         DesiredAmounts = { _kind = "string", Value = "", },
-        ManifestUnseen = { _kind = "string", Value = "", },
     }
     -- A string setting's TrySetValue: false for a value equal to the current one (SettingEntry.TrySetValue).
     function env.settings.OrganizeSortByCabinet.TrySetValue(v)
@@ -1655,11 +1659,6 @@ local function new_env(opts)
     function env.settings.DesiredAmounts.TrySetValue(v)
         if v == env.settings.DesiredAmounts.Value then return false end
         env.settings.DesiredAmounts.Value = v
-        return true
-    end
-    function env.settings.ManifestUnseen.TrySetValue(v)
-        if v == env.settings.ManifestUnseen.Value then return false end
-        env.settings.ManifestUnseen.Value = v
         return true
     end
     function env.settings.Hotkey.IsHit() return env.settings.Hotkey.hit end
@@ -1753,6 +1752,11 @@ local function new_env(opts)
         function p.GetPriceInfo(_store_info)
             return { Price = p._price, }
         end
+        -- ItemPrefab.ConfigElement (a ContentXElement): GetChildElement(name), in any case, nil when it has none. p._xml:
+        -- { [an element's name, lower case] = true }.
+        p.ConfigElement = { _clr_type = "Barotrauma.ContentXElement", GetChildElement = function(name)
+            return p._xml ~= nil and p._xml[string.lower(name)] and { _clr_type = "Barotrauma.ContentXElement", } or nil
+        end, }
         env.prefabs_by_id[string.lower(tostring(id))] = p
         return p
     end
@@ -6141,16 +6145,13 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,BuyOwnedColumn:bool=true,HealTab:bool=true,"
         .. "OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
         .. "OrganizeSort:listString=Name,OrganizePackSmall:bool=true,OrganizeOnClose:bool=false,"
-        .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=,ManifestPinned:string=,DesiredAmounts:string=,"
-        .. "ManifestUnseen:string=")
-    -- The cabinets' own sort orders, Manifest pins, desired amounts and unseen counts are hidden settings: never shown in the menu.
+        .. "OrganizeFreeSlots:rangeInt=0,OrganizeSortByCabinet:string=,ManifestPinned:string=,DesiredAmounts:string=")
+    -- The cabinets' own sort orders, Manifest pins and desired amounts are hidden settings: never shown in the menu.
     check("QM20 the cabinets' sort orders are hidden", settings:find('<Setting Name="OrganizeSortByCabinet" Type="string" '
         .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
     check("QM20 the Manifest pins are hidden", settings:find('<Setting Name="ManifestPinned" Type="string" '
         .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
     check("QM20 the desired amounts are hidden", settings:find('<Setting Name="DesiredAmounts" Type="string" '
-        .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
-    check("QM20 the unseen counts are hidden", settings:find('<Setting Name="ManifestUnseen" Type="string" '
         .. 'Value="" ShowInMenus="false" />', 1, true) ~= nil)
     -- The test settings (env.settings) mirror the file's.
     local stub_settings = new_env({}).settings
@@ -17445,8 +17446,10 @@ do
     local SELL = { "molochbone", "spinelingspikeloot", "hammerheadribs", }
     local FOOD = { "molochmilk", "hammerheadspawnmeat", "mudraptorexhausttubes", "mantisroe", "crawlertorso",
         "tigerthresherbreastfillet", }
-    -- opts.tags: the food's tags; opts.used: identifiers a recipe uses; opts.only: the drops the game has (all);
-    -- opts.no_setting: SellSuggestFood missing.
+    -- Creature loot left out of DROPS on purpose: never suggested.
+    local OTHER = { "watchershell", "endwormshell", "smallmudraptoregg", }
+    -- opts.sell_tags: the sell-only drops' tags; opts.tags: the food's tags; opts.used: identifiers a recipe uses;
+    -- opts.only: the drops the game has (all); opts.no_setting: SellSuggestFood missing.
     local function drop_world(opts)
         opts = opts or {}
         local env = new_env({ multiplayer = false, })
@@ -17461,8 +17464,9 @@ do
             for _ = 1, n do W.sellable(p, 0) end
         end
         add("alienblood", QM_CAT.Medical, 12, { "smallitem", "chem", })
-        for _, pid in ipairs(SELL) do add(pid, pid == "spinelingspikeloot" and QM_CAT.Weapon or QM_CAT.Misc, 4) end
+        for _, pid in ipairs(SELL) do add(pid, pid == "spinelingspikeloot" and QM_CAT.Weapon or QM_CAT.Misc, 4, opts.sell_tags) end
         for _, pid in ipairs(FOOD) do add(pid, QM_CAT.Misc, 10, opts.tags) end
+        for _, pid in ipairs(OTHER) do add(pid, QM_CAT.Misc, 4) end
         local recipes = {}
         for i, pid in ipairs(opts.used or {}) do recipes[i] = { "id:" .. pid, } end
         sg_prefab(env, W.prefab("dropuser", "Drop User", QM_CAT.Weapon), {}, recipes)
@@ -17493,6 +17497,13 @@ do
         click(env, view)
         eq("SG14 alien blood: 12 less 8", carted({ "alienblood", }), "4")
         eq("SG14 the sell-only drops: all", carted(SELL), "4,4,4")
+        eq("SG14 the shells and an egg: left alone", carted(OTHER), "0,0,0")
+        -- The identifiers as vanilla's Items/CreatureLoot/creatureloot.xml spells them: one it lacks would do nothing.
+        local drops = {}
+        for pid in pairs(mat.DROPS) do drops[#drops + 1] = pid end
+        table.sort(drops)
+        eq("SG14 the drops", table.concat(drops, ","), "alienblood,crawlertorso,hammerheadribs,hammerheadspawnmeat,mantisroe,"
+            .. "molochbone,molochmilk,mudraptorexhausttubes,spinelingspikeloot,tigerthresherbreastfillet")
         eq("SG14 blood's tooltip", sg_name_tip(view, "alienblood"), "Used in 1 recipe; suggested keep 8. 12 aboard.")
         eq("SG14 a drop's tooltip", sg_name_tip(view, "molochbone"),
             "Used in no recipe, so Suggest offers them all. 4 aboard.")
@@ -17519,6 +17530,11 @@ do
         eq("SG14 used by a recipe: 8 kept, none offered", carted(SELL), "0,0,0")
         eq("SG14 its tooltip", sg_name_tip(view, "hammerheadribs"), "Used in 1 recipe; suggested keep 8. 4 aboard.")
         eq("SG14 blood no recipe uses: left alone", carted({ "alienblood", }) .. sg_name_tip(view, "alienblood"), "0")
+
+        -- Tagged as a food, a sell-only drop is offered all the same.
+        env, _, view = drop_world({ sell_tags = { "mediumitem", "fooditem", }, })
+        click(env, view)
+        eq("SG14 sell-only drops with the food tag: all", carted(SELL), "4,4,4")
 
         -- Not in the game: ignored.
         env, _, view = drop_world({ only = { molochbone = true, }, })
@@ -19343,12 +19359,12 @@ local function gap_between(left, right)
 end
 
 -- Whether the texts of a screen that are never cut fit where they did, at each of LOOK_SCREENS, drawn by the tab itself:
--- its ui.set_number calls get worst's text ({ [the block's UserData] = text }) in place of the value. draw(screen) shows
--- the screen at that size (its list's row screen.row wide). Each text: no wider than its room or than it was, no
+-- its ui.set_number and ui.set_scaled calls get worst's text ({ [the block's UserData] = text }) in place of the value.
+-- draw(screen) shows the screen at that size (its list's row screen.row wide). Each text: no wider than its room or than it was, no
 -- larger than the look's scale, and no smaller than it must be.
 local function look_fits(name, worst, draw)
     local ui = Quartermaster.tablet.ui
-    local style, real = GUI.Style, ui.set_number
+    local style, real, real_scaled = GUI.Style, ui.set_number, ui.set_scaled
     local fonts = { style.SmallFont, style.Font, style.MonospacedFont, }
     local function str_of(loc) return type(loc) == "table" and (loc.Value or loc.SanitizedValue) or tostring(loc or "") end
     local function exo2(size)
@@ -19372,16 +19388,19 @@ local function look_fits(name, worst, draw)
         ui.measure_look()
         local scale = style.SmallFont.MeasureString("0").X / screen.mono
         local seen = {}
-        ui.set_number = function(entry, field, block, value, trim, is_title)
-            local text = worst[block.UserData] or value
-            real(entry, field, block, text, trim, is_title)
-            if worst[block.UserData] ~= nil then
-                seen[block.UserData] = { block = block, text = text, room = block.Rect.Width - (trim or 0),
-                    was = (is_title and style.Font or style.SmallFont).MeasureString(text).X, }
+        local function hook(set)
+            return function(entry, field, block, value, trim, is_title)
+                local text = worst[block.UserData] or value
+                set(entry, field, block, text, trim, is_title)
+                if worst[block.UserData] ~= nil then
+                    seen[block.UserData] = { block = block, text = text, room = block.Rect.Width - (trim or 0),
+                        was = (is_title and style.Font or style.SmallFont).MeasureString(text).X, }
+                end
             end
         end
+        ui.set_number, ui.set_scaled = hook(real), hook(real_scaled)
         draw(screen)
-        ui.set_number = real
+        ui.set_number, ui.set_scaled = real, real_scaled
         for ud, text in pairs(worst) do
             local s = seen[ud]
             check(name .. " " .. ud .. " drawn at " .. screen.name, s ~= nil)
@@ -24783,7 +24802,7 @@ buy_tests()
 -- The review panel's fixes outside the Buy tab (a function of its own: the main chunk holds at most 200 locals).
 local function panel_fix_tests()
     run_test("QM20b the Features category holds exactly the master switches (Sell, Buy, Desired amounts, the Item Finder "
-        .. "tab, Heal, Locate, pins, Organize)", function()
+        .. "tab, Heal, Locate, the New view, pins, Organize)", function()
         local f = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
         local english = f:read("*a")
         f:close()
@@ -27655,6 +27674,7 @@ local new_items_harness = {
     qm_cat_states = qm_cat_states, qm_click_cat = qm_click_cat, qm_tablet_view = qm_tablet_view,
     qm_tablet_logs = qm_tablet_logs, qm_count_logs = qm_count_logs, qm_press = qm_press, asked_size = asked_size,
     QM_COMP = QM_COMP, QM_CAT = QM_CAT, mod_dir = mod_dir, look_check = look_check, look_fits = look_fits,
+    counts = function() return passed, failed end,
 }
 if harness_only then
     print = real_print
@@ -27699,6 +27719,10 @@ dofile(script_dir .. "/terminal_nav.lua")({
 -- Summary -----------------------------------------------------------------------------------------
 
 print = real_print
+if filter_missed() ~= nil then
+    failed = failed + 1
+    real_print("FAIL QM_FILTER='" .. filter_missed() .. "' matches no test name")
+end
 real_print(string.format("Quartermaster tests: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)
