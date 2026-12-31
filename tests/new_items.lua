@@ -1396,7 +1396,7 @@ local function run_suite(h)
         -- A purchase while the count runs, then off for good.
         switch.Value = false
         qm_frame(env)
-        W.buy(W.P.wire, 6)
+        W.buy(W.P.wire, 6, 1)
         W.pass_time(2)
         check("NI24 off: frozen", ni.get_frozen() ~= nil)
         -- On and off again before that count ends: still frozen.
@@ -1410,6 +1410,7 @@ local function run_suite(h)
         W.pass_time(2)
         eq("NI24 on: the 2 looted, no purchase, no knife",
             W.new("hammerheadribs") * 100 + W.new("wire") * 10 + W.new("divingknife"), 200)
+        eq("NI24 on: the purchase's new crate is seen", W.new("toolbox"), 0)
         W.save_game(false)
         -- A round that starts off: nothing counted until on, then the opening count with the stored amounts.
         switch.Value = false
