@@ -2,7 +2,17 @@
 
 Lets you choose which quality of an item to sell at an outpost store, adds a craftable tablet that lists everything aboard your sub and can sell and buy for it, and adds buttons that tidy storage cabinets.
 
-<!-- screenshot: docs/images/quartermaster.png (in-game, added later) -->
+| Outpost menu | Sell |
+|---|---|
+| ![The Outpost menu: docked outpost, balance, and numbered lines for each screen](docs/images/outpost-menu.png) | ![The Sell screen: items by quality with prices and a cart](docs/images/sell.png) |
+
+With the Outpost add-on, at your own outpost:
+
+| Transfer | Manage |
+|---|---|
+| ![The Transfer screen: what Suggest takes from the outpost to the sub](docs/images/transfer.png) | ![The Manage screen: the outpost's figures and the manager's services](docs/images/manage.png) |
+
+<!-- screenshot: docs/images/manifest-new.png (the Manifest with the New view, in-game, added later) -->
 
 ## Get it
 
