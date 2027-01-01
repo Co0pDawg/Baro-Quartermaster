@@ -15,6 +15,7 @@
     <Setting Name="LocateButton" Type="bool" Value="true" />
     <Setting Name="ManifestPins" Type="bool" Value="true" />
     <Setting Name="DesiredAmountsEnabled" Type="bool" Value="true" />
+    <Setting Name="ManifestNew" Type="bool" Value="true" />
     <Setting Name="SellFromWindow" Type="bool" Value="true" />
     <Setting Name="QuickSell" Type="bool" Value="false" />
     <Setting Name="SellNeedsMerchant" Type="bool" Value="false" />
@@ -26,6 +27,7 @@
         <Value Value="More" />
       </Values>
     </Setting>
+    <Setting Name="SellSuggestFood" Type="bool" Value="false" />
     <Setting Name="BuyingEnabled" Type="bool" Value="false" />
     <Setting Name="BuyNeedsMerchant" Type="bool" Value="false" />
     <Setting Name="BuyDelivery" Type="listString" Value="Cargo">

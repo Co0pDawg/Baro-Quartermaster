@@ -369,8 +369,16 @@ local function redirect_delivery(r, ptable, st)
     st.cm = ptable["cargoManager"]
     r.handling = true
     st.sub = true
-    local ok, err = pcall(function() CargoManager.DeliverItemsToSub(items, Submarine.MainSub, st.cm) end)
+    local ok, res = pcall(function() return CargoManager.DeliverItemsToSub(items, Submarine.MainSub, st.cm) end)
     r.handling = false
+    if ok and res ~= nil then
+        local ni = SBQ.tablet ~= nil and SBQ.tablet.new_items or nil
+        if ni ~= nil and ni.credit_delivery ~= nil then
+            local ok_credit, err_credit = pcall(ni.credit_delivery, res, items)
+            if not ok_credit then SBQ.tablet.log_error_once("new_items.credit_delivery", err_credit) end
+        end
+    end
+    local err = ok and nil or res
     local left, n_left = {}, 0
     for i = 1, n do
         if items[i].Delivered ~= true then

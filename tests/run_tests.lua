@@ -28,15 +28,24 @@ local function eq(name, got, want)
 end
 
 -- QM_PART=i/n runs only every n-th test, from the i-th (tools/run_moonsharp.ps1 -Parts n runs the n parts one after
--- another, each in a process of its own); unset, every test runs. Read with a guard: os.getenv may be missing.
-local run_test
+-- another, each in a process of its own); unset, every test runs. QM_FILTER=<lua pattern> runs only tests whose name
+-- matches; one that matches none fails the run (counted before the parts, so an empty part of one that matches passes).
+-- Passing "harness" as the chunk argument skips all tests and returns the harness table for standalone test
+-- files (tests/new_items.lua). Read with a guard: os.getenv may be missing.
+local harness_only = ... == "harness"
+local run_test, filter_missed
 do
     local ok_env, part_env = pcall(function() return os.getenv("QM_PART") end)
     local part, parts = string.match(ok_env and type(part_env) == "string" and part_env or "", "^(%d+)/(%d+)$")
     part, parts = tonumber(part), tonumber(parts)
     if parts == nil or parts < 1 then part, parts = 1, 1 end
+    local ok_f, filter_env = pcall(function() return os.getenv("QM_FILTER") end)
+    local filter = (ok_f and type(filter_env) == "string" and filter_env ~= "") and filter_env or nil
     local test_no = 0
+    filter_missed = function() return test_no == 0 and filter or nil end
     run_test = function(name, fn)
+        if harness_only then return end
+        if filter ~= nil and not name:find(filter) then return end
         test_no = test_no + 1
         if test_no % parts ~= part % parts then return end
         current = name
@@ -347,6 +356,9 @@ end
 
 local function new_env(opts)
     opts = opts or {}
+    -- LuaPatcherService.prohibitedHooks: LuaCs takes no patch on a type whose full name starts with one of these.
+    local PROHIBITED_HOOKS = { "Barotrauma.Lua", "Barotrauma.Cs", "Barotrauma.ContentPackageManager", "Barotrauma.IO",
+        "Barotrauma.ToolBox", "Barotrauma.SaveUtil", "Barotrauma.Steam.", }
     local env = {
         logs = {},
         patches = {}, -- key = class.."."..method.."."..hookType -> { [id] = cb }
@@ -357,7 +369,7 @@ local function new_env(opts)
         exposed_members = {},
         sent_campaign_states = {},
         removed_queue = {},
-        fail_patch = opts.fail_patch, -- method name to fail Hook.Patch on
+        fail_patch = opts.fail_patch, -- method name (or "<method>.<Before or After>") to fail Hook.Patch on
         missing_member = opts.missing_member, -- "Class.Member" to report missing
         is_mp = opts.multiplayer == true,
         is_server = opts.server == true,
@@ -514,6 +526,9 @@ local function new_env(opts)
         ["Barotrauma.Map"] = {},
         ["Barotrauma.Location"] = {},
         ["Barotrauma.ItemPrefab"] = {},
+        -- The New view's (new_items.lua): the campaign's saved dictionary, and an item type's XML.
+        ["Barotrauma.CampaignMetadata"] = {},
+        ["Barotrauma.ContentXElement"] = {},
         -- The Suggest button's recipe scan (materials.new_recipe_scan).
         ["Barotrauma.DeconstructItem"] = {},
         ["Barotrauma.FabricationRecipe"] = {},
@@ -589,6 +604,7 @@ local function new_env(opts)
         end,
         -- The four LuaPatcherService.Patch overloads (LuaPatcherService.cs:857-879). A patch without an
         -- identifier gets a new GUID, and the same identifier on the same method replaces the old one.
+        -- PROHIBITED_HOOKS are refused (ValidatePatchTarget).
         Patch = function(a1, a2, a3, a4, a5, a6)
             local id, class_name, method, cb, hook_type
             if type(a3) == "function" then
@@ -604,7 +620,13 @@ local function new_env(opts)
                 env.next_patch_guid = env.next_patch_guid + 1
                 id = "guid-" .. tostring(env.next_patch_guid)
             end
-            if env.fail_patch ~= nil and method == env.fail_patch then
+            for _, prefix in ipairs(PROHIBITED_HOOKS) do
+                if class_name:sub(1, #prefix) == prefix then
+                    error("Hooks into the modding environment are prohibited.")
+                end
+            end
+            if env.fail_patch ~= nil and (method == env.fail_patch
+                or method .. "." .. tostring(hook_type) == env.fail_patch) then
                 error("simulated patch failure on " .. class_name .. "." .. method)
             end
             local key = class_name .. "." .. method .. "." .. tostring(hook_type)
@@ -640,15 +662,30 @@ local function new_env(opts)
     env.ESCAPE_PATCH_KEY = "Barotrauma.GUI.TogglePauseMenu.Before"
     -- The Buy tab's one patch (buy.lua's redirect, CargoManager.DeliverItemsToCharacter) is counted on its own too.
     env.BUY_PATCH_KEY = "Barotrauma.CargoManager.DeliverItemsToCharacter.Before"
+    -- The Manifest New view's three patches (GameSession.Save Before, CargoManager.PurchaseItems Before & After) are
+    -- counted on their own too.
+    env.NEW_ITEMS_PATCH_KEYS = {
+        ["Barotrauma.GameSession.Save.Before"] = true,
+        ["Barotrauma.CargoManager.PurchaseItems.Before"] = true,
+        ["Barotrauma.CargoManager.PurchaseItems.After"] = true,
+    }
     function env.count_buy_patches()
         local n = 0
         for _ in pairs(env.patches[env.BUY_PATCH_KEY] or {}) do n = n + 1 end
         return n
     end
+    function env.count_new_items_patches()
+        local n = 0
+        for key in pairs(env.NEW_ITEMS_PATCH_KEYS) do
+            for _ in pairs(env.patches[key] or {}) do n = n + 1 end
+        end
+        return n
+    end
     function env.count_patches()
         local n = 0
         for key, bucket in pairs(env.patches) do
-            if key ~= env.ORGANIZE_PATCH_KEY and key ~= env.ESCAPE_PATCH_KEY and key ~= env.BUY_PATCH_KEY then
+            if key ~= env.ORGANIZE_PATCH_KEY and key ~= env.ESCAPE_PATCH_KEY and key ~= env.BUY_PATCH_KEY
+                and not env.NEW_ITEMS_PATCH_KEYS[key] then
                 for _ in pairs(bucket) do n = n + 1 end
             end
         end
@@ -1593,11 +1630,13 @@ local function new_env(opts)
         LocateButton = { _kind = "bool", Value = true, },
         ManifestPins = { _kind = "bool", Value = true, },
         DesiredAmountsEnabled = { _kind = "bool", Value = true, },
+        ManifestNew = { _kind = "bool", Value = true, },
         SellFromWindow = { _kind = "bool", Value = true, },
         QuickSell = { _kind = "bool", Value = false, },
         SellNeedsMerchant = { _kind = "bool", Value = false, },
         SellSuggest = { _kind = "bool", Value = true, },
         SellSuggestKeep = { _kind = "listString", Value = "Normal", _options = { Less = true, Normal = true, More = true, }, },
+        SellSuggestFood = { _kind = "bool", Value = false, },
         BuyingEnabled = { _kind = "bool", Value = false, },
         BuyNeedsMerchant = { _kind = "bool", Value = false, },
         BuyDelivery = { _kind = "listString", Value = "Cargo", _options = { Cargo = true, Departure = true, Me = true, }, },
@@ -1723,6 +1762,11 @@ local function new_env(opts)
         function p.GetPriceInfo(_store_info)
             return { Price = p._price, }
         end
+        -- ItemPrefab.ConfigElement (a ContentXElement): GetChildElement(name), in any case, nil when it has none. p._xml:
+        -- { [an element's name, lower case] = true }.
+        p.ConfigElement = { _clr_type = "Barotrauma.ContentXElement", GetChildElement = function(name)
+            return p._xml ~= nil and p._xml[string.lower(name)] and { _clr_type = "Barotrauma.ContentXElement", } or nil
+        end, }
         env.prefabs_by_id[string.lower(tostring(id))] = p
         return p
     end
@@ -2641,7 +2685,7 @@ run_test("S4: missing SoldItem.SetItemId rolls back cleanly to pure vanilla", fu
         "Quartermaster.organize.roundEnd,Quartermaster.tablet.roundEnd")
     eq("one clear log line, then the tablet-only load line", #env.logs, 2)
     check("log mentions disabled", env.logs[1]:find("disabled", 1, true) ~= nil)
-    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.6.0): tablet, organize; disabled: store.")
+    eq("the load line names the feature that loaded", env.logs[2], "[Quartermaster] loaded (v0.7.0): tablet, organize; disabled: store.")
 end)
 
 run_test("S4: missing StoreInfo.Identifier rolls back cleanly to pure vanilla", function()
@@ -6103,9 +6147,10 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
         table.concat(declared, ","),
         "SellingEnabled:bool=true,StoreQualityLines:bool=true,HotkeyEnabled:bool=true,Hotkey:control=F5,"
         .. "HotkeyNeedsTablet:bool=true,FinderTab:bool=true,LocateButton:bool=true,ManifestPins:bool=true,"
-        .. "DesiredAmountsEnabled:bool=true,"
+        .. "DesiredAmountsEnabled:bool=true,ManifestNew:bool=true,"
         .. "SellFromWindow:bool=true,QuickSell:bool=false,"
         .. "SellNeedsMerchant:bool=false,SellSuggest:bool=true,SellSuggestKeep:listString=Normal,"
+        .. "SellSuggestFood:bool=false,"
         .. "BuyingEnabled:bool=false,BuyNeedsMerchant:bool=false,BuyDelivery:listString=Cargo,"
         .. "BuySuggest:bool=true,BuySuggestSpend:rangeInt=50,BuyOwnedColumn:bool=true,HealTab:bool=true,"
         .. "OrganizeEnabled:bool=true,OrganizeKeepStacks:rangeInt=1,"
@@ -6152,7 +6197,7 @@ run_test("QM20 ModConfig.xml: init.lua runs once at load, the hotkey settings lo
     for _, name in ipairs({ "SellingEnabled", "StoreQualityLines", "HotkeyEnabled", "Hotkey", "HotkeyNeedsTablet",
         "FinderTab", "LocateButton", "ManifestPins", "DesiredAmountsEnabled", "SellFromWindow", "QuickSell",
         "SellNeedsMerchant", "SellSuggest",
-        "SellSuggestKeep",
+        "SellSuggestKeep", "SellSuggestFood",
         "BuyingEnabled", "BuyNeedsMerchant", "BuyDelivery", "BuySuggest", "BuySuggestSpend", "BuyOwnedColumn",
         "HealTab",
         "OrganizeEnabled",
@@ -6557,7 +6602,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store.lua fails: logged", qm_count_logs(env, "store disabled", "simulated error loading store.lua"), 1)
     eq("QM30 store.lua fails: no store", Quartermaster.store, nil)
     eq("QM30 store.lua fails: no store patch", env.count_patches(), 0)
-    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0): tablet, organize; disabled: store.")
+    eq("QM30 store.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.7.0): tablet, organize; disabled: store.")
     local W = qm_world(env)
     qm_think(env)
     eq("QM30 store.lua fails: the tablet works",
@@ -6571,7 +6616,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 tablet.lua fails: logged", qm_count_logs(env, "tablet disabled", "simulated error loading tablet.lua"), 1)
     eq("QM30 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
     eq("QM30 tablet.lua fails: no tablet think hook", env.hooks.think["Quartermaster.tablet"], nil)
-    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0): store, organize; disabled: tablet.")
+    eq("QM30 tablet.lua fails: the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.7.0): store, organize; disabled: tablet.")
 
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6585,11 +6630,11 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 store install throws: no store roundEnd hook", env.hooks.roundEnd["Quartermaster.roundEnd"], nil)
     eq("QM30 store install throws: the tablet on", Quartermaster.tablet.is_active(), true)
     eq("QM30 store install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): tablet, organize; disabled: store.")
+        "[Quartermaster] loaded (v0.7.0): tablet, organize; disabled: store.")
 
     env = new_env({ multiplayer = false, })
     env.load_mod()
-    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0).")
+    eq("QM30 every feature loads: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.7.0).")
 
     -- Organize's file fails to load, or its install throws (finding 28): logged, the others work, the line names it.
     env = new_env({ multiplayer = false, })
@@ -6603,7 +6648,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize.lua fails: the store and the tablet on", tostring(Quartermaster.store.is_active()) .. "/"
         .. tostring(Quartermaster.tablet.is_active()), "true/true")
     eq("QM30 organize.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.7.0): store, tablet; disabled: organize.")
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
         local feature = real_dofile(path)
@@ -6615,7 +6660,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
     eq("QM30 organize install throws: logged", qm_count_logs(env, "organize disabled",
         "simulated organize install failure"), 1)
     eq("QM30 organize install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): store, tablet; disabled: organize.")
+        "[Quartermaster] loaded (v0.7.0): store, tablet; disabled: organize.")
     -- Only organize loads: still a load line.
     env = new_env({ multiplayer = false, })
     load_with(env, function(path)
@@ -6623,7 +6668,7 @@ run_test("QM30 a feature whose file fails to load, or whose install throws, leav
         return real_dofile(path)
     end)
     eq("QM30 organize only: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): organize; disabled: store, tablet.")
+        "[Quartermaster] loaded (v0.7.0): organize; disabled: store, tablet.")
 end)
 
 run_test("QM31 a new list width builds the rows again at that width; a zero width uses the window's", function()
@@ -8897,9 +8942,10 @@ run_test("TX1 English.xml has this round's texts as the code says them when the 
         sellnotsent = "Sold [count] items for [money] here, but the sale could not be sent to the server. See the console "
             .. "(F3).",
         selloffer = "The offer changed, so nothing was sold. Click Sell again.",
-        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping and with what is "
-            .. "above your desired amounts, and show only the items in the cart. Other rows are left as they are; Show all "
-            .. "brings back the whole list and Clear empties the cart. Nothing is sold until you click Sell.",
+        sellsuggesttooltip = "Fill the cart with the crafting materials beyond what is worth keeping, creature drops no "
+            .. "recipe uses and what is above your desired amounts, and show only the items in the cart. Other rows are "
+            .. "left as they are; Show all brings back the whole list and Clear empties the cart. Nothing is sold until "
+            .. "you click Sell.",
         sellshowall = "Show all",
         sellshowalltooltip = "Show every item that can be sold again. The cart is kept.",
         sellsuggestnone = "Nothing to suggest.",
@@ -16923,9 +16969,9 @@ run_test("SG4 SellSuggest off: no Suggest button and no recipe scan; on: the sca
     sg_scan(env, view)
     eq("SG4 done: live", view.sell.suggest.Enabled, true)
     eq("SG4 done: its tooltip", view.sell.suggest.ToolTip.SanitizedValue,
-        "Fill the cart with the crafting materials beyond what is worth keeping and with what is above your desired "
-        .. "amounts, and show only the items in the cart. Other rows are left as they are; Show all brings back the whole "
-        .. "list and Clear empties the cart. Nothing is sold "
+        "Fill the cart with the crafting materials beyond what is worth keeping, creature drops no recipe uses and what "
+        .. "is above your desired amounts, and show only the items in the cart. Other rows are left as they are; Show all "
+        .. "brings back the whole list and Clear empties the cart. Nothing is sold "
         .. "until you click Sell.")
     -- Once per load: other tabs, a round end and the tab again read nothing more.
     view.tab_buttons.manifest.OnClicked()
@@ -17404,6 +17450,179 @@ run_test("SG13 the Sell tab shown before the window's first count ended, Suggest
     qm_frame(env)
     eq("SG13 off: dropped, read at once", tostring(tablet.is_scanning()) .. "/" .. W.reads, "false/1")
 end)
+
+-- The creature drops of materials.DROPS on the Sell tab: sg_world with four copies of each, and one recipe extra.
+do
+    local SELL = { "molochbone", "spinelingspikeloot", "hammerheadribs", }
+    local FOOD = { "molochmilk", "hammerheadspawnmeat", "mudraptorexhausttubes", "mantisroe", "crawlertorso",
+        "tigerthresherbreastfillet", }
+    -- Creature loot left out of DROPS on purpose: never suggested.
+    local OTHER = { "watchershell", "endwormshell", "smallmudraptoregg", }
+    -- opts.sell_tags: the sell-only drops' tags; opts.tags: the food's tags; opts.used: identifiers a recipe uses;
+    -- opts.only: the drops the game has (all); opts.no_setting: SellSuggestFood missing.
+    local function drop_world(opts)
+        opts = opts or {}
+        local env = new_env({ multiplayer = false, })
+        if opts.no_setting then env.settings.SellSuggestFood = nil end
+        env.load_mod()
+        local W = sg_world(env)
+        local function add(pid, category, n, tags)
+            if opts.only ~= nil and not opts.only[pid] then return end
+            local p = sg_prefab(env, W.prefab(pid, pid, category), tags or { "smallitem", })
+            p.DeconstructItems = { { ItemIdentifier = "carbon", Amount = 1, }, }
+            W.P[pid] = p
+            for _ = 1, n do W.sellable(p, 0) end
+        end
+        add("alienblood", QM_CAT.Medical, 12, { "smallitem", "chem", })
+        for _, pid in ipairs(SELL) do add(pid, pid == "spinelingspikeloot" and QM_CAT.Weapon or QM_CAT.Misc, 4, opts.sell_tags) end
+        for _, pid in ipairs(FOOD) do add(pid, QM_CAT.Misc, 10, opts.tags) end
+        for _, pid in ipairs(OTHER) do add(pid, QM_CAT.Misc, 4) end
+        local recipes = {}
+        for i, pid in ipairs(opts.used or {}) do recipes[i] = { "id:" .. pid, } end
+        sg_prefab(env, W.prefab("dropuser", "Drop User", QM_CAT.Weapon), {}, recipes)
+        qm_think(env)
+        local view = sl_view(W)
+        sl_open(env, view)
+        sg_scan(env, view)
+        return env, W, view
+    end
+    local function click(env, view)
+        sg_show_all(view)
+        view.sell.suggest.OnClicked()
+        sl_settle(env, view)
+        sg_show_all(view)
+        sl_settle(env, view)
+    end
+    -- What the cart has of each pid, in the list's order.
+    local function carted(pids)
+        local out = {}
+        for i, pid in ipairs(pids) do out[i] = Quartermaster.sell_tab.get_sell().cart[pid .. "\1" .. "0"] or 0 end
+        return table.concat(out, ",")
+    end
+
+    run_test("SG14 alien blood keeps its recipe level (never taken for a source), and a sell-only drop is offered whole "
+        .. "while no recipe uses it, else kept as a material is; Buy's target and counts know neither", function()
+        local env, _, view = drop_world({ used = { "alienblood", }, })
+        local mat = Quartermaster.materials
+        click(env, view)
+        eq("SG14 alien blood: 12 less 8", carted({ "alienblood", }), "4")
+        eq("SG14 the sell-only drops: all", carted(SELL), "4,4,4")
+        eq("SG14 the shells and an egg: left alone", carted(OTHER), "0,0,0")
+        -- The identifiers as vanilla's Items/CreatureLoot/creatureloot.xml spells them: one it lacks would do nothing.
+        local drops = {}
+        for pid in pairs(mat.DROPS) do drops[#drops + 1] = pid end
+        table.sort(drops)
+        eq("SG14 the drops", table.concat(drops, ","), "alienblood,crawlertorso,hammerheadribs,hammerheadspawnmeat,mantisroe,"
+            .. "molochbone,molochmilk,mudraptorexhausttubes,spinelingspikeloot,tigerthresherbreastfillet")
+        eq("SG14 blood's tooltip", sg_name_tip(view, "alienblood"), "Used in 1 recipe; suggested keep 8. 12 aboard.")
+        eq("SG14 a drop's tooltip", sg_name_tip(view, "molochbone"),
+            "Used in no recipe, so Suggest offers them all. 4 aboard.")
+        for _, pid in ipairs({ "alienblood", "molochbone", "molochmilk", }) do
+            eq("SG14 " .. pid .. ": no shared target", (mat.target(pid, "Normal")), nil)
+            eq("SG14 " .. pid .. ": not among the counts", (mat.counts())[pid], nil)
+        end
+        env.settings.SellSuggestKeep.Value = "Less"
+        qm_frame(env)
+        click(env, view)
+        eq("SG14 Less: blood keeps 4", carted({ "alienblood", }), "8")
+        -- A desired amount wins, 0 included.
+        local prefs = Quartermaster.tablet.item_prefs
+        prefs.set_amount("alienblood", 11)
+        prefs.set_amount("molochbone", 3)
+        click(env, view)
+        eq("SG14 desired amounts", carted({ "alienblood", "molochbone", }), "1,1")
+        eq("SG14 its tooltip", sg_name_tip(view, "molochbone"), "Desired amount 3, 4 aboard.")
+        eq("SG14 nothing logged", qm_count_logs(env, "Sell"), 0)
+
+        -- A mod's recipe uses them; no recipe uses blood.
+        env, _, view = drop_world({ used = SELL, })
+        click(env, view)
+        eq("SG14 used by a recipe: 8 kept, none offered", carted(SELL), "0,0,0")
+        eq("SG14 its tooltip", sg_name_tip(view, "hammerheadribs"), "Used in 1 recipe; suggested keep 8. 4 aboard.")
+        eq("SG14 blood no recipe uses: left alone", carted({ "alienblood", }) .. sg_name_tip(view, "alienblood"), "0")
+
+        -- Tagged as a food, a sell-only drop is offered all the same.
+        env, _, view = drop_world({ sell_tags = { "mediumitem", "fooditem", }, })
+        click(env, view)
+        eq("SG14 sell-only drops with the food tag: all", carted(SELL), "4,4,4")
+
+        -- Not in the game: ignored.
+        env, _, view = drop_world({ only = { molochbone = true, }, })
+        click(env, view)
+        eq("SG14 the only one there", carted(SELL), "4,0,0")
+        eq("SG14 one not there has no target", (Quartermaster.materials.sell_target("hammerheadribs", "Normal", true)), nil)
+    end)
+
+    run_test("SG15 the food drops: a cooking ingredient (the fooditem tag, or a recipe) is left alone with SellSuggestFood "
+        .. "off and offered whole with it on; with neither it is offered either way; a desired amount wins", function()
+        for _, case in ipairs({ { "the tag", { tags = { "smallitem", "FoodItem", }, }, true, },
+            { "a recipe", { used = FOOD, }, true, }, { "neither", {}, false, }, }) do
+            local env, _, view = drop_world(case[2])
+            local name, food = "SG15 " .. case[1], case[3]
+            local none, all = "0,0,0,0,0,0", "10,10,10,10,10,10"
+            click(env, view)
+            eq(name .. ", off", carted(FOOD), food and none or all)
+            eq(name .. ", off: hammerhead ribs still offered", carted({ "hammerheadribs", }), "4")
+            eq(name .. ", off: the tooltip", sg_name_tip(view, "molochmilk"), food
+                and "A cooking ingredient, so Suggest leaves it."
+                or "Used in no recipe, so Suggest offers them all. 10 aboard.")
+            -- Flipped with the screen open: the tooltip follows, and so does the next Suggest.
+            env.settings.SellSuggestFood.Value = true
+            qm_frame(env)
+            sl_settle(env, view)
+            eq(name .. ", on: the tooltip", sg_name_tip(view, "molochmilk"), food
+                and "A cooking ingredient; Suggest offers them all. 10 aboard."
+                or "Used in no recipe, so Suggest offers them all. 10 aboard.")
+            click(env, view)
+            eq(name .. ", on", carted(FOOD), all)
+            local prefs = Quartermaster.tablet.item_prefs
+            for i, pid in ipairs(FOOD) do prefs.set_amount(pid, i) end
+            click(env, view)
+            eq(name .. ", on, desired amounts", carted(FOOD), "9,8,7,6,5,4")
+            env.settings.SellSuggestFood.Value = false
+            qm_frame(env)
+            click(env, view)
+            eq(name .. ", off, desired amounts", carted(FOOD), "9,8,7,6,5,4")
+        end
+    end)
+
+    run_test("SG16 SellSuggestFood off again: the next Suggest takes back the cooking ingredients it filled, not the lines "
+        .. "changed by hand since; a marked one is not offered either; the setting missing is off", function()
+        local env, _, view = drop_world({ tags = { "fooditem", }, })
+        env.settings.SellSuggestFood.Value = true
+        qm_frame(env)
+        click(env, view)
+        sl_row_click(view, "mantisroe", "qm_sell_row_less")
+        sl_click(view, "crawlertorso", 0, "qm_sell_less")
+        sl_settle(env, view)
+        eq("SG16 on, a row and a line changed by hand", carted(FOOD), "10,10,10,9,9,10")
+        env.settings.SellSuggestFood.Value = false
+        qm_frame(env)
+        click(env, view)
+        eq("SG16 off: only those two stay", carted(FOOD), "0,0,0,9,9,0")
+        click(env, view)
+        eq("SG16 and stay", carted(FOOD), "0,0,0,9,9,0")
+        for _, group in ipairs(Quartermaster.sell_tab.get_sell().result.groups) do
+            if group.pid == "molochmilk" then group.marked, group.marked_total = { [0] = 5, }, 5 end
+        end
+        click(env, view)
+        eq("SG16 marked: not offered", carted({ "molochmilk", }), "0")
+        env, _, view = drop_world({ tags = { "fooditem", }, no_setting = true, })
+        click(env, view)
+        eq("SG16 the setting missing: off", carted(FOOD), "0,0,0,0,0,0")
+        -- Filled for a desired amount, then the amount cleared: taken back the same, a line changed by hand since kept.
+        env, _, view = drop_world({ tags = { "fooditem", }, })
+        local prefs = Quartermaster.tablet.item_prefs
+        for _, pid in ipairs(FOOD) do prefs.set_amount(pid, 1) end
+        click(env, view)
+        eq("SG16 desired amounts", carted(FOOD), "9,9,9,9,9,9")
+        sl_row_click(view, "mantisroe", "qm_sell_row_less")
+        sl_settle(env, view)
+        for _, pid in ipairs(FOOD) do prefs.set_amount(pid, nil) end
+        click(env, view)
+        eq("SG16 amounts cleared: only the one changed by hand stays", carted(FOOD), "0,0,0,8,0,0")
+    end)
+end
 
 run_test("SG8 the Sell footer: with Suggest hidden, as before Suggest (cart 0.56, Clear 0.2, Sell 0.2); shown, the cart "
     .. "gives it its room (cart 0.4, Suggest 0.16)", function()
@@ -18132,21 +18351,21 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local env = load({ { name = "qm_stub", }, }, { qm_stub = "simulated error loading qm_stub.lua", })
     eq("MD1 file fails: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated error loading"), 1)
     eq("MD1 file fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.7.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 file fails", env, true)
 
     -- Its install throws.
     env = load({ { name = "qm_stub", }, }, { qm_stub = { install = function() error("simulated stub install failure", 0) end, }, })
     eq("MD1 install throws: logged once with its name", qm_count_logs(env, "qm_stub disabled", "simulated stub install"), 1)
     eq("MD1 install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.7.0): store, tablet, organize; disabled: qm_stub.")
     works("MD1 install throws", env, true)
 
     -- Its install returns false, saying nothing itself: the load line names it, once.
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return false end, reset = function() end, }, })
     eq("MD1 install returns false: named once, in the load line", lines(env, "qm_stub"),
-        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: qm_stub.")
+        "[Quartermaster] loaded (v0.7.0): store, tablet, organize; disabled: qm_stub.")
     eq("MD1 install returns false: its roundEnd hook not added", env.hooks.roundEnd["Quartermaster.stub.roundEnd"], nil)
     works("MD1 install returns false", env, true)
 
@@ -18154,7 +18373,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     local resets = 0
     env = load({ { name = "qm_stub", round_end = { hook = "Quartermaster.stub.roundEnd", call = "reset", }, }, },
         { qm_stub = { install = function() return true end, reset = function() resets = resets + 1 end, }, })
-    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0).")
+    eq("MD1 installed: the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.7.0).")
     eq("MD1 installed: the module at Quartermaster.qm_stub", type(Quartermaster.qm_stub), "table")
     env.hooks.roundEnd["Quartermaster.stub.roundEnd"]()
     eq("MD1 installed: its roundEnd call", resets, 1)
@@ -18163,7 +18382,7 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     env = load(nil, { sell_tab = "simulated error loading sell_tab.lua", })
     eq("MD1 sell_tab.lua fails: logged", qm_count_logs(env, "sell_tab disabled", "simulated error loading sell_tab.lua"), 1)
     eq("MD1 sell_tab.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.7.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab.lua fails", env, false)
     env = load(nil, { sell_tab = function(real_dofile)
         local m = real_dofile(mod_dir .. "/Lua/sell_tab.lua")
@@ -18172,13 +18391,13 @@ run_test("MD1 a module that fails to load, or whose install throws or returns fa
     end, })
     eq("MD1 sell_tab install throws: logged", qm_count_logs(env, "sell_tab disabled", "simulated sell_tab install"), 1)
     eq("MD1 sell_tab install throws: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: sell_tab.")
+        "[Quartermaster] loaded (v0.7.0): store, tablet, organize; disabled: sell_tab.")
     works("MD1 sell_tab install throws", env, false)
 
     -- The window fails: its tab modules are skipped and not named (the window is).
     env = load({ { name = "qm_stub_tab", parent = "tablet", }, }, { tablet = "simulated error loading tablet.lua", })
     eq("MD1 tablet.lua fails: the load line", env.logs[#env.logs],
-        "[Quartermaster] loaded (v0.6.0): store, organize; disabled: tablet.")
+        "[Quartermaster] loaded (v0.7.0): store, organize; disabled: tablet.")
     eq("MD1 tablet.lua fails: its tabs not named", lines(env, "sell_tab") .. lines(env, "qm_stub_tab"), "")
     eq("MD1 tablet.lua fails: the store works", Quartermaster.store.is_active(), true)
 end)
@@ -18189,7 +18408,7 @@ run_test("MD2 a tab module added only through the module list: its button on bot
     local env = new_env({ multiplayer = false, })
     local stub = md_stub_tab(env)
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, }, { qm_stub_tab = stub, })
-    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0).")
+    eq("MD2 the plain load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.7.0).")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18293,7 +18512,7 @@ run_test("MD3 a tab module needs nothing of selling: with the store not loaded a
     local stub = md_stub_tab(env, { outpost = true, })
     md_load(env, { { name = "qm_stub_tab", parent = "tablet", }, },
         { qm_stub_tab = stub, store = "simulated error loading store.lua", })
-    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.6.0): tablet, organize; disabled: store.")
+    eq("MD3 the load line", env.logs[#env.logs], "[Quartermaster] loaded (v0.7.0): tablet, organize; disabled: store.")
     local W = sl_world(env)
     W.sellable(W.P.knife, 0)
     local mm = qm_finder_tablet(env, W, W.tablet)
@@ -18729,7 +18948,7 @@ run_test("MD10 a module file that gives no module table (true, a number) is logg
         local label = "MD10 " .. type(value)
         eq(label .. ": logged with its name", qm_count_logs(env, "qm_stub disabled", "its file gave " .. type(value)), 1)
         eq(label .. ": the load line", env.logs[#env.logs],
-            "[Quartermaster] loaded (v0.6.0): store, tablet, organize; disabled: qm_stub.")
+            "[Quartermaster] loaded (v0.7.0): store, tablet, organize; disabled: qm_stub.")
         eq(label .. ": nothing at Quartermaster.qm_stub", Quartermaster.qm_stub, nil)
         eq(label .. ": the store works", Quartermaster.store.is_active(), true)
         eq(label .. ": the window works", Quartermaster.tablet.is_active(), true)
@@ -19161,12 +19380,12 @@ local function gap_between(left, right)
 end
 
 -- Whether the texts of a screen that are never cut fit where they did, at each of LOOK_SCREENS, drawn by the tab itself:
--- its ui.set_number calls get worst's text ({ [the block's UserData] = text }) in place of the value. draw(screen) shows
--- the screen at that size (its list's row screen.row wide). Each text: no wider than its room or than it was, no
+-- its ui.set_number and ui.set_scaled calls get worst's text ({ [the block's UserData] = text }) in place of the value.
+-- draw(screen) shows the screen at that size (its list's row screen.row wide). Each text: no wider than its room or than it was, no
 -- larger than the look's scale, and no smaller than it must be.
 local function look_fits(name, worst, draw)
     local ui = Quartermaster.tablet.ui
-    local style, real = GUI.Style, ui.set_number
+    local style, real, real_scaled = GUI.Style, ui.set_number, ui.set_scaled
     local fonts = { style.SmallFont, style.Font, style.MonospacedFont, }
     local function str_of(loc) return type(loc) == "table" and (loc.Value or loc.SanitizedValue) or tostring(loc or "") end
     local function exo2(size)
@@ -19190,16 +19409,19 @@ local function look_fits(name, worst, draw)
         ui.measure_look()
         local scale = style.SmallFont.MeasureString("0").X / screen.mono
         local seen = {}
-        ui.set_number = function(entry, field, block, value, trim, is_title)
-            local text = worst[block.UserData] or value
-            real(entry, field, block, text, trim, is_title)
-            if worst[block.UserData] ~= nil then
-                seen[block.UserData] = { block = block, text = text, room = block.Rect.Width - (trim or 0),
-                    was = (is_title and style.Font or style.SmallFont).MeasureString(text).X, }
+        local function hook(set)
+            return function(entry, field, block, value, trim, is_title)
+                local text = worst[block.UserData] or value
+                set(entry, field, block, text, trim, is_title)
+                if worst[block.UserData] ~= nil then
+                    seen[block.UserData] = { block = block, text = text, room = block.Rect.Width - (trim or 0),
+                        was = (is_title and style.Font or style.SmallFont).MeasureString(text).X, }
+                end
             end
         end
+        ui.set_number, ui.set_scaled = hook(real), hook(real_scaled)
         draw(screen)
-        ui.set_number = real
+        ui.set_number, ui.set_scaled = real, real_scaled
         for ud, text in pairs(worst) do
             local s = seen[ud]
             check(name .. " " .. ud .. " drawn at " .. screen.name, s ~= nil)
@@ -21321,6 +21543,32 @@ local function buy_tests()
                 eq("BS1a " .. case[1] .. ": Buy", table.concat(buy_keeps, "|"), case[2])
                 eq("BS1a " .. case[1] .. ": Sell", table.concat(sell_keeps, "|"), case[2])
             end
+        end)
+
+        run_test("BS1c the creature drops of the Sell tab's Suggest are never bought: not listed short, not filled, with "
+            .. "enough recipes to be common and SellSuggestFood on", function()
+            local env, _, view = bs_ready(nil, { money = 100000, edit = function(env, W)
+                local recipes = {}
+                for _ = 1, 45 do recipes[#recipes + 1] = { "id:alienblood", "id:molochbone", "id:molochmilk", } end
+                sg_prefab(env, W.prefab("dropuser", "Drop User", QM_CAT.Weapon), {}, recipes)
+                for _, pid in ipairs({ "alienblood", "molochbone", "molochmilk", }) do
+                    local p = sg_prefab(env, W.prefab(pid, pid, QM_CAT.Medical), { "smallitem", "fooditem", })
+                    W.stock("merchantcity", p, 50, 10)
+                end
+                env.settings.SellSuggestFood.Value = true
+            end, })
+            local on_sale = bw_list(view)
+            bs_suggest(env, view)
+            check("BS1c Suggest filled the materials", bs_cart() ~= "")
+            for _, pid in ipairs({ "alienblood", "molochbone", "molochmilk", }) do
+                check("BS1c " .. pid .. " is sold here", on_sale:find(pid, 1, true) ~= nil, on_sale)
+                eq("BS1c " .. pid .. ": not in the cart", bw_cart():find(pid, 1, true), nil)
+                eq("BS1c " .. pid .. ": no line under it", bs_info(view, pid), nil)
+            end
+            -- With an amount of the player's own, as any type.
+            Quartermaster.tablet.item_prefs.set_amount("alienblood", 5)
+            bs_suggest(env, view)
+            check("BS1c a desired amount: bought", bw_cart():find("alienblood", 1, true) ~= nil, bw_cart())
         end)
 
         run_test("BS1b one recipe scan for both tabs, by whichever asks first; it works with selling off, and with either "
@@ -24575,7 +24823,7 @@ buy_tests()
 -- The review panel's fixes outside the Buy tab (a function of its own: the main chunk holds at most 200 locals).
 local function panel_fix_tests()
     run_test("QM20b the Features category holds exactly the master switches (Sell, Buy, Desired amounts, the Item Finder "
-        .. "tab, Heal, Locate, pins, Organize)", function()
+        .. "tab, Heal, Locate, the New view, pins, Organize)", function()
         local f = assert(io.open(mod_dir .. "/Texts/English.xml", "rb"))
         local english = f:read("*a")
         f:close()
@@ -24585,7 +24833,7 @@ local function panel_fix_tests()
         end
         table.sort(features)
         eq("QM20b the Features category", table.concat(features, ","),
-            "BuyingEnabled,DesiredAmountsEnabled,FinderTab,HealTab,LocateButton,ManifestPins,OrganizeEnabled,SellingEnabled")
+            "BuyingEnabled,DesiredAmountsEnabled,FinderTab,HealTab,LocateButton,ManifestNew,ManifestPins,OrganizeEnabled,SellingEnabled")
     end)
 
     run_test("QM79 the module list could not be read: one line says so, nothing is loaded, no hook or patch is added",
@@ -24874,7 +25122,7 @@ local function outpost_tests()
             and works_seen:find("tablet=true", 1, true) ~= nil and works_seen:find("sell_tab=true", 1, true) ~= nil,
             tostring(works_seen))
         eq("OP1 the hook once, after the load line, the window there", table.concat(seen, " | "),
-            "true/true/[Quartermaster] loaded (v0.6.0).")
+            "true/true/[Quartermaster] loaded (v0.7.0).")
         eq("OP1 called once", env.hook_calls["Quartermaster.loaded"], 1)
 
         env = new_env({ server = true, })
@@ -27440,6 +27688,23 @@ local function desired_amount_tests()
 end
 desired_amount_tests()
 
+local new_items_harness = {
+    run_test = run_test, check = check, eq = eq, make_iter = make_iter, new_env = new_env, qm_world = qm_world,
+    sl_world = sl_world, qm_frame = qm_frame, qm_think = qm_think, qm_find = qm_find, qm_block_text = qm_block_text,
+    qm_row_text = qm_row_text, qm_row_pids = qm_row_pids, qm_holder_texts = qm_holder_texts,
+    qm_cat_states = qm_cat_states, qm_click_cat = qm_click_cat, qm_tablet_view = qm_tablet_view,
+    qm_tablet_logs = qm_tablet_logs, qm_count_logs = qm_count_logs, qm_press = qm_press, asked_size = asked_size,
+    QM_COMP = QM_COMP, QM_CAT = QM_CAT, mod_dir = mod_dir, look_check = look_check, look_fits = look_fits,
+    counts = function() return passed, failed end,
+}
+if harness_only then
+    print = real_print
+    return new_items_harness
+end
+
+-- The Manifest "New" view (tests/new_items.lua), given this harness.
+dofile(script_dir .. "/new_items.lua")(new_items_harness)
+
 -- The Heal tab (tests/heal_tab.lua), given this harness.
 dofile(script_dir .. "/heal_tab.lua")({
     run_test = run_test, check = check, eq = eq, new_env = new_env, sl_world = sl_world, sl_view = sl_view,
@@ -27475,6 +27740,10 @@ dofile(script_dir .. "/terminal_nav.lua")({
 -- Summary -----------------------------------------------------------------------------------------
 
 print = real_print
+if filter_missed() ~= nil then
+    failed = failed + 1
+    real_print("FAIL QM_FILTER='" .. filter_missed() .. "' matches no test name")
+end
 real_print(string.format("Quartermaster tests: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)

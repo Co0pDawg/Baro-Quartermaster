@@ -2,7 +2,17 @@
 
 Lets you choose which quality of an item to sell at an outpost store, adds a craftable tablet that lists everything aboard your sub and can sell and buy for it, and adds buttons that tidy storage cabinets.
 
-<!-- screenshot: docs/images/quartermaster.png (in-game, added later) -->
+| Outpost menu | Sell |
+|---|---|
+| ![The Outpost menu: docked outpost, balance, and numbered lines for each screen](docs/images/outpost-menu.png) | ![The Sell screen: items by quality with prices and a cart](docs/images/sell.png) |
+
+With the Outpost add-on, at your own outpost:
+
+| Transfer | Manage |
+|---|---|
+| ![The Transfer screen: what Suggest takes from the outpost to the sub](docs/images/transfer.png) | ![The Manage screen: the outpost's figures and the manager's services](docs/images/manage.png) |
+
+<!-- screenshot: docs/images/manifest-new.png (the Manifest with the New view, in-game, added later) -->
 
 ## Get it
 
@@ -23,10 +33,10 @@ Three features in one package:
 
 - **Sell by quality.** On the store's **Sell** and **Submarine** tabs, an item with copies of different qualities gets one line per quality under its row, with `[-]` and `[+]` to choose how many copies of each quality to sell. Selling removes exactly the copies you chose, and prices are the game's own. The owned text shows the quality split (for example `Owned: 7 (5 Normal, 2 Masterwork)`). Genetic material is split the same way, by taint instead of quality. The store's **Buy** tab is never changed.
 - **Quartermaster Tablet.** A handheld item you craft at the fabricator from 1 Handheld Itemfinder and 1 FPGA circuit (no store sells it, and it needs no battery). Its top bar has three tabs (**Manifest**, **Item Finder**, **Outpost**), and **Outpost** opens a terminal menu leading to the outpost screens (with a quick-switch strip along the top of each sub-screen) and crew healing. The window's lists are drawn in green terminal text on near-black, like the Outpost terminal:
-  - **Manifest:** a searchable list of the items aboard your sub and in your crew's inventories, split by quality and by condition (empty, low, partly used), with category icons, a line for each holder (crew member, container and room, or loose in a room), a **Locate** button, a **Pin** star on each row (pinned item types stay at the top of the Manifest and the Buy list, and stay listed at 0 on the Manifest when none are left), and a **Desired amount** on each expanded row (shown as `usable/desired`, orange when short; types with a number above 0 stay listed at 0 when none are left).
+  - **Manifest:** a searchable list of the items aboard your sub and in your crew's inventories, split by quality and by condition (empty, low, partly used), with category icons, a line for each holder (crew member, container and room, or loose in a room), a **Locate** button, a **Pin** star on each row (pinned item types stay at the top of the Manifest and the Buy list, and stay listed at 0 on the Manifest when none are left), a **Desired amount** on each expanded row (shown as `usable/desired`, orange when short; types with a number above 0 stay listed at 0 when none are left), and a **New** view (single-player campaign) showing `+n` beside totals for items gained since you last marked them seen, carried across saved rounds, with goods bought from a store never counted as new, nor anything brought aboard at your own outpost (with the add-on below).
   - **Item Finder:** the tablet's own item finder.
   - **Outpost:** a terminal menu (`OUTPOST TERMINAL`) showing your docked location, balance and numbered lines picked by click or number key:
-    - **Sell:** sells your sub's items to the stores of a docked outpost without opening the store, with a **Suggest** button that fills the cart with surplus crafting materials and anything above its desired amount. It asks before it sells.
+    - **Sell:** sells your sub's items to the stores of a docked outpost without opening the store, with a **Suggest** button that fills the cart with surplus crafting materials, creature drops no recipe uses and anything above its desired amount. It asks before it sells.
     - **Buy** (off by default): buys from every store at a docked outpost without opening them, cheapest store first, delivered to your sub's cargo room at once in single player and with the next round in multiplayer. Item types pinned on the Manifest also show first on the Buy list while **Pin buttons on the list** is on (by name, above the unpinned ones; no star button on Buy rows, and pinned types no store here sells get no row). A header row names the columns, and each row shows how many of that item are **aboard** (the Manifest's count, `12`; with a desired amount, `8/10`, orange while short), so you can see what you are low on. Its **Suggest** button fills the cart with the common crafting materials you are low on and anything below its desired amount, within a share of your money. It asks before it buys.
     - **Heal crew** (single player): on the Outpost menu itself, shows how many crew are hurt and the doctor's price; picking it asks `HEAL <n> CREW FOR <price>? [Y] YES  [N] NO` and heals the whole crew for at most that price, logging the result. Dimmed with why when undocked, nobody is hurt, there is no doctor, the outpost is hostile, or in multiplayer.
 
@@ -37,7 +47,7 @@ Each feature has its own switch in **Settings → Mods**, under Quartermaster; t
 
 ## Add-on: Quartermaster H&H - Outpost
 
-A separate package in this repo (`Quartermaster-Outpost`, version 0.4.0) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.6.0 or later, Lua For Barotrauma and the DLC. Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3861966086), or copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, its three lines stay dimmed on the Outpost menu (`your own outpost only`); without the add-on, they are absent.
+A separate package in this repo (`Quartermaster-Outpost`, version 0.4.1) for the **Home & Harbor** DLC's own outpost. It needs Quartermaster 0.6.0 or later, Lua For Barotrauma and the DLC. Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3861966086), or copy the folder into `LocalMods` beside `Quartermaster` and enable both. Away from your own outpost, its three lines stay dimmed on the Outpost menu (`your own outpost only`); without the add-on, they are absent.
 
 - **Quartermaster Terminal.** A wall-mounted window made at the fabricator from 1 Terminal, 1 FPGA circuit and 2 electrical wire of any color (electrical 30; no store sells it, it needs no power, a wrench detaches it, it deconstructs into a Terminal). Select it to open the Quartermaster window. The Transfer screen needs one attached at your outpost and one on your submarine; the Trade and Manager tabs and the outpost list need only the one at the outpost.
 - **Submarine | Outpost.** With a terminal attached at your own outpost and your sub docked there, any Quartermaster window (tablet, hotkey or terminal) gets a switch by the Manifest's search box that lists the outpost's items. With **Outpost** selected, the hotkey's window shows the outpost terminal's map on its Item Finder tab, even from aboard the sub, and Locate on an outpost row marks the item there.

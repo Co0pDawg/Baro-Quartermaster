@@ -33,6 +33,14 @@
   <quartermaster.desiredcap>At most [count] desired amounts can be set.</quartermaster.desiredcap>
   <quartermaster.desiredempty>[count] empty not counted.</quartermaster.desiredempty>
   <quartermaster.placesub>Submarine</quartermaster.placesub>
+  <quartermaster.newbutton>New</quartermaster.newbutton>
+  <quartermaster.newtooltip>Show only items gained since you last marked them seen.</quartermaster.newtooltip>
+  <quartermaster.markall>Mark all seen</quartermaster.markall>
+  <quartermaster.markallsure>Sure?</quartermaster.markallsure>
+  <quartermaster.markalltooltip>Mark everything aboard as seen, also what the search or category hides.</quartermaster.markalltooltip>
+  <quartermaster.markseen>Mark seen</quartermaster.markseen>
+  <quartermaster.newcount>[count] new</quartermaster.newcount>
+  <quartermaster.newempty>Nothing new since you last marked everything seen.</quartermaster.newempty>
   <quartermaster.tabmanifest>Manifest</quartermaster.tabmanifest>
   <quartermaster.tabfinder>Item Finder</quartermaster.tabfinder>
   <quartermaster.findertab>Show this tablet's Item Finder.</quartermaster.findertab>
@@ -104,7 +112,7 @@
   <quartermaster.sellreloaded>Quartermaster was reloaded; nothing was sold.</quartermaster.sellreloaded>
   <quartermaster.selloffer>The offer changed, so nothing was sold. Click Sell again.</quartermaster.selloffer>
   <quartermaster.sellsuggest>Suggest</quartermaster.sellsuggest>
-  <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping and with what is above your desired amounts, and show only the items in the cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the cart. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
+  <quartermaster.sellsuggesttooltip>Fill the cart with the crafting materials beyond what is worth keeping, creature drops no recipe uses and what is above your desired amounts, and show only the items in the cart. Other rows are left as they are; Show all brings back the whole list and Clear empties the cart. Nothing is sold until you click Sell.</quartermaster.sellsuggesttooltip>
   <quartermaster.sellshowall>Show all</quartermaster.sellshowall>
   <quartermaster.sellshowalltooltip>Show every item that can be sold again. The cart is kept.</quartermaster.sellshowalltooltip>
   <quartermaster.sellsuggestnone>Nothing to suggest.</quartermaster.sellsuggestnone>
@@ -115,6 +123,9 @@
   <quartermaster.sellsuggesttipaboard>[count] aboard.</quartermaster.sellsuggesttipaboard>
   <quartermaster.sellsuggesttipdesired>Desired amount [keep], [count] aboard.</quartermaster.sellsuggesttipdesired>
   <quartermaster.sellsuggesttipdesiredonly>Desired amount [keep].</quartermaster.sellsuggesttipdesiredonly>
+  <quartermaster.sellsuggesttipunused>Used in no recipe, so Suggest offers them all.</quartermaster.sellsuggesttipunused>
+  <quartermaster.sellsuggesttipfood>A cooking ingredient; Suggest offers them all.</quartermaster.sellsuggesttipfood>
+  <quartermaster.sellsuggesttipfoodkept>A cooking ingredient, so Suggest leaves it.</quartermaster.sellsuggesttipfoodkept>
   <quartermaster.sellmarkedtip>[count] marked for sale.</quartermaster.sellmarkedtip>
   <quartermaster.tabbuy>Buy</quartermaster.tabbuy>
   <quartermaster.menubuy>BUY</quartermaster.menubuy>
@@ -275,6 +286,10 @@
   <Quartermaster.DesiredAmountsEnabled.Description>Lets you type a desired amount on each Manifest row so Suggest buys up to it and sells above it.</Quartermaster.DesiredAmountsEnabled.Description>
   <Quartermaster.DesiredAmountsEnabled.Tooltip>When on, each expanded Manifest row starts with a Desired amount line (0 to 9999), the row's total shows usable/desired (in orange while short), items with a number above 0 keep a 0 row when none are aboard, and Suggest on the Buy and Sell tabs (and the Outpost add-on's Transfer tab) follow the numbers instead of the recipe keep levels. When off, the line and 0 rows from numbers are gone, totals are plain and Suggest works as before; saved numbers are kept for when it is turned on again.</Quartermaster.DesiredAmountsEnabled.Tooltip>
   <Quartermaster.DesiredAmountsEnabled.DisplayCategory>Features</Quartermaster.DesiredAmountsEnabled.DisplayCategory>
+  <Quartermaster.ManifestNew.DisplayName>New items view on the Manifest</Quartermaster.ManifestNew.DisplayName>
+  <Quartermaster.ManifestNew.Description>Adds a New view and +n marks to the Manifest so you can see what you gained since you last marked items seen.</Quartermaster.ManifestNew.Description>
+  <Quartermaster.ManifestNew.Tooltip>When on, in a single-player campaign, the Manifest has a New button beside the search box, +n beside each row's total for newly gained copies, and Mark seen / Mark all seen buttons; unseen counts carry over across rounds when you save, and bought goods are not counted as new. When off, the buttons and +n marks are gone, no opening count runs and nothing is written to the unseen store. Single-player campaign only.</Quartermaster.ManifestNew.Tooltip>
+  <Quartermaster.ManifestNew.DisplayCategory>Features</Quartermaster.ManifestNew.DisplayCategory>
   <Quartermaster.SellFromWindow.DisplayName>Sell tab in the window</Quartermaster.SellFromWindow.DisplayName>
   <Quartermaster.SellFromWindow.Description>Adds a Sell screen that sells the sub's items to the outpost's stores without opening the store.</Quartermaster.SellFromWindow.Description>
   <Quartermaster.SellFromWindow.Tooltip>When on, the Outpost menu has a Sell line, live in a campaign while the sub is docked at a friendly outpost with a store, and dimmed elsewhere. It lists what the stores would buy from the sub, by quality, with the price each and the store that pays most; pick how many and click Sell once. When off, the line is gone.</Quartermaster.SellFromWindow.Tooltip>
@@ -288,13 +303,17 @@
   <Quartermaster.SellNeedsMerchant.Tooltip>When on, the Sell tab works only while you can talk to a merchant, and sells only to that merchant's store. In multiplayer this applies anyway unless the server allows campaign interactions from anywhere.</Quartermaster.SellNeedsMerchant.Tooltip>
   <Quartermaster.SellNeedsMerchant.DisplayCategory>Quartermaster</Quartermaster.SellNeedsMerchant.DisplayCategory>
   <Quartermaster.SellSuggest.DisplayName>Suggest button on the Sell tab</Quartermaster.SellSuggest.DisplayName>
-  <Quartermaster.SellSuggest.Description>Adds a Suggest button that fills the Sell tab's cart with surplus crafting materials and what is above your desired amounts.</Quartermaster.SellSuggest.Description>
-  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It sets each crafting material's row to every copy aboard above what is worth keeping, and each item with a desired amount to what is above that (none when there is nothing beyond it), lowest quality first, sells nothing, and shows only the items in the cart (Show all brings back the whole list; a search still looks through everything). Copies the store would not sell, such as those the crew carries, count toward what is kept, as the Manifest last counted them; other rows are left as they are, and Clear empties the cart. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses, alien materials such as Physicorium, and ores, plants and other finds meant to be broken down, are left alone without a desired amount. Hover over a row's name to see its numbers. The recipes are read once per load, by one scan shared with the Buy tab's Suggest, started the first time either tab is shown with its Suggest on. When off, there is no button, and this tab reads no recipes.</Quartermaster.SellSuggest.Tooltip>
+  <Quartermaster.SellSuggest.Description>Adds a Suggest button that fills the Sell tab's cart with surplus crafting materials, creature drops no recipe uses and what is above your desired amounts.</Quartermaster.SellSuggest.Description>
+  <Quartermaster.SellSuggest.Tooltip>When on, the Sell tab has a Suggest button beside Clear. It sets each crafting material's row to every copy aboard above what is worth keeping, and each item with a desired amount to what is above that (none when there is nothing beyond it), lowest quality first, sells nothing, and shows only the items in the cart (Show all brings back the whole list; a search still looks through everything). Copies the store would not sell, such as those the crew carries, count toward what is kept, as the Manifest last counted them; other rows are left as they are, and Clear empties the cart. What is kept depends on how many of the game's recipes use the material: 64 for 40 recipes or more, 32 for 20 to 39, 16 for 9 to 19, 8 for 1 to 8; materials no recipe uses, alien materials such as Physicorium, and ores, plants and other finds meant to be broken down, are left alone without a desired amount. Alien blood is kept as a material is; moloch bones, spineling spikes and hammerhead ribs are all offered unless a recipe uses them; moloch milk, hammerhead spawn meat and the other drops Home &amp; Harbor cooks with are left alone unless Suggest sells cooking ingredients is on. Hover over a row's name to see its numbers. The recipes are read once per load, by one scan shared with the Buy tab's Suggest, started the first time either tab is shown with its Suggest on. When off, there is no button, and this tab reads no recipes.</Quartermaster.SellSuggest.Tooltip>
   <Quartermaster.SellSuggest.DisplayCategory>Quartermaster</Quartermaster.SellSuggest.DisplayCategory>
   <Quartermaster.SellSuggestKeep.DisplayName>Suggest keeps (Sell and Buy)</Quartermaster.SellSuggestKeep.DisplayName>
   <Quartermaster.SellSuggestKeep.Description>The recommended level of each crafting material, for both Suggest buttons: Sell offers what is above it, Buy fills up to it. Your desired amounts are not changed by it.</Quartermaster.SellSuggestKeep.Description>
   <Quartermaster.SellSuggestKeep.Tooltip>Serves both tabs: the Sell tab's Suggest offers only what is above the level, and the Buy tab's Suggest buys only what is below it. Less is half the usual level, More double, rounded up; Normal is 64, 32, 16 or 8 by how many recipes use the material. An item with a desired amount follows that number as typed.</Quartermaster.SellSuggestKeep.Tooltip>
   <Quartermaster.SellSuggestKeep.DisplayCategory>Quartermaster</Quartermaster.SellSuggestKeep.DisplayCategory>
+  <Quartermaster.SellSuggestFood.DisplayName>Suggest sells cooking ingredients</Quartermaster.SellSuggestFood.DisplayName>
+  <Quartermaster.SellSuggestFood.Description>Off, the Sell tab's Suggest leaves creature drops that Home &amp; Harbor cooks with (moloch milk, hammerhead spawn meat and the like) alone; on, it offers them all.</Quartermaster.SellSuggestFood.Description>
+  <Quartermaster.SellSuggestFood.Tooltip>For moloch milk, hammerhead spawn meat, mudraptor exhaust tubes, mantis roe, crawler torsos and tiger thresher fillets. Off by default. While nothing cooks with them (no Home &amp; Harbor, no recipe that uses them), Suggest offers them all either way. An item with a desired amount follows that number. Buy's Suggest and the Outpost add-on are not changed by it.</Quartermaster.SellSuggestFood.Tooltip>
+  <Quartermaster.SellSuggestFood.DisplayCategory>Quartermaster</Quartermaster.SellSuggestFood.DisplayCategory>
   <Quartermaster.SellingEnabled.DisplayName>Selling</Quartermaster.SellingEnabled.DisplayName>
   <Quartermaster.SellingEnabled.Description>Turns on everything this mod does when you sell: the store's quality lines and the window's Sell screen.</Quartermaster.SellingEnabled.Description>
   <Quartermaster.SellingEnabled.Tooltip>When on, the settings below for the store's quality lines and the Outpost menu's Sell line apply. When off, the store is the game's own (no quality lines, sales are not steered to the copies you picked), and the Outpost menu has no Sell line, no quick sell and no Suggest; a sale waiting for Yes or No is cancelled. A change applies at once, also while the store or the window is open.</Quartermaster.SellingEnabled.Tooltip>

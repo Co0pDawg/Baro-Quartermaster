@@ -976,7 +976,7 @@ return function(h)
         -- After Quartermaster: installed at once.
         local W = ox_world()
         eq("OA1 after: installed", QuartermasterOutpost.installed, true)
-        eq("OA1 after: the load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.4.0)."), 1)
+        eq("OA1 after: the load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.4.1)."), 1)
         eq("OA1 after: the place added", Quartermaster.tablet.place ~= nil, true)
         eq("OA1 after: the terminal a finder device", Quartermaster.tablet.manifest.FINDER_IDS.quartermasterterminal, true)
         W = ox_world({ order = "none", })
@@ -1029,7 +1029,7 @@ return function(h)
         W.load_addon()
         eq("OA1 missing point: off", QuartermasterOutpost.installed, false)
         eq("OA1 missing point: the line names it",
-            #logs_with(W.env, "(found 0.6.0; missing: terminal.lay_out, sell_tab.use_marks); the add-on is off."), 1)
+            #logs_with(W.env, "(found 0.7.0; missing: terminal.lay_out, sell_tab.use_marks); the add-on is off."), 1)
 
         -- Without Quartermaster: nothing happens, nothing throws, nothing is said.
         W = ox_world({ order = "none", })
@@ -3437,6 +3437,96 @@ return function(h)
         eq("OA37 nothing logged", table.concat(h.qm_tablet_logs(W.env), " | "), "")
     end)
 
+    run_test("OA40 the Manifest's New view at the own outpost: goods transferred or carried aboard there are not new, loot "
+        .. "after undocking is; a Quartermaster without set_home still gets the add-on", function()
+        local W = ox_station()
+        local ni = Quartermaster.tablet.new_items
+        Game.GameSession.Campaign.Map = { _clr_type = "Barotrauma.Map", Seed = "OWN", }
+        Game.GameSession.IsRunning = true
+        local tank = W.P.oxygentank
+        for _ = 1, 3 do ox_add(W, tank, W.outpost, { into = W.out_cab, }) end
+        W.docked = false
+        local function time(seconds)
+            for _ = 1, seconds * 5 do
+                W.env.advance(W.env.now + 0.2)
+                qm_frame(W.env)
+            end
+        end
+        time(3)
+        eq("OA40 counting done, away", tostring(ni.is_counting()) .. "/" .. tostring(ni.get_frozen()), "false/nil")
+        ox_add(W, W.P.steel, W.main, { into = W.sub_cab, })
+        W.docked = true
+        time(3)
+        check("OA40 docked: frozen", ni.get_frozen() ~= nil)
+        local view, sv = ox_open(W)
+        qm_find(sv.list.Content, "qm_xfer_row:oxygentank|0").FindChild("qm_xfer_all", true):OnClicked()
+        sv.transfer.OnClicked()
+        W.env.message_boxes[#W.env.message_boxes].Buttons[1].OnClicked()
+        for _ = 1, 5 do qm_frame(W.env) end
+        local function row_of(pid)
+            local _, by_pid = Quartermaster.tablet.counted()
+            return by_pid ~= nil and by_pid[pid] or nil
+        end
+        ox_add(W, tank, W.main, { into = W.sub_cab, }) -- carried aboard by hand
+        view.tab_buttons.manifest.OnClicked()
+        time(8)
+        eq("OA40 four tanks aboard", row_of("oxygentank") ~= nil and row_of("oxygentank").total, 4)
+        eq("OA40 none new", ni.row_new(row_of("oxygentank")), 0)
+        eq("OA40 the loot of the trip still is", ni.row_new(row_of("steel")), 1)
+        W.docked = false
+        time(3)
+        eq("OA40 undocked: no longer frozen", ni.get_frozen(), nil)
+        ox_add(W, tank, W.main, { into = W.sub_cab, })
+        time(8)
+        eq("OA40 a tank found after undocking is new", ni.row_new(row_of("oxygentank")), 1)
+        eq("OA40 the steel still is", ni.row_new(row_of("steel")), 1)
+
+        W = ox_world({ order = "none", })
+        W.env.load_mod()
+        Quartermaster.tablet.new_items.set_home = nil
+        W.load_addon()
+        eq("OA40 without set_home: installed", QuartermasterOutpost.installed, true)
+        W = ox_world({ order = "none", })
+        W.env.load_mod()
+        Quartermaster.tablet.new_items = nil
+        W.load_addon()
+        eq("OA40 without the New view: installed", QuartermasterOutpost.installed, true)
+    end)
+
+    run_test("OA41 Transfer's Suggest never takes the Sell tab's creature drops, nor marks them, with SellSuggestFood off "
+        .. "or on", function()
+        for _, on in ipairs({ false, true, }) do
+            for _, tags in ipairs({ "smallitem", "smallitem,fooditem,basicfooditem", }) do
+                local W = ox_station()
+                ox_material(W)
+                W.env.settings.SellSuggestFood.Value = on
+                local pids = { "alienblood", "molochbone", "spinelingspikeloot", "hammerheadribs", "molochmilk",
+                    "hammerheadspawnmeat", "mudraptorexhausttubes", "mantisroe", "crawlertorso", "tigerthresherbreastfillet", }
+                local list = {}
+                for t in tags:gmatch("[^,]+") do list[#list + 1] = t end
+                W.big = ox_cab(W, W.outpost, { name = "bigcab", slots = 60, })
+                for _, pid in ipairs(pids) do
+                    local p = ox_type(W, pid, pid, QM_CAT.Misc, { tags = tags, stack = 32, })
+                    h.sg_prefab(W.env, p, list)
+                    for _ = 1, 6 do ox_add(W, p, W.outpost, { into = W.big, }) end
+                end
+                h.sg_prefab(W.env, W.prefab("dropuser", "Drop User", QM_CAT.Weapon), {}, { { "id:alienblood", }, })
+                for _ = 1, 10 do ox_add(W, W.P.titanium, W.outpost, { into = W.out_cab, }) end
+                local view = ox_open(W)
+                local name = "OA41 " .. tostring(on) .. " " .. tags
+                eq(name .. ": the recipes read", ox_recipes(W), "done")
+                qm_frame(W.env)
+                qm_find(view.root, "qm_xfer_suggest").OnClicked()
+                qm_frame(W.env)
+                local st = QuartermasterOutpost.transfer_tab.get_state()
+                eq(name .. ": the titanium taken", st.cart.take["titanium|0"], 10)
+                for _, pid in ipairs(pids) do
+                    eq(name .. ": " .. pid, st.cart.take[pid .. "|0"], nil)
+                end
+            end
+        end
+    end)
+
     run_test("OA38 desired amounts in Transfer Suggest (Quartermaster 0.6.0)", function()
         local W = ox_station()
         local P = W.P
@@ -4241,7 +4331,7 @@ return function(h)
             .. tostring(QuartermasterOutpost.trade_tab ~= nil) .. "/" .. tostring(QuartermasterOutpost.installed),
             "nil/true/true")
         Quartermaster.tablet.show_tab = real_show
-        eq("MG2 one load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.4.0)."), 1)
+        eq("MG2 one load line", #logs_with(W.env, ADDON_LOG .. "loaded (v0.4.1)."), 1)
     end)
 
     run_test("MG3 the look and the status: dark panel, green monospaced text, the status in three "
@@ -5097,7 +5187,7 @@ return function(h)
     end)
 
     run_test("MG13 the package: every qmmanager text the code reads, with its English as the fallback, and no other; the "
-        .. "setting OutpostManager (bool, on) under Features; version 0.4.0 in init.lua and the filelist", function()
+        .. "setting OutpostManager (bool, on) under Features; version 0.4.1 in init.lua and the filelist", function()
         local function read(path)
             local f = assert(io.open(addon_dir .. "/" .. path, "rb"))
             local text = f:read("*a")
@@ -5119,8 +5209,8 @@ return function(h)
         local settings = read("Config/Settings.xml")
         check("MG13 the setting", settings:find('<Setting%s+Name="OutpostManager"%s+Type="bool"%s+Value="true"') ~= nil)
         eq("MG13 under Features", english:match("OutpostManager%.DisplayCategory>([^<]*)<"), "Features")
-        eq("MG13 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.4.0")
-        eq("MG13 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.4.0")
+        eq("MG13 init's version", read("Lua/Autorun/init.lua"):match('QO%.VERSION = "([^"]+)"'), "0.4.1")
+        eq("MG13 the filelist's", read("filelist.xml"):match('modversion="([^"]+)"'), "0.4.1")
     end)
 
     run_test("MG16 the status lines worked out again only when the status changed; which resources are listed is read "

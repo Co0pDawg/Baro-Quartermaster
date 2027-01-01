@@ -14,7 +14,8 @@
 -- Loaded by Lua/Autorun/init.lua via dofile; attaches to the Quartermaster table.
 --
 -- Frame budget: a scan pass reads at most ITEMS_PER_FRAME items per frame (manifest.step) and only while a window
--- is open; the pass is then finished (its records grouped, sorted and signed) at most FINISH_PER_FRAME units of
+-- is open (the New view's own counts, new_items.lua, run at the same budget with none open too, never in the same
+-- frame); the pass is then finished (its records grouped, sorted and signed) at most FINISH_PER_FRAME units of
 -- work per frame (manifest.finish_step), and the window keeps showing the last complete list until the new one is
 -- ready. A redraw walks at most WALK_PER_FRAME rows of the list per frame, builds at most ROWS_PER_FRAME new rows
 -- or holder lines per frame, writes only the texts that changed, and rearranges the list only once the walk is
@@ -124,14 +125,16 @@
 --                 their own item's finder.
 -- Each call is guarded: a place that throws is logged once ("tablet error (logged once) in place <id>.<call>") and hidden
 -- for the load. While at least one place is "ok" the Manifest's search row has a switch right of a shortened search box
--- (Submarine | <label>, the listed place's button selected); with none "ok", or while a tab module shows, the row is the
--- search box at full width, and nothing is built until a place is first "ok". Picking a place drops the pass in flight
+-- (Submarine | <label>, the listed place's button selected). The row is built when a place is first "ok" or New is first
+-- shown; New and, with New on, Mark all seen sit between the search box and the place buttons, and update_search_row
+-- shows what applies and sets the widths (the box alone, at full width, while a tab module shows). Picking a place drops the pass in flight
 -- and the rows shown ("Counting..."), counts the new place at once and scrolls the list to the top; the search text and
 -- the category stay. The window goes
 -- back to the submarine when a window opens, a tab module is shown, a tab asks request_count, at round end, and when the
 -- listed place is no longer "ok": so counted() and every tab module only ever see the submarine's count (counted() gives
 -- no rows while another place is listed or counted), and Locate searches only devices on a sub of the listed place's sub's
--- type (locate.set_place). M.place() is the listed place's id. No place added: nothing of this runs.
+-- type (locate.set_place). M.place() is the listed place's id. No place added: no place is polled and no place button
+-- is ever shown.
 --
 -- Fixed devices. M.add_device(identifier): while the controlled character has selected (Character.SelectedItem) an
 -- attached (its Holdable's Attached) item of that type, the window opens for it as for a held tablet: its own view in
@@ -151,6 +154,7 @@ local shared = SBQ.shared
 local manifest = dofile(SBQ.Path .. "/Lua/manifest.lua")
 local locate = dofile(SBQ.Path .. "/Lua/locate.lua")
 local item_prefs = dofile(SBQ.Path .. "/Lua/item_prefs.lua")
+local new_items = dofile(SBQ.Path .. "/Lua/new_items.lua")
 local ui = dofile(SBQ.Path .. "/Lua/ui.lua")
 local terminal = dofile(SBQ.Path .. "/Lua/terminal.lua")
 ui.set_separator(manifest.HEADER_SEPARATOR)
@@ -159,6 +163,7 @@ local M = {}
 M.manifest = manifest
 M.locate = locate
 M.item_prefs = item_prefs
+M.new_items = new_items
 M.ui = ui
 M.terminal = terminal
 SBQ.terminal = terminal
@@ -186,7 +191,9 @@ M.FINDER_SETTING = "FinderTab"
 M.LOCATE_SETTING = "LocateButton"
 M.PINS_SETTING = "ManifestPins"
 M.AMOUNTS_SETTING = "DesiredAmountsEnabled"
-M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, M.PINS_SETTING, M.AMOUNTS_SETTING, }
+M.NEW_SETTING = "ManifestNew"
+M.SWITCHES = { M.NEEDS_TABLET_SETTING, M.FINDER_SETTING, M.LOCATE_SETTING, M.PINS_SETTING, M.AMOUNTS_SETTING,
+    M.NEW_SETTING, }
 -- A switch's value when its setting is not found or cannot be read: on, except these (none of the window's own).
 M.SWITCH_DEFAULTS = {}
 -- The window's own tabs; the tab modules' follow (M.add_tab).
@@ -238,6 +245,10 @@ M.PLACE_SUB = "sub"
 M.PLACE_SEARCH_WIDTH = 0.6
 M.PLACE_BUTTON_WIDTH = 0.2
 M.PLACE_SPACING = 0.01
+M.NEW_BUTTON_WIDTH = 0.11
+M.MARK_ALL_WIDTH = 0.21
+M.MARK_ALL_CONFIRM_SECONDS = 3.0
+M.NEW_BADGE_WIDTH = 0.08
 M.HOLDABLE_CLASS = "Barotrauma.Items.Components.Holdable"
 
 local ROOT_TAG = "qm_root"
@@ -257,7 +268,8 @@ for _, name in ipairs({ "manifest", "finder", "close", "shown", "item", "frame",
     "tab_buttons", "tab_seen", "close_button", "row", "group", "laid_px", "search", "body", "category_column",
     "category_buttons", "list",
     "column_width", "column_height", "is_device", "suppressed", "place_row", "place_buttons", "place_modes", "place_ids",
-    "places_version", "places_tab", }) do
+    "new_on", "new_only", "new_btn", "mark_all_btn", "mark_all_confirm_until",
+    "rendered_new_ver", "rendered_new_only", "rendered_new_counting", "rendered_rows", "search_row_state", }) do
     RESERVED_IDS[name] = true
 end
 local iter_clr = shared.iter_clr
@@ -433,6 +445,17 @@ local function get_texts()
             desired_empty = text("quartermaster.desiredempty", "[count] empty not counted."),
             -- The place switch's own button (M.add_place).
             place_sub = text("quartermaster.placesub", "Submarine"),
+            -- The Manifest "New" view (ManifestNew).
+            new_button = text("quartermaster.newbutton", "New"),
+            new_tooltip = text("quartermaster.newtooltip",
+                "Show only items gained since you last marked them seen."),
+            mark_all = text("quartermaster.markall", "Mark all seen"),
+            mark_all_sure = text("quartermaster.markallsure", "Sure?"),
+            mark_all_tooltip = text("quartermaster.markalltooltip",
+                "Mark everything aboard as seen, also what the search or category hides."),
+            mark_seen = text("quartermaster.markseen", "Mark seen"),
+            new_count = text("quartermaster.newcount", "[count] new"),
+            new_empty = text("quartermaster.newempty", "Nothing new since you last marked everything seen."),
             -- The tab buttons, and the Item Finder tab's tooltips by its state (finder_state).
             tab_manifest = text("quartermaster.tabmanifest", "Manifest"),
             tab_finder = text("quartermaster.tabfinder", "Item Finder"),
@@ -734,6 +757,8 @@ local function end_pass(now)
         count_failed = false
         rows_version = rows_version + 1
     end
+    -- The rows, new or the same, now count what was aboard as this pass started.
+    try("new_items.rows_counted", function() new_items.rows_counted(rows, done.credit_mark) end)
     if request ~= nil then request.state, request.seq, request.skipped = "done", count_seq, done.skipped end
     return done
 end
@@ -793,6 +818,115 @@ local function is_pinned(pid)
 end
 
 local amounts = {} -- desired-amount UI helpers (kept in one table for Lua's 200-local limit)
+local new_ui = {} -- Manifest "New" view and search-row UI helpers (kept in one table for Lua's 200-local limit)
+
+function new_ui.clear_cache()
+    new_ui.cats_cache = nil
+    new_ui.cats_rows_ver = nil
+    new_ui.cats_new_ver = nil
+end
+
+function new_ui.is_on()
+    if place_id ~= M.PLACE_SUB then return false end
+    local ok, avail = pcall(new_items.is_available)
+    if not ok then
+        log_error_once("new_items.available", avail)
+        return false
+    end
+    return avail == true
+end
+
+function new_ui.version()
+    local ok, v = pcall(new_items.version)
+    if not ok then
+        log_error_once("new_items.version", v)
+        return 0
+    end
+    return type(v) == "number" and v or 0
+end
+
+function new_ui.is_counting()
+    if place_id ~= M.PLACE_SUB then return false end
+    local ok, counting = pcall(new_items.is_counting)
+    if not ok then
+        log_error_once("new_items.counting", counting)
+        return false
+    end
+    return counting == true
+end
+
+function new_ui.row_new(row)
+    local ok, n = pcall(new_items.row_new, row)
+    if not ok then
+        log_error_once("new_items.row_new", n)
+        return 0
+    end
+    return type(n) == "number" and n or 0
+end
+
+function new_ui.categories()
+    if rows == nil or new_ui.is_counting() then return {} end
+    local nv = new_ui.version()
+    if new_ui.cats_cache ~= nil and new_ui.cats_rows_ver == rows_version and new_ui.cats_new_ver == nv then
+        return new_ui.cats_cache
+    end
+    local cats = {}
+    for i = 1, #rows do
+        local row = rows[i]
+        if row.total > 0 and new_ui.row_new(row) > 0 then
+            for flag in pairs(row.categories) do
+                cats[flag] = (cats[flag] or 0) + 1
+            end
+        end
+    end
+    new_ui.cats_cache, new_ui.cats_rows_ver, new_ui.cats_new_ver = cats, rows_version, nv
+    return cats
+end
+
+function new_ui.reset_confirm(view)
+    if view ~= nil then view.mark_all_confirm_until = nil end
+end
+
+function new_ui.show_badge(view, entry, row)
+    if entry.new_block == nil then return end
+    local n = view.new_on and new_ui.row_new(row) or 0
+    local value = n > 0 and ("+" .. tostring(n)) or ""
+    ui.set_scaled(entry, "new_text", entry.new_block, value)
+end
+
+function new_ui.add_line(view, pid, texts, width)
+    return try("new_items.line", function()
+        local content = view.list.Content
+        local layout = GUI.LayoutGroup(GUI.RectTransform(Point(width, line_height()), content.RectTransform), true,
+            GUI.Anchor.CenterLeft)
+        layout.RectTransform.Parent = nil
+        layout.Stretch = true
+        layout.RelativeSpacing = 0.01
+        layout.CanBeFocused = false
+        layout.UserData = "qm_new_line:" .. pid
+
+        ui.block(layout, 0.08, nil)
+        local label = ui.text_block(layout.RectTransform, Vector2(0.28, 1.0), "", "qm_new_label")
+        pcall(function() label.AutoScaleHorizontal = true end)
+
+        local btn = ui.button(layout, 0.24, texts.mark_seen, "qm_mark_seen", function()
+            local entry = view.entries[pid]
+            local shown = entry ~= nil and entry.shown_row or nil
+            if shown ~= nil then new_items.mark_pid_seen(shown) end
+        end, try)
+        pcall(function() btn.TextBlock.AutoScaleHorizontal = true end)
+
+        ui.block(layout, 0.40, nil)
+        layout.Recalculate()
+        return { comp = layout, label = label, button = btn, text = "", }
+    end)
+end
+
+function new_ui.sync_line(entry, count, texts)
+    local nl = entry.new_line
+    if type(nl) ~= "table" then return end
+    ui.set_scaled(nl, "text", nl.label, ui.fill(texts.new_count, count))
+end
 
 function amounts.get(pid)
     local v = try("amounts.get", function() return item_prefs.amount(pid) end)
@@ -1281,6 +1415,7 @@ local function show_tab(view, tab)
     local was = view.tab
     if was == M.TAB_MANIFEST and tab ~= M.TAB_MANIFEST then
         amounts.commit_view(view, true)
+        new_ui.reset_confirm(view)
     end
     view.tab = tab
     -- A tab module only ever sees the submarine's count (the places, at the top of this file).
@@ -1479,6 +1614,7 @@ end
 
 close_view = function(view)
     amounts.commit_view(view, true)
+    new_ui.reset_confirm(view)
     pcall(function() view.search.Deselect() end)
     leave_tab(view)
     if view.is_hotkey then
@@ -1537,7 +1673,8 @@ update_category_buttons = function(view)
                 -- call set; nothing more to do here.
                 if broken[module.id] ~= nil then return end
             else
-                local cats = display_categories or row_categories
+                local cats = (view.new_on and view.new_only) and new_ui.categories()
+                    or (display_categories or row_categories)
                 listed = rows ~= nil and cats ~= nil and (cats[cb.flag] or 0) > 0
             end
             cb.button.Enabled = selected or listed
@@ -1742,14 +1879,17 @@ end
 -- get_finder), finder_state (finder_state's), [tab id] (a tab module's panel, its build's, once built), tab_seen =
 -- { [tab id] = { state, tip, note } } (a tab module's state as its buttons show it), locate_on (the rows were built
 -- with Locate buttons), pins_on, amounts_on (with stars, with room for desired amounts), amounts_left (not shown, and a
--- number being typed in it already saved), place_row, place_buttons, place_modes, place_ids, places_version,
--- places_tab, query, expanded = { [pid] }, category (the selected category's flag, nil for All), category_column,
+-- number being typed in it already saved), place_row (the search row, once built: build_search_row), place_buttons,
+-- place_modes, place_ids, new_on (New can be used), new_only (New is on), new_btn, mark_all_btn, mark_all_confirm_until
+-- (Sure? shows until then), search_row_state (what the search row was last written for), rendered_rows (the count the
+-- list shows), query, expanded = { [pid] }, category (the selected category's flag, nil for All), category_column,
 -- category_buttons = { { flag, button } }, column_width, column_height (the column's size the buttons were sized for),
 -- closed, is_hotkey, is_device, suppressed, look (ui.look_version it was built with), entries = { [pid] = cached row },
 -- placeholders = { [tag] = block }, note (the partial-count note's block), layout (what the list holds, in order),
 -- layout_full (the layout came from a finished walk and shows rows), width, walk (the redraw in progress), dirty (a
 -- redraw is left to finish), rendered_version, rendered_query, rendered_state, rendered_category, rendered_locate
--- (locate.version), rendered_pins (item_prefs.version) (what the redraw in progress, or the last one, was for) }.
+-- (locate.version), rendered_pins (item_prefs.version), rendered_new_ver (new_items.version), rendered_new_only,
+-- rendered_new_counting (what the redraw in progress, or the last one, was for) }.
 local function build_view(item, frame)
     remove_stale_roots(frame)
     ui.measure_look()
@@ -1771,6 +1911,9 @@ local function build_view(item, frame)
         locate_on = true,
         pins_on = true,
         amounts_on = true,
+        new_on = new_ui.is_on(),
+        new_only = false,
+        mark_all_confirm_until = nil,
         entries = {},
         placeholders = {},
         note = nil,
@@ -1785,6 +1928,11 @@ local function build_view(item, frame)
         rendered_category = nil,
         rendered_locate = nil,
         rendered_pins = nil,
+        rendered_new_ver = nil,
+        rendered_new_only = nil,
+        rendered_new_counting = nil,
+        rendered_rows = nil,
+        search_row_state = nil,
     }
 
     local root = GUI.LayoutGroup(GUI.RectTransform(Vector2(M.ROOT_SIZE[1], M.ROOT_SIZE[2]), frame.RectTransform,
@@ -2180,8 +2328,17 @@ local function add_row(view, row, names, width, texts)
     entry.row_empty = manifest.empty_count(row)
     entry.total_short = false
     entry.total_tip = nil
+    entry.shown_row = row
+
+    if view.new_on then
+        local new_block = ui.block(layout, M.NEW_BADGE_WIDTH, "qm_new_badge", GUI.Alignment.CenterLeft, true)
+        pcall(function() new_block.AutoScaleHorizontal = true end)
+        entry.new_block = new_block
+        entry.new_text = ""
+    end
 
     local split_width = SPLIT_WIDTH + (view.locate_on and 0 or LOCATE_WIDTH) - (view.pins_on and PIN_WIDTH or 0)
+        - (view.new_on and M.NEW_BADGE_WIDTH or 0)
     local split_block = ui.block(layout, split_width, "qm_split")
     entry.split_block = split_block
 
@@ -2189,6 +2346,7 @@ local function add_row(view, row, names, width, texts)
     entry.empty_row = row.total == 0
     entry.shown_dim = false
     amounts.show_total(view, entry, pid, texts)
+    new_ui.show_badge(view, entry, row)
     entry.crew_only = not entry.empty_row and is_crew_only(row)
     if view.locate_on then
         -- Its width taken from the split's; the style's sprite (102x48, maintainaspectratio) fits about 0.1 of a row.
@@ -2250,7 +2408,9 @@ local function update_row(view, entry, row, names, texts)
         entry.crew_only = not entry.empty_row and is_crew_only(row)
         entry.row_sig = row.sig
     end
+    entry.shown_row = row
     amounts.show_total(view, entry, row.pid, texts)
+    new_ui.show_badge(view, entry, row)
     amounts.sync_box(entry, row.pid)
     entry.prefab = row.prefab
     show_locate(entry, row.pid, texts)
@@ -2325,8 +2485,8 @@ local function add_holder_line(view, row, line, names, texts, width)
     return layout
 end
 
--- The text shown when no row is: "qm_scanning" while the first count runs, "qm_failed" when it failed, else
--- "qm_empty".
+-- The text shown when no row is: "qm_failed" when the first count failed, "qm_scanning" while it runs or, in the New
+-- view, the opening count does, "qm_new_empty" when the New view has nothing new, else "qm_empty".
 local function placeholder(view, tag, message, width)
     return ui.placeholder(view, tag, message, width)
 end
@@ -2357,6 +2517,16 @@ local function walk_row(view, walk, row, names, texts)
         walk.keys[#walk.keys + 1] = row.pid
         return true
     end
+    local row_new = view.new_on and new_ui.row_new(row) or 0
+    local with_new_line = row_new > 0
+    if with_new_line then
+        if entry.new_line == nil then
+            if walk.built >= M.ROWS_PER_FRAME then return false end
+            entry.new_line = new_ui.add_line(view, row.pid, texts, width) or false
+            walk.built = walk.built + 1
+        end
+        new_ui.sync_line(entry, row_new, texts)
+    end
     local with_line = amounts.shown(view.amounts_on)
     if with_line and entry.amount_line == nil then
         if walk.built >= M.ROWS_PER_FRAME then return false end
@@ -2381,6 +2551,10 @@ local function walk_row(view, walk, row, names, texts)
         entry.next_sig = nil
     end
     walk.placed[#walk.placed + 1] = entry.button
+    with_new_line = with_new_line and type(entry.new_line) == "table"
+    if with_new_line then
+        walk.placed[#walk.placed + 1] = entry.new_line.comp
+    end
     with_line = with_line and type(entry.amount_line) == "table"
     if with_line then
         walk.placed[#walk.placed + 1] = entry.amount_line.comp
@@ -2388,7 +2562,8 @@ local function walk_row(view, walk, row, names, texts)
     for _, line_block in ipairs(entry.holder_lines) do
         walk.placed[#walk.placed + 1] = line_block
     end
-    walk.keys[#walk.keys + 1] = row.pid .. "\1" .. (with_line and "1" or "0") .. "\1" .. sig
+    walk.keys[#walk.keys + 1] = row.pid .. "\1" .. (with_new_line and "1" or "0") .. "\1"
+        .. (with_line and "1" or "0") .. "\1" .. sig
     return true
 end
 
@@ -2420,7 +2595,14 @@ render = function(view)
     local walk = view.walk
     if walk == nil then
         ensure_display(view.pins_on, amounts.shown(view.amounts_on))
-        walk = { next = 1, shown = 0, placed = {}, keys = {}, q = manifest.query_key(view.query), cat = view.category, }
+        local new_only = view.new_on == true and view.new_only == true
+        local new_counting = new_only and new_ui.is_counting()
+        walk = {
+            next = 1, shown = 0, placed = {}, keys = {},
+            q = manifest.query_key(view.query), cat = view.category,
+            new_only = new_only, new_counting = new_counting, any_new = false,
+            source_rows = rows,
+        }
         view.walk = walk
         -- Dirty until the walk is done, so a walk that throws part way goes on next frame.
         view.dirty = true
@@ -2430,18 +2612,26 @@ render = function(view)
         view.rendered_category = view.category
         view.rendered_locate = view.locate_on and locate.version() or 0
         view.rendered_pins = (view.pins_on or view.amounts_on) and prefs_version() or 0
+        view.rendered_new_ver = view.new_on and new_ui.version() or 0
+        view.rendered_new_only = new_only
+        view.rendered_new_counting = new_counting
         update_category_buttons(view)
     end
     walk.built = 0
     local texts = get_texts()
     local names = get_quality_names()
     local list_rows = display_rows or rows or {}
+    if walk.new_counting then
+        walk.next = #list_rows + 1
+    end
     local walked = 0
     while walk.next <= #list_rows do
         if walked >= M.WALK_PER_FRAME then break end
         walked = walked + 1
         local row = list_rows[walk.next]
-        if manifest.matches_key(row, walk.q) and manifest.matches_category(row, walk.cat) then
+        local ok_new = not walk.new_only or (row.total > 0 and new_ui.row_new(row) > 0)
+        if walk.new_only and ok_new then walk.any_new = true end
+        if ok_new and manifest.matches_key(row, walk.q) and manifest.matches_category(row, walk.cat) then
             if not walk_row(view, walk, row, names, texts) then break end
             walk.shown = walk.shown + 1
         end
@@ -2451,6 +2641,7 @@ render = function(view)
         view.dirty = true
         if not view.layout_full and #walk.placed > 0 then
             apply_layout(view, walk.placed, table.concat(walk.keys, "\n"))
+            view.rendered_rows = walk.source_rows
         end
         return
     end
@@ -2468,15 +2659,18 @@ render = function(view)
     if walk.shown == 0 then
         local state = list_state()
         local tag, message = "qm_empty", texts.empty
-        if state == "scanning" then
-            tag, message = "qm_scanning", texts.scanning
-        elseif state == "failed" then
+        if state == "failed" then
             tag, message = "qm_failed", texts.failed
+        elseif state == "scanning" or walk.new_counting then
+            tag, message = "qm_scanning", texts.scanning
+        elseif walk.new_only and not walk.any_new then
+            tag, message = "qm_new_empty", texts.new_empty
         end
         placed[#placed + 1] = placeholder(view, tag, message, width)
         keys[#keys + 1] = "\2" .. tag
     end
     apply_layout(view, placed, table.concat(keys, "\n"))
+    view.rendered_rows = walk.source_rows
     view.layout_full = walk.shown > 0
     view.walk = nil
     view.dirty = false
@@ -2524,7 +2718,10 @@ set_place = function(id)
     rows_version = rows_version + 1
     last_scan = nil
     places_version = places_version + 1
-    for _, view in ipairs(all_views()) do view.list.BarScroll = 0 end
+    for _, view in ipairs(all_views()) do
+        view.list.BarScroll = 0
+        view.rendered_rows = nil
+    end
     try("Locate.place", function() locate.set_place(place_sub) end)
     update_place_device()
 end
@@ -2538,12 +2735,43 @@ local function pick_place(id)
     set_place(id)
 end
 
--- The place switch of a view, built the first time a place is "ok" for it: the search box moves into a row in its
--- place, shortened, with a button for the submarine and one per place (ui.switch_button, hidden until "ok"; a label
--- too long is scaled down to fit), as the game puts its own filter box beside buttons (CampaignSetupUI.cs:265).
-local function build_place_switch(view)
+-- Ensures every registered place (and Submarine) has a switch button in view.place_row.
+function new_ui.ensure_place_buttons(view)
+    local row = view.place_row
+    local buttons = view.place_buttons
+    local modes = view.place_modes
+    local ids = view.place_ids
+    local function add_one(id, label)
+        if buttons[id] ~= nil then return end
+        local entry = ui.switch_button(row.RectTransform, M.PLACE_BUTTON_WIDTH, label, "qm_place:" .. id)
+        local button = entry.button
+        button.OnClicked = function()
+            try("place.OnClicked", function() pick_place(id) end)
+            return true
+        end
+        button.Visible = false
+        button.IgnoreLayoutGroups = true
+        buttons.shown[id] = false
+        buttons[id], modes[id] = button, entry
+        ids[#ids + 1] = id
+    end
+    add_one(M.PLACE_SUB, get_texts().place_sub)
+    for _, place in ipairs(places) do
+        if buttons[place.id] == nil then
+            local label = place_call(place, "label")
+            add_one(place.id, type(label) == "string" and label or place.id)
+        end
+    end
+end
+
+-- Builds the Manifest search row once (the first time a place is "ok" or the New switch is shown): moves view.search
+-- into a horizontal layout group in its place, followed by New, Mark all seen (visible only while New is on) and the
+-- place switch buttons (Submarine | <place>, visible only while a place is "ok").
+function new_ui.build_search_row(view)
     local root = view.root
-    local row = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, 0.07), root.RectTransform), true, GUI.Anchor.CenterLeft)
+    local texts = get_texts()
+    local row = GUI.LayoutGroup(GUI.RectTransform(Vector2(1.0, M.SEARCH_HEIGHT), root.RectTransform), true,
+        GUI.Anchor.CenterLeft)
     row.UserData = "qm_search_row"
     row.Stretch = true
     row.RelativeSpacing = M.PLACE_SPACING
@@ -2554,51 +2782,149 @@ local function build_place_switch(view)
     -- vertical offsets (GUILayoutGroup.cs:209-212): without this the box is drawn a row too low, behind the list.
     search_rt.RelativeOffset = Vector2(0, 0)
     search_rt.AbsoluteOffset = Point(0, 0)
-    local ids = { M.PLACE_SUB, }
-    local labels = { get_texts().place_sub, }
-    for _, place in ipairs(places) do
-        local label = place_call(place, "label")
-        ids[#ids + 1] = place.id
-        labels[#labels + 1] = type(label) == "string" and label or place.id
+
+    local new_btn = ui.switch_button(row.RectTransform, M.NEW_BUTTON_WIDTH, texts.new_button, "qm_new")
+    new_btn.button.ToolTip = make_rich_string(texts.new_tooltip, false)
+    new_btn.button.Visible = false
+    new_btn.button.IgnoreLayoutGroups = true
+    new_btn.button.OnClicked = function()
+        try("new.OnClicked", function()
+            view.new_only = not view.new_only
+            view.mark_all_confirm_until = nil
+            view.list.BarScroll = 0
+            new_ui.update_search_row(view, get_time())
+        end)
+        return true
     end
-    local buttons, modes = { shown = {}, }, {}
-    for i, id in ipairs(ids) do
-        local entry = ui.switch_button(row.RectTransform, M.PLACE_BUTTON_WIDTH, labels[i], "qm_place:" .. id)
-        local button = entry.button
-        button.OnClicked = function()
-            try("place.OnClicked", function() pick_place(id) end)
-            return true
-        end
-        button.Visible = false
-        button.IgnoreLayoutGroups = true
-        buttons.shown[id] = false
-        buttons[id], modes[id] = button, entry
+
+    local mark_btn = ui.switch_button(row.RectTransform, M.MARK_ALL_WIDTH, texts.mark_all, "qm_mark_all")
+    mark_btn.button.ToolTip = make_rich_string(texts.mark_all_tooltip, false)
+    mark_btn.button.Visible = false
+    mark_btn.button.IgnoreLayoutGroups = true
+    mark_btn.label_text = texts.mark_all
+    mark_btn.button.OnClicked = function()
+        try("mark_all.OnClicked", function()
+            local now = get_time()
+            if not new_ui.can_mark_all(view) then
+                view.mark_all_confirm_until = nil
+            elseif view.mark_all_confirm_until ~= nil and now < view.mark_all_confirm_until then
+                view.mark_all_confirm_until = nil
+                new_items.mark_all_seen(view.rendered_rows)
+            else
+                view.mark_all_confirm_until = now + M.MARK_ALL_CONFIRM_SECONDS
+            end
+            new_ui.update_search_row(view, now)
+        end)
+        return true
     end
-    view.place_modes = modes
-    view.place_row, view.place_buttons, view.place_ids = row, buttons, ids
+
+    view.new_btn = new_btn
+    view.mark_all_btn = mark_btn
+    view.place_row = row
+    view.place_buttons = { shown = {}, }
+    view.place_modes = {}
+    view.place_ids = {}
+    new_ui.ensure_place_buttons(view)
 end
 
--- Brings a view's place switch up to date when which places are "ok", or the listed one, or whether the view shows a tab
--- module changed (places_version, places_tab): built the first time one is "ok"; the "ok" ones shown, the listed one
--- selected, the search box shortened beside them; with none "ok", or while a tab module shows (the switch is the
--- Manifest's, and a tab module only ever sees the submarine), every button hidden and the search box at full width.
-local function update_place_switch(view)
+-- Whether Mark all seen has something to mark: the New view's rows are on screen and the opening count has ended.
+function new_ui.can_mark_all(view)
+    return view.new_on == true and view.new_only == true and view.rendered_rows ~= nil and not new_ui.is_counting()
+end
+
+-- The one owner of the Manifest search row's buttons and child widths (strip.layout_root shows or hides the row itself):
+-- covers no places, places shown (Submarine | Outpost), and New on or off (with Mark all seen / 3-second Sure?
+-- confirmation, greyed while it has nothing to mark).
+function new_ui.update_search_row(view, now)
     local on_module = view.tab ~= M.TAB_MANIFEST and view.tab ~= M.TAB_FINDER
-    if view.places_version == places_version and view.places_tab == on_module then return end
-    view.places_version, view.places_tab = places_version, on_module
-    local on = any_place_ok and not on_module
-    if view.place_buttons == nil then
-        if not on then return end
-        build_place_switch(view)
+    local places_on = any_place_ok and not on_module
+    local new_shown = view.new_on == true and not on_module
+    local new_only = new_shown and view.new_only == true
+    local mark_shown = new_only
+    local mark_ok = mark_shown and new_ui.can_mark_all(view)
+    if not mark_ok or (view.mark_all_confirm_until ~= nil and now >= view.mark_all_confirm_until) then
+        view.mark_all_confirm_until = nil
     end
+    local confirm_on = mark_ok and view.mark_all_confirm_until ~= nil
+    local prev = view.search_row_state
+    if prev ~= nil and prev.places_ver == places_version and prev.on_module == on_module
+        and prev.places_on == places_on and prev.new_shown == new_shown and prev.new_only == new_only
+        and prev.mark_shown == mark_shown and prev.mark_ok == mark_ok and prev.confirm_on == confirm_on
+        and prev.place_id == place_id then
+        return
+    end
+    local state = { places_ver = places_version, on_module = on_module, places_on = places_on, new_shown = new_shown,
+        new_only = new_only, mark_shown = mark_shown, mark_ok = mark_ok, confirm_on = confirm_on, place_id = place_id, }
+    local ok, err = pcall(new_ui.write_search_row, view, state)
+    if not ok then
+        -- Written again next frame, with no confirmation the player may not have seen; a row that could not be built
+        -- waits for the next change, or each try would leave another.
+        log_error_once("search row", err)
+        view.mark_all_confirm_until = nil
+        if view.place_row ~= nil then state = nil end
+    end
+    view.search_row_state = state
+end
+
+-- Writes the search row's state (update_search_row's) to its widgets, the row built first when something of it shows.
+-- Resets every visible child's share before Recalculate because GUILayoutGroup writes stretched sizes back over
+-- RelativeSize.
+function new_ui.write_search_row(view, state)
+    local places_on, new_shown, new_only = state.places_on, state.new_shown, state.new_only
+    local mark_shown, confirm_on = state.mark_shown, state.confirm_on
+    if view.place_row == nil then
+        if not places_on and not new_shown then return end
+        new_ui.build_search_row(view)
+    else
+        new_ui.ensure_place_buttons(view)
+    end
+    local texts = get_texts()
+    local nb = view.new_btn.button
+    nb.Visible = new_shown
+    nb.IgnoreLayoutGroups = not new_shown
+    nb.Selected = new_only
+    ui.style_switch(view.new_btn, new_only and "on" or "ok")
+    if new_shown then nb.RectTransform.RelativeSize = Vector2(M.NEW_BUTTON_WIDTH, 1.0) end
+
+    local mb = view.mark_all_btn.button
+    mb.Visible = mark_shown
+    mb.IgnoreLayoutGroups = not mark_shown
+    mb.Enabled = state.mark_ok
+    mb.Selected = confirm_on
+    local mark_label = confirm_on and texts.mark_all_sure or texts.mark_all
+    if view.mark_all_btn.label_text ~= mark_label then
+        mb.Text = make_raw_lstring(mark_label)
+        view.mark_all_btn.label_text = mark_label
+        pcall(function() ui.cap_scale(mb.TextBlock) end)
+    end
+    ui.style_switch(view.mark_all_btn, confirm_on and "on" or (mark_shown and not state.mark_ok and "dim" or "ok"))
+    if mark_shown then mb.RectTransform.RelativeSize = Vector2(M.MARK_ALL_WIDTH, 1.0) end
+
     local set = view.place_buttons
+    local n_places = 0
     for _, id in ipairs(view.place_ids) do
         local st = place_status[id]
-        show_button(set, id, on and (id == M.PLACE_SUB or (st ~= nil and st.ok)))
+        local vis = places_on and (id == M.PLACE_SUB or (st ~= nil and st.ok))
+        show_button(set, id, vis)
         set[id].Selected = id == place_id
         ui.style_switch(view.place_modes[id], id == place_id and "on" or "ok")
+        if vis then
+            n_places = n_places + 1
+            set[id].RectTransform.RelativeSize = Vector2(M.PLACE_BUTTON_WIDTH, 1.0)
+        end
     end
-    view.search.RectTransform.RelativeSize = Vector2(on and M.PLACE_SEARCH_WIDTH or 1.0, 1.0)
+
+    local search_w
+    if not new_shown and not mark_shown and n_places == 0 then
+        search_w = 1.0
+    elseif not new_shown and not mark_shown and n_places == 2 then
+        search_w = M.PLACE_SEARCH_WIDTH
+    else
+        local used = (new_shown and M.NEW_BUTTON_WIDTH or 0) + (mark_shown and M.MARK_ALL_WIDTH or 0)
+            + n_places * M.PLACE_BUTTON_WIDTH
+        search_w = math.max(0.20, 1.0 - used)
+    end
+    view.search.RectTransform.RelativeSize = Vector2(search_w, 1.0)
     view.place_row.Recalculate()
 end
 
@@ -2988,9 +3314,10 @@ local function run_hotkey_finder(view, ctl, dt, now, held)
     f.comp.UpdateHUD(ctl, step, cam)
 end
 
--- Per-frame check ("think"): cheap unless a window is open. While one is, a pass reads at most ITEMS_PER_FRAME
--- items per frame, then does at most FINISH_PER_FRAME units of finishing work per frame; a new pass starts
--- REFRESH_INTERVAL after the last one ended, and a window redraws only when the manifest, its search text, its
+-- Per-frame check ("think"): cheap unless a window is open or the New view counts (new_items.tick). While a window is
+-- open, a pass reads at most ITEMS_PER_FRAME items per frame, then does at most FINISH_PER_FRAME units of finishing
+-- work per frame; a new pass starts REFRESH_INTERVAL after the last one ended, and a window redraws only when the
+-- manifest, its search text, its
 -- category, the list's state or the Locate buttons' state (locate.version; locate.check drops a located row whose
 -- search is gone) changed, or a redraw is left to finish. An open window's category buttons are sized again when
 -- their column's size changed, its Item Finder tab is kept current (update_finder), and the hotkey's window on that
@@ -3127,8 +3454,8 @@ local function tick(dt)
     -- off is closed as No; with none shown a read in progress is dropped).
     for _, tab in ipairs(tabs) do tab_call(tab, "tick", #open > 0) end
     if #open == 0 then
-        -- Closed: no scanning. A pass in progress, finishing work included, is dropped (a tab's read by its tick), and
-        -- so is a count request.
+        -- Closed: the window counts nothing (the New view's own counts go on: new_items.tick). A pass in progress,
+        -- finishing work included, is dropped (a tab's read by its tick), and so is a count request.
         local close_now = get_time()
         for tab in pairs(last_menu_readers) do
             tab_call(tab, "menu_read", close_now, false)
@@ -3140,6 +3467,8 @@ local function tick(dt)
         stats = nil
         was_open = false
         last_reader, last_readers = nil, {}
+        local ok_ni, err_ni = pcall(new_items.tick, close_now, false)
+        if not ok_ni then log_error_once("new_items.tick", err_ni) end
         return
     end
     local started = M.clock()
@@ -3153,6 +3482,7 @@ local function tick(dt)
         texts_cache = nil
         rows = nil
         clear_display()
+        for _, view in ipairs(all_views()) do view.rendered_rows = nil end
         rows_skipped = 0
         count_failed = false
         rows_version = rows_version + 1
@@ -3256,7 +3586,8 @@ local function tick(dt)
         if menu_readers[tab] then tab_call(tab, "menu_read", now, true) end
     end
     last_menu_readers = menu_readers
-    if not manifest_needed then
+    -- A pass that started before a delivery starts again: it may have read only some of the goods.
+    if not manifest_needed or (pass ~= nil and pass.credit_mark ~= new_items.credit_mark()) then
         pass = nil
         stats = nil
     end
@@ -3264,11 +3595,14 @@ local function tick(dt)
     -- Time-gated only, so a scan that keeps failing is retried once per interval, not every frame.
     if manifest_needed and pass == nil and (last_scan == nil or now - last_scan >= M.REFRESH_INTERVAL) then
         pass = manifest.new_pass(try, get_gene_words(), place_id ~= M.PLACE_SUB and { sub = place_sub, } or nil)
+        pass.credit_mark = new_items.credit_mark()
         if report_pending and stats == nil then
             stats = { frames = 0, total = 0, worst = 0, ended = nil, }
         end
     end
+    local stepped_pass = false
     if pass ~= nil then
+        stepped_pass = true
         local ended = step_pass(now)
         if ended ~= nil and stats ~= nil then
             if ended.complete then
@@ -3278,12 +3612,17 @@ local function tick(dt)
             end
         end
     end
+    local ok_ni, err_ni = pcall(new_items.tick, now, stepped_pass)
+    if not ok_ni then log_error_once("new_items.tick", err_ni) end
 
     -- The switches, read once a frame.
     local locate_on = switch_on(M.LOCATE_SETTING)
     local finder_on = switch_on(M.FINDER_SETTING)
     local pins_on = switch_on(M.PINS_SETTING)
     local amounts_on = switch_on(M.AMOUNTS_SETTING)
+    local new_on = new_ui.is_on()
+    local new_ver = new_on and new_ui.version() or 0
+    local new_counting = new_on and new_ui.is_counting() or false
     -- The Item Finder tab off hides every tablet's finder: a row located on one is dropped, its search cleared, and
     -- Locate no longer searches on one (at once, from the last pass's devices).
     if finder_on ~= devices_finder_on then hand_devices(finder_on) end
@@ -3309,7 +3648,6 @@ local function tick(dt)
             try("finder", function() run_hotkey_finder(view, ctl, dt, now, held) end)
         end
         update_finder(view, finder_on, ctl)
-        if places[1] ~= nil then update_place_switch(view) end
         -- A tab module's state changed: its buttons show it, and a window on it that can no longer use it goes back
         -- to the Manifest.
         for _, tab in ipairs(tabs) do
@@ -3325,15 +3663,19 @@ local function tick(dt)
                 end
             end
         end
-        if view.locate_on ~= locate_on or view.pins_on ~= pins_on or view.amounts_on ~= amounts_on then
+        if view.locate_on ~= locate_on or view.pins_on ~= pins_on or view.amounts_on ~= amounts_on
+            or view.new_on ~= new_on then
             -- Column visibility or widths changed: the rows are built again (as for a new width).
             if view.amounts_on and not amounts_on then amounts.commit_view(view, false) end
+            if view.new_on and not new_on then new_ui.reset_confirm(view) end
             view.locate_on = locate_on
             view.pins_on = pins_on
             view.amounts_on = amounts_on
+            view.new_on = new_on
             view.width = nil
             if not locate_on then locate.drop() end
         end
+        new_ui.update_search_row(view, now)
         fit_category_buttons(view)
         try("tabs.layout", function() fit_tab_rows(view) end)
         local query = view.search.Text
@@ -3345,13 +3687,17 @@ local function tick(dt)
         end
         view.query = query
         local module = tab_by_id[view.tab]
+        local view_new_only = view.new_on and view.new_only == true
+        local view_new_counting = view_new_only and new_counting
         if module ~= nil then
             -- The manifest's list is hidden: only the tab's panel is brought up to date. A redraw that throws turns the
             -- tab off for this load (break_tab): logged once, the window back on the Manifest.
             drawing = tab_call(module, "render", view, view[module.id]) == true or drawing
         elseif view.rendered_version ~= rows_version or view.rendered_query ~= query or view.rendered_state ~= state
             or view.rendered_category ~= view.category or view.rendered_locate ~= locate_version
-            or view.rendered_pins ~= pins_version or view.width == nil then
+            or view.rendered_pins ~= pins_version or view.rendered_new_ver ~= new_ver
+            or view.rendered_new_only ~= view_new_only or view.rendered_new_counting ~= view_new_counting
+            or view.width == nil then
             view.walk = nil
             render(view)
         elseif view.dirty then
@@ -3413,7 +3759,12 @@ end
 -- this round's counts (a campaign keeps its GameSession between rounds). A pass in progress is dropped, and so are
 -- the located row and the finder devices (locate.reset).
 function M.round_end()
-    for _, view in ipairs(all_views()) do amounts.commit_view(view, true) end
+    for _, view in ipairs(all_views()) do
+        amounts.commit_view(view, true)
+        new_ui.reset_confirm(view)
+        view.rendered_rows = nil
+    end
+    try("new_items.round_end", new_items.round_end)
     locate.reset()
     if hotkey_open then close_view(hotkey_view) end
     hotkey_tablet = nil
@@ -3655,6 +4006,16 @@ function M.install()
         SBQ.log(why_off)
     end
     switches = find_switches(M.SWITCHES, M.SWITCH_DEFAULTS)
+    new_ui.clear_cache()
+    try("new_items.install", function()
+        new_items.install({
+            manifest = manifest,
+            items_per_frame = M.ITEMS_PER_FRAME,
+            get_gene_words = get_gene_words,
+            is_enabled = function() return switch_on(M.NEW_SETTING) end,
+            try = try,
+        })
+    end)
     Hook.Add("think", M.HOOK_NAME, M.tick)
     Hook.Add("roundEnd", M.ROUND_END_HOOK_NAME, function()
         local ok, err = pcall(M.round_end)
